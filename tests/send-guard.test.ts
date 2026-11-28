@@ -163,7 +163,7 @@ describe("registerSendGuard", () => {
     const harness = await createHarness()
     await harness.before("qq_send_message", "c1")
     await harness.after("qq_send_message", "c1", "completed", {
-      content: "error: 消息只发送了 0/1 段",
+      content: "error: 消息只发送了 0/1 条",
       metadata: { failed: true },
     })
     await expect(harness.before("qq_send_message", "c2")).resolves.toBeUndefined()

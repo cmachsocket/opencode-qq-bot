@@ -70,10 +70,10 @@ QQ 私聊（owner / 管理员）里用 `/emoji-label`，TUI 里用 `/qq-emoji-la
 
 ## 发送收藏表情
 
-模型用 `qq_send_sticker` 工具发送，参数是**编号**：
+模型用 `qq_send_sticker` 工具发送，参数是**编号列表**，一个编号发一张：
 
 ```jsonc
-{ "id": 1 }
+{ "id": [1] }
 ```
 
 插件按编号取出收藏表情，用 **image 段 + `sub_type=1`（KCUSTOM）** 加上收藏表情的

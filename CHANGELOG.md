@@ -2,6 +2,21 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [Unreleased]
+
+### Added
+
+- 发送类工具一次可以发多条：`qq_send_message` 的 `content`、`qq_send_image` 与 `qq_send_record` 的 `file`、
+  `qq_send_sticker` 的 `id`、`qq_send_file` 的 `file` 与 `name` 都接受列表，一个元素发一条消息，
+  条与条之间按 `reply.minDelayMs` / `reply.maxDelayMs` 的节奏等待，看起来像人在分条打字。
+  整批先过校验：有一条不合法就整批不发，一条都不发。
+  这与「禁止一轮里连续调用发送工具」是两条规则：后者只拦重复调用工具，一次调用里发多条不受影响。
+
+### Breaking Changes
+
+- 上面几个发送类工具的入参从标量改成数组：原来传 `content: "你好"`，现在传 `content: ["你好"]`。
+  传标量仍按一条处理，但工具的 JSON Schema 已经改成数组，按 schema 生成调用的调用方需要同步调整。
+
 ## [0.10.1] - 2026-11-28
 
 ### Added

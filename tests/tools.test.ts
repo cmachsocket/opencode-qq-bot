@@ -22,6 +22,8 @@ import { accessConfig } from "./fixtures"
 
 interface ToolDefinition {
   name: string
+  /** 工具的入参 schema，用来断言参数形状。 */
+  input?: { properties?: Record<string, { type?: string }> }
   execute: (raw: unknown, context: { sessionID: string }) => Promise<{ content: string }>
   options?: { namespace?: string; codemode?: boolean }
 }
@@ -267,7 +269,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "第一行\n\n第二行" }, context)
+      ?.execute({ content: ["第一行\n\n第二行"] }, context)
     expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
     expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, "第一行\n\n第二行")
@@ -277,7 +279,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness(group(100), {}, undefined, () => false)
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).toContain("没有机器人连接锁")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -292,7 +294,7 @@ describe("registerTools", () => {
     )
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).toContain("NapCat 未连接")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -303,7 +305,7 @@ describe("registerTools", () => {
     })
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).toContain("qq_request_reply")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -320,7 +322,7 @@ describe("registerTools", () => {
 
     const sent = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(sent?.content).toBe("你已成功发送消息，可以选择结束对话")
     expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
   })
@@ -340,7 +342,7 @@ describe("registerTools", () => {
     })
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
     expect(api["sendPrivateMessage"]).toHaveBeenCalledTimes(1)
   })
@@ -349,7 +351,7 @@ describe("registerTools", () => {
     const { tools, api, manager } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "算了", reply: false }, context)
+      ?.execute({ content: ["算了"], reply: false }, context)
     expect(result?.content).toBe("skipped")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
     expect(manager.markMessageSent).toHaveBeenCalledWith("session-1")
@@ -361,7 +363,7 @@ describe("registerTools", () => {
     })
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "算了", reply: false }, context)
+      ?.execute({ content: ["算了"], reply: false }, context)
     expect(result?.content).toBe("skipped")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -381,7 +383,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "   " }, context)
+      ?.execute({ content: ["   "] }, context)
     expect(result?.content).toBe("skipped")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -391,7 +393,7 @@ describe("registerTools", () => {
     await expect(
       tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "这是我的密钥 ghp_abcdefghijklmnopqrstuvwxyz0123456789" }, context),
+        ?.execute({ content: ["这是我的密钥 ghp_abcdefghijklmnopqrstuvwxyz0123456789"] }, context),
     ).rejects.toThrow("出站消息包含疑似敏感信息")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
     expect(manager.markMessageSent).not.toHaveBeenCalled()
@@ -401,7 +403,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "我的QQ号是123456789，邮箱 foo@example.com" }, context)
+      ?.execute({ content: ["我的QQ号是123456789，邮箱 foo@example.com"] }, context)
     expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
     expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
   })
@@ -411,7 +413,7 @@ describe("registerTools", () => {
     await expect(
       tools
         .get(`${TOOL_NAMESPACE}_send_image`)
-        ?.execute({ file: "/home/user/.ssh/id_rsa" }, context),
+        ?.execute({ file: ["/home/user/.ssh/id_rsa"] }, context),
     ).rejects.toThrow("出站消息包含疑似敏感信息")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -452,7 +454,7 @@ describe("registerTools", () => {
     })
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "ghp_abcdefghijklmnopqrstuvwxyz0123456789" }, context)
+      ?.execute({ content: ["ghp_abcdefghijklmnopqrstuvwxyz0123456789"] }, context)
     expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
     expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
   })
@@ -461,7 +463,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "# 标题\n\n- 第一项" }, context)
+      ?.execute({ content: ["# 标题\n\n- 第一项"] }, context)
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, "标题\n\n第一项")
   })
 
@@ -469,7 +471,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "[文档](https://example.com/doc)" }, context)
+      ?.execute({ content: ["[文档](https://example.com/doc)"] }, context)
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, "文档: https://example.com/doc")
   })
 
@@ -477,7 +479,7 @@ describe("registerTools", () => {
     const { tools, api, manager } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "| a | b |\n| --- | --- |\n| 1 | 2 |" }, context)
+      ?.execute({ content: ["| a | b |\n| --- | --- |\n| 1 | 2 |"] }, context)
     expect(result?.content).toBe("skipped")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
     expect(manager.markMessageSent).toHaveBeenCalledWith("session-1")
@@ -487,7 +489,7 @@ describe("registerTools", () => {
     const { tools, logger } = await createHarness()
     await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "长".repeat(DEFAULT_CONFIG.warnLength + 1) }, context)
+      ?.execute({ content: ["长".repeat(DEFAULT_CONFIG.warnLength + 1)] }, context)
     expect(logger.warn).toHaveBeenCalled()
   })
 
@@ -495,7 +497,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness(null)
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).toContain("error")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -503,7 +505,9 @@ describe("registerTools", () => {
   it("sends an image segment", async () => {
     const { tools, api } = await createHarness()
     const url = "https://93.184.216.34/a.png"
-    const result = await tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file: url }, context)
+    const result = await tools
+      .get(`${TOOL_NAMESPACE}_send_image`)
+      ?.execute({ file: [url] }, context)
     expect(result?.content).toBe("你已成功发送图片，可以选择结束对话")
     // 远端地址原样交给 NapCat，它自己去拉。
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, [
@@ -517,7 +521,7 @@ describe("registerTools", () => {
     await expect(
       tools
         .get(`${TOOL_NAMESPACE}_send_image`)
-        ?.execute({ file: "http://127.0.0.1:8080/a.png" }, context),
+        ?.execute({ file: ["http://127.0.0.1:8080/a.png"] }, context),
     ).rejects.toThrow("internal_url")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -526,7 +530,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_image`)
-      ?.execute({ base64: "AAAA" }, context)
+      ?.execute({ base64: ["AAAA"] }, context)
     expect(result?.content).toBe("你已成功发送图片，可以选择结束对话")
     const call = api["sendGroupMessage"]?.mock.calls[0]
     const segments = (call?.[1] ?? []) as { data: { file: string } }[]
@@ -537,7 +541,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_image`)
-      ?.execute({ base64: "A".repeat(8 * 1024 * 1024) }, context)
+      ?.execute({ base64: ["A".repeat(8 * 1024 * 1024)] }, context)
     expect(result?.content).toContain("error")
     expect(result?.content).toContain("过大")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
@@ -546,7 +550,7 @@ describe("registerTools", () => {
   it("refuses an image outside the allowed directories", async () => {
     const { tools, api } = await createHarness()
     await expect(
-      tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file: "/etc/passwd" }, context),
+      tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file: ["/etc/passwd"] }, context),
     ).rejects.toThrow("不在允许的目录内")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -557,14 +561,14 @@ describe("registerTools", () => {
     await expect(
       tools
         .get(`${TOOL_NAMESPACE}_send_image`)
-        ?.execute({ file: join(workspace, "a.png") }, context),
+        ?.execute({ file: [join(workspace, "a.png")] }, context),
     ).rejects.toThrow("不在允许的目录内")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
 
     const media = join(workspace, "member-media", "shared.png")
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_image`)
-      ?.execute({ file: media }, context)
+      ?.execute({ file: [media] }, context)
     expect(result?.content).toContain("你已成功发送图片")
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, [
       { type: "image", data: { file: media } },
@@ -575,7 +579,7 @@ describe("registerTools", () => {
     const { tools, api, manager, workspace } = await createHarness()
     manager.currentRole.mockReturnValue("owner")
     const file = join(workspace, "a.png")
-    await tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file }, context)
+    await tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file: [file] }, context)
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, [{ type: "image", data: { file } }])
   })
 
@@ -593,7 +597,7 @@ describe("registerTools", () => {
 
   it("sends a favorite sticker as a custom face image", async () => {
     const { tools, api } = await createHarness()
-    const result = await tools.get(`${TOOL_NAMESPACE}_send_sticker`)?.execute({ id: 1 }, context)
+    const result = await tools.get(`${TOOL_NAMESPACE}_send_sticker`)?.execute({ id: [1] }, context)
     expect(result?.content).toBe("你已成功发送收藏表情 1「猫猫摊手」，可以选择结束对话")
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, [
       {
@@ -610,7 +614,7 @@ describe("registerTools", () => {
     ])
     // 出站敏感扫描先于媒体地址校验，内网地址按 internal_url 拦下。
     await expect(
-      tools.get(`${TOOL_NAMESPACE}_send_sticker`)?.execute({ id: 1 }, context),
+      tools.get(`${TOOL_NAMESPACE}_send_sticker`)?.execute({ id: [1] }, context),
     ).rejects.toThrow("internal_url")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -624,7 +628,7 @@ describe("registerTools", () => {
 
   it("reports an unknown sticker id", async () => {
     const { tools, api } = await createHarness()
-    const result = await tools.get(`${TOOL_NAMESPACE}_send_sticker`)?.execute({ id: 99 }, context)
+    const result = await tools.get(`${TOOL_NAMESPACE}_send_sticker`)?.execute({ id: [99] }, context)
     expect(result?.content).toContain("error")
     expect(result?.content).toContain("1(猫猫摊手)")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
@@ -687,10 +691,10 @@ describe("registerTools", () => {
     const { tools, manager, workspace } = await createHarness()
     await tools
       .get(`${TOOL_NAMESPACE}_send_image`)
-      ?.execute({ file: join(workspace, "a.png") }, context)
+      ?.execute({ file: [join(workspace, "a.png")] }, context)
     await tools
       .get(`${TOOL_NAMESPACE}_send_record`)
-      ?.execute({ file: join(workspace, "a.amr") }, context)
+      ?.execute({ file: [join(workspace, "a.amr")] }, context)
     await tools.get(`${TOOL_NAMESPACE}_send_poke`)?.execute({ user_id: "200" }, context)
     expect(manager.markMessageSent).toHaveBeenCalledTimes(3)
   })
@@ -722,7 +726,7 @@ describe("registerTools", () => {
     })
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).toContain("error")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
@@ -731,7 +735,7 @@ describe("registerTools", () => {
     const { tools, api } = await createHarness()
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
-      ?.execute({ content: "你好" }, context)
+      ?.execute({ content: ["你好"] }, context)
     expect(result?.content).not.toContain("error")
     expect(api["sendGroupMessage"]).toHaveBeenCalled()
   })
@@ -783,11 +787,11 @@ describe("registerTools", () => {
       })
       const first = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "第一条" }, context)
+        ?.execute({ content: ["第一条"] }, context)
       expect(first?.content).toContain("你已成功发送消息")
       const second = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "第二条" }, context)
+        ?.execute({ content: ["第二条"] }, context)
       expect(second?.content).toContain("发送频率超限")
       expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
       // 被限流也要算已回复，否则模型会被反复提醒补发。
@@ -806,10 +810,10 @@ describe("registerTools", () => {
       })
       await tools
         .get(`${TOOL_NAMESPACE}_send_image`)
-        ?.execute({ file: join(workspace, "a.png") }, context)
+        ?.execute({ file: [join(workspace, "a.png")] }, context)
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_image`)
-        ?.execute({ file: join(workspace, "b.png") }, context)
+        ?.execute({ file: [join(workspace, "b.png")] }, context)
       expect(result?.content).toContain("发送频率超限")
       expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
     })
@@ -833,8 +837,8 @@ describe("registerTools", () => {
       })
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "长".repeat(400) }, context)
-      expect(result?.content).toContain("已发送 1/3 段")
+        ?.execute({ content: ["长".repeat(400)] }, context)
+      expect(result?.content).toContain("已发送 1/3 条")
       expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
     })
 
@@ -851,10 +855,10 @@ describe("registerTools", () => {
       manager.targetForSession.mockImplementation((sessionID: string) =>
         sessionID === "session-2" ? privateChat(200) : group(100),
       )
-      await tools.get(`${TOOL_NAMESPACE}_send_message`)?.execute({ content: "群消息" }, context)
+      await tools.get(`${TOOL_NAMESPACE}_send_message`)?.execute({ content: ["群消息"] }, context)
       const privateResult = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "私聊消息" }, { sessionID: "session-2" })
+        ?.execute({ content: ["私聊消息"] }, { sessionID: "session-2" })
       expect(privateResult?.content).toContain("你已成功发送消息")
       expect(api["sendPrivateMessage"]).toHaveBeenCalledTimes(1)
     })
@@ -865,7 +869,7 @@ describe("registerTools", () => {
       const { tools, api } = await createHarness(privateChat(200))
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "私聊你好" }, context)
+        ?.execute({ content: ["私聊你好"] }, context)
       expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
       expect(api["sendPrivateMessage"]).toHaveBeenCalledWith(200, "私聊你好")
       expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
@@ -874,7 +878,7 @@ describe("registerTools", () => {
     it("sends media to the private chat", async () => {
       const { tools, api, workspace } = await createHarness(privateChat(200))
       const file = join(workspace, "a.png")
-      await tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file }, context)
+      await tools.get(`${TOOL_NAMESPACE}_send_image`)?.execute({ file: [file] }, context)
       expect(api["sendPrivateMessage"]).toHaveBeenCalledWith(200, [
         { type: "image", data: { file } },
       ])
@@ -924,7 +928,7 @@ describe("registerTools", () => {
       })
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "你好" }, context)
+        ?.execute({ content: ["你好"] }, context)
       expect(result?.content).toContain("error")
       expect(api["sendPrivateMessage"]).not.toHaveBeenCalled()
     })
@@ -943,8 +947,8 @@ describe("registerTools", () => {
       })
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "一二三四五六七八九十甲" }, context)
-      expect(result?.content).toContain("你已成功发送消息")
+        ?.execute({ content: ["一二三四五六七八九十甲"] }, context)
+      expect(result?.content).toContain("你已成功发送 2 条消息")
       expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
       expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(1, 100, "一二三四五六七八九十")
       expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(2, 100, "甲")
@@ -964,7 +968,7 @@ describe("registerTools", () => {
       const before = Date.now()
       await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "一二三四五六七八九十甲" }, context)
+        ?.execute({ content: ["一二三四五六七八九十甲"] }, context)
       const elapsed = Date.now() - before
       expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
       expect(elapsed).toBeGreaterThanOrEqual(900)
@@ -983,7 +987,7 @@ describe("registerTools", () => {
       })
       await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "一二三四五六七八九十甲" }, context)
+        ?.execute({ content: ["一二三四五六七八九十甲"] }, context)
       expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
     })
 
@@ -999,7 +1003,7 @@ describe("registerTools", () => {
       })
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "长".repeat(200) }, context)
+        ?.execute({ content: ["长".repeat(200)] }, context)
       expect(result?.content).toContain("你已成功发送消息")
       expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
       expect(api["sendGroupForwardMessage"]).toHaveBeenCalledTimes(1)
@@ -1026,7 +1030,7 @@ describe("registerTools", () => {
       })
       await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "长".repeat(7000) }, context)
+        ?.execute({ content: ["长".repeat(7000)] }, context)
       const nodes = api["sendGroupForwardMessage"]?.mock.calls[0]?.[1] as unknown[]
       expect(nodes).toHaveLength(3)
     })
@@ -1050,7 +1054,7 @@ describe("registerTools", () => {
       })
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "一".repeat(20) }, context)
+        ?.execute({ content: ["一".repeat(20)] }, context)
       expect(result?.content).toContain("你已成功发送消息")
       expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
       expect(api["sendGroupForwardMessage"]).toHaveBeenCalledTimes(1)
@@ -1068,9 +1072,207 @@ describe("registerTools", () => {
       })
       await tools
         .get(`${TOOL_NAMESPACE}_send_message`)
-        ?.execute({ content: "长".repeat(2000) }, context)
+        ?.execute({ content: ["长".repeat(2000)] }, context)
       expect(api["sendGroupForwardMessage"]).not.toHaveBeenCalled()
       expect(api["sendGroupMessage"]).toHaveBeenCalled()
+    })
+  })
+
+  describe("一次发多条", () => {
+    it("文本一次发多条，每条一条消息", async () => {
+      const { tools, api } = await createHarness(group(100))
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_message`)
+        ?.execute({ content: ["第一条", "第二条", "第三条"] }, context)
+      expect(result?.content).toBe("你已成功发送 3 条消息，可以选择结束对话")
+      expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(3)
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(1, 100, "第一条")
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(2, 100, "第二条")
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(3, 100, "第三条")
+    })
+
+    it("多条之间留出随机间隔", async () => {
+      const { tools, api } = await createHarness(group(100), {
+        reply: {
+          minDelayMs: 50,
+          maxDelayMs: 100,
+          segmentChars: 150,
+          forwardThresholdChars: 0,
+          requirePermission: false,
+        },
+      })
+      const before = Date.now()
+      await tools
+        .get(`${TOOL_NAMESPACE}_send_message`)
+        ?.execute({ content: ["第一条", "第二条"] }, context)
+      expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
+      expect(Date.now() - before).toBeGreaterThanOrEqual(40)
+    })
+
+    it("空列表按没有内容处理", async () => {
+      const { tools, api, manager } = await createHarness(group(100))
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_message`)
+        ?.execute({ content: [] }, context)
+      expect(result?.content).toBe("skipped")
+      expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
+      expect(manager.markMessageSent).toHaveBeenCalledWith("session-1")
+    })
+
+    it("一条内容有问题时整批不发", async () => {
+      const { tools, api } = await createHarness(group(100))
+      await expect(
+        tools
+          .get(`${TOOL_NAMESPACE}_send_message`)
+          ?.execute({ content: ["第一条", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"] }, context),
+      ).rejects.toThrow("出站消息包含疑似敏感信息")
+      expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
+    })
+
+    it("图片一次发多张", async () => {
+      const { tools, api, workspace } = await createHarness(group(100))
+      const first = join(workspace, "a.png")
+      const second = join(workspace, "b.png")
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_image`)
+        ?.execute({ file: [first, second] }, context)
+      expect(result?.content).toBe("你已成功发送 2 张图片，可以选择结束对话")
+      expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(1, 100, [
+        { type: "image", data: { file: first } },
+      ])
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(2, 100, [
+        { type: "image", data: { file: second } },
+      ])
+    })
+
+    it("图片列表里有一条路径不合法时整批不发", async () => {
+      const { tools, api, workspace } = await createHarness(group(100))
+      await expect(
+        tools
+          .get(`${TOOL_NAMESPACE}_send_image`)
+          ?.execute({ file: [join(workspace, "a.png"), "/etc/passwd"] }, context),
+      ).rejects.toThrow("不在允许的目录内")
+      expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
+    })
+
+    it("语音一次发多条", async () => {
+      const { tools, api, workspace } = await createHarness(group(100))
+      const file = join(workspace, "a.amr")
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_record`)
+        ?.execute({ file: [file, file] }, context)
+      expect(result?.content).toBe("你已成功发送 2 条语音，可以选择结束对话")
+      expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
+    })
+
+    it("收藏表情一次发多个", async () => {
+      const { tools, api, favorites } = await createHarness(group(100))
+      favorites.list.mockResolvedValue([
+        stickerFaces[0]!,
+        {
+          emoId: 1,
+          resId: "res-1",
+          url: "https://93.184.216.34/sticker-1.png",
+          md5: "md5-1",
+          desc: "狗头",
+        },
+      ])
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_sticker`)
+        ?.execute({ id: [1, 2] }, context)
+      expect(result?.content).toBe("你已成功发送 2 个收藏表情，可以选择结束对话")
+      expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(2)
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(1, 100, [
+        {
+          type: "image",
+          data: { file: "https://93.184.216.34/sticker-0.png", sub_type: 1 },
+        },
+      ])
+    })
+
+    it("编号有一个对不上时整批不发", async () => {
+      const { tools, api } = await createHarness(group(100))
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_sticker`)
+        ?.execute({ id: [1, 99] }, context)
+      expect(result?.content).toContain("error")
+      expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
+    })
+
+    it("文件一次发多个，文件名一一对应", async () => {
+      const { tools, api, workspace } = await createHarness(group(100))
+      const first = join(workspace, "note.md")
+      const second = join(workspace, "other.md")
+      await writeFile(first, "内容")
+      await writeFile(second, "内容")
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_file`)
+        ?.execute({ file: [first, second], name: ["一.md", "二.md"] }, context)
+      expect(result?.content).toBe("你已成功发送 2 个文件，可以选择结束对话")
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(1, 100, [
+        { type: "file", data: { file: first, name: "一.md" } },
+      ])
+      expect(api["sendGroupMessage"]).toHaveBeenNthCalledWith(2, 100, [
+        { type: "file", data: { file: second, name: "二.md" } },
+      ])
+    })
+
+    it("剩余额度不够时整批改走合并转发", async () => {
+      const { tools, api } = await createHarness(group(100), {
+        reply: {
+          minDelayMs: 0,
+          maxDelayMs: 0,
+          segmentChars: 150,
+          forwardThresholdChars: 1000,
+          requirePermission: false,
+        },
+        rateLimit: {
+          maxPerMinute: 1,
+          maxPerHour: 0,
+          minGapMs: 0,
+          stall: false,
+          stallMaxWaitMs: 60_000,
+        },
+      })
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_message`)
+        ?.execute({ content: ["第一条", "第二条"] }, context)
+      expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
+      expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
+      expect(api["sendGroupForwardMessage"]).toHaveBeenCalledTimes(1)
+      const nodes = api["sendGroupForwardMessage"]?.mock.calls[0]?.[1] as {
+        content: { data: { text: string } }[]
+      }[]
+      expect(nodes).toHaveLength(2)
+      expect(nodes[0]?.content[0]?.data.text).toBe("第一条")
+      expect(nodes[1]?.content[0]?.data.text).toBe("第二条")
+    })
+
+    it("传标量时仍按一条处理", async () => {
+      const { tools, api } = await createHarness(group(100))
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_send_message`)
+        ?.execute({ content: "你好" }, context)
+      expect(result?.content).toBe("你已成功发送消息，可以选择结束对话")
+      expect(api["sendGroupMessage"]).toHaveBeenCalledTimes(1)
+    })
+
+    it("发送类工具的入参都声明成数组", async () => {
+      const { tools } = await createHarness(group(100))
+      const expected: Record<string, string[]> = {
+        send_message: ["content"],
+        send_image: ["file", "base64"],
+        send_record: ["file"],
+        send_sticker: ["id"],
+        send_file: ["file", "name"],
+      }
+      for (const [tool, fields] of Object.entries(expected)) {
+        const properties = tools.get(`${TOOL_NAMESPACE}_${tool}`)?.input?.properties ?? {}
+        for (const field of fields) {
+          expect(properties[field]?.type, `${tool}.${field} 该声明成数组`).toBe("array")
+        }
+      }
     })
   })
 
@@ -1084,7 +1286,7 @@ describe("registerTools", () => {
         turn: { text: "hi", files: [], atMe: true, traceId: "trace-1" },
         role: "member",
       }))
-      await tools.get(`${TOOL_NAMESPACE}_send_message`)?.execute({ content: "你好" }, context)
+      await tools.get(`${TOOL_NAMESPACE}_send_message`)?.execute({ content: ["你好"] }, context)
       const spans = tracer.spans()
       expect(spans.map((span) => span.name)).toEqual(["response_sent"])
       expect(spans[0]?.traceId).toBe("trace-1")
@@ -1243,7 +1445,7 @@ describe("registerTools", () => {
       await writeFile(file, "内容")
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_file`)
-        ?.execute({ file, name: "日记.md" }, context)
+        ?.execute({ file: [file], name: ["日记.md"] }, context)
       expect(result?.content).not.toContain("error")
       expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, [
         { type: "file", data: { file, name: "日记.md" } },
@@ -1254,7 +1456,7 @@ describe("registerTools", () => {
       const { tools, api, workspace } = await createHarness(group(100))
       const file = join(workspace, "note.md")
       await writeFile(file, "内容")
-      await tools.get(`${TOOL_NAMESPACE}_send_file`)?.execute({ file }, context)
+      await tools.get(`${TOOL_NAMESPACE}_send_file`)?.execute({ file: [file] }, context)
       const payload = api["sendGroupMessage"]?.mock.calls[0]?.[1] as {
         data: { name: string }
       }[]
@@ -1265,7 +1467,7 @@ describe("registerTools", () => {
       const { tools, api } = await createHarness(group(100))
       const result = await tools
         .get(`${TOOL_NAMESPACE}_send_file`)
-        ?.execute({ file: "/etc/hostname" }, context)
+        ?.execute({ file: ["/etc/hostname"] }, context)
       expect(result?.content).toContain("error")
       expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
     })
@@ -1274,7 +1476,7 @@ describe("registerTools", () => {
       const { tools, api, workspace } = await createHarness(privateChat(200))
       const file = join(workspace, "note.md")
       await writeFile(file, "内容")
-      await tools.get(`${TOOL_NAMESPACE}_send_file`)?.execute({ file }, context)
+      await tools.get(`${TOOL_NAMESPACE}_send_file`)?.execute({ file: [file] }, context)
       expect(api["sendPrivateMessage"]).toHaveBeenCalledWith(200, [
         { type: "file", data: { file, name: "note.md" } },
       ])
@@ -1362,7 +1564,7 @@ describe("qq_collect_sticker", () => {
       ?.execute({ description: "猫猫跳舞" }, context)
     const result = await harness.tools
       .get(`${TOOL_NAMESPACE}_send_sticker`)
-      ?.execute({ id: 2 }, context)
+      ?.execute({ id: [2] }, context)
     expect(result?.content).not.toContain("error")
     const payload = harness.api["sendGroupMessage"]?.mock.calls[0]?.[1] as {
       type: string

@@ -110,14 +110,14 @@ export interface ToolDeps {
 }
 
 interface SendMessageInput {
-  content?: string
+  content?: string[]
   reply?: boolean
   unlimit_length?: boolean
 }
 
 interface MediaInput {
-  file?: string
-  base64?: string
+  file?: string[]
+  base64?: string[]
 }
 
 interface ForwardNodeInput {
@@ -133,7 +133,7 @@ interface UserInput {
 }
 
 interface StickerInput {
-  id?: number
+  id?: number[]
 }
 
 interface CollectStickerInput {
@@ -159,8 +159,29 @@ interface DiaryListInput {
 }
 
 interface FileInput {
-  file?: string
-  name?: string
+  file?: string[]
+  name?: string[]
+}
+
+/** 合并转发里的一个节点：发送者固定为机器人自己，正文是纯文本。 */
+interface ForwardNode {
+  user_id: number
+  nickname: string
+  content: { type: "text"; data: { text: string } }[]
+}
+
+/** 一条待发消息：纯文本、媒体段，或要合并转发出去的节点。 */
+type Outgoing =
+  | { kind: "text"; text: string }
+  | { kind: "segments"; payload: unknown[] }
+  | { kind: "forward"; nodes: ForwardNode[] }
+
+/** 一批发送的文案口径：名目与量词。 */
+interface SendWording {
+  /** 名目，如「消息」「图片」。 */
+  noun: string
+  /** 量词，如「条」「张」。 */
+  unit: string
 }
 
 /** 合并转发里单个节点的字数上限，留出余量避免被 NapCat 截断。 */
@@ -174,6 +195,64 @@ function text(value: string, metadata?: Record<string, unknown>) {
 
 /** 工具返回值：content 是给模型看的文本，metadata 带失败标记。 */
 type ToolResult = ReturnType<typeof text>
+
+/**
+ * 把模型给的入参归一成字符串列表。
+ *
+ * 单个字符串按一条处理：模型偶尔不按 schema 传数组。
+ * 空串与空白丢掉：它们不构成一条消息。
+ */
+function toStringList(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : [value]
+  return raw
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+}
+
+/**
+ * 把模型给的入参归一成字符串列表，保留原有下标。
+ *
+ * 用于与 `file` 一一对应的 `name`：空串占位，后面的名字才不会错位。
+ */
+function toStringSlots(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : [value]
+  return raw.map((item) => (typeof item === "string" ? item.trim() : ""))
+}
+
+/** 把模型给的入参归一成整数列表：非整数丢掉。 */
+function toNumberList(value: unknown): number[] {
+  const raw = Array.isArray(value) ? value : [value]
+  return raw.filter((item): item is number => typeof item === "number" && Number.isInteger(item))
+}
+
+/** 消息发送成功的文案：一条按单数说，多条报出条数。 */
+function sentMessageText(count: number): string {
+  return count === 1
+    ? "你已成功发送消息，可以选择结束对话"
+    : `你已成功发送 ${count} 条消息，可以选择结束对话`
+}
+
+/** 图片发送成功的文案：一张按单数说，多张报出数量。 */
+function sentImageText(count: number): string {
+  return count === 1
+    ? "你已成功发送图片，可以选择结束对话"
+    : `你已成功发送 ${count} 张图片，可以选择结束对话`
+}
+
+/** 语音发送成功的文案：一条按单数说，多条报出数量。 */
+function sentRecordText(count: number): string {
+  return count === 1
+    ? "你已成功发送语音，可以选择结束对话"
+    : `你已成功发送 ${count} 条语音，可以选择结束对话`
+}
+
+/** 文件发送成功的文案：一个按单数说，多个报出数量。 */
+function sentFileText(count: number): string {
+  return count === 1
+    ? "你已成功发送文件，可以选择结束对话"
+    : `你已成功发送 ${count} 个文件，可以选择结束对话`
+}
 
 /** 日记正文进模型上下文的固定上限，超出部分截断。 */
 const DIARY_READ_MAX_CHARS = 4000
@@ -458,7 +537,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
   /** 限流拒绝时的工具返回值：本轮算已回复，避免模型被反复提醒补发。 */
   const refuse = (sessionID: string, verdict: RateLimitVerdict, sent = 0, total = 0) => {
     manager.markMessageSent(sessionID)
-    const progress = total > 0 ? `（已发送 ${sent}/${total} 段）` : ""
+    const progress = total > 0 ? `（已发送 ${sent}/${total} 条）` : ""
     // 限流拒绝是“请停止发送”，不要因为它允许模型立刻重试。
     return text(`error: ${verdict.reason}${progress}`, { retryable: false })
   }
@@ -525,40 +604,99 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
   }
 
   /**
-   * 太长的回复改成合并转发发出去。
+   * 合并转发里的节点：发送者固定为机器人自己，正文按节点字数上限拆开。
    *
    * 一口气刷十几条会把群刷爆，合并转发只占一条消息。
    */
-  const sendAsForward = async (
-    sessionID: string,
-    target: ChatTarget,
-    plain: string,
-    operation: string,
-    length: number,
-  ) => {
-    const label = targetLabel(target)
+  const buildForwardNodes = async (plain: string): Promise<ForwardNode[]> => {
     const identity = await botIdentity()
-    const nodes = splitMessage(plain, FORWARD_NODE_CHARS).map((chunk) => ({
+    return splitMessage(plain, FORWARD_NODE_CHARS).map((chunk) => ({
       user_id: identity.userId,
       nickname: identity.nickname,
       content: [{ type: "text", data: { text: chunk } }],
     }))
+  }
+
+  /** 按消息类型投递出去。 */
+  const deliver = async (target: ChatTarget, message: Outgoing) => {
+    if (message.kind === "text") return send(target, message.text)
+    if (message.kind === "segments") return send(target, message.payload)
+    return sendForward(target, message.nodes)
+  }
+
+  /** 一批发送的参数。 */
+  interface BatchSend {
+    /** 这批消息的出站形式，按发送顺序排列。 */
+    messages: Outgoing[]
+    /** 名目与量词，用于报错文案。 */
+    wording: SendWording
+    /** 成功文案；参数是实际发出的条数。 */
+    successText: (count: number) => string
+    /** 记进追踪的字数；媒体类工具没有字数，不传就不记。 */
+    chars?: number
+  }
+
+  /**
+   * 按顺序发一批消息。
+   *
+   * 一条一次出站许可，条与条之间按节奏等待，看起来像人在分条打字；
+   * 中途被限流或失败时如实报出已发出几条。
+   */
+  const sendOutgoing = async (
+    sessionID: string,
+    target: ChatTarget,
+    operation: string,
+    batch: BatchSend,
+  ): Promise<ToolResult> => {
+    const label = targetLabel(target)
+    const { messages, wording } = batch
+    // 段与段之间的间隔：配了随机区间就在区间里等。
+    const wait = segmentDelayMs({
+      sendDelayMs: config.sendDelayMs,
+      minDelayMs: config.reply.minDelayMs,
+      maxDelayMs: config.reply.maxDelayMs,
+    })
+    let sent = 0
     try {
-      const verdict = await permit(target, operation)
-      if (!verdict.allowed) return refuse(sessionID, verdict, 0, nodes.length)
-      const response = await sendForward(target, nodes)
-      trackSent(target, response)
-      manager.markMessageSent(sessionID)
+      for (const [index, message] of messages.entries()) {
+        const verdict = await permit(target, operation)
+        if (!verdict.allowed) return refuse(sessionID, verdict, sent, messages.length)
+        const response = await deliver(target, message)
+        trackSent(target, response)
+        sent += 1
+        if (index < messages.length - 1 && wait > 0) {
+          await delay(wait)
+        }
+      }
+    } catch (error) {
+      if (sent > 0) manager.markMessageSent(sessionID)
+      logger.error(`${label} 发送${wording.noun}失败，已发送 ${sent}/${messages.length}`, error)
+      // 已经发出部分消息时不要允许整条重试，否则会重复发送。
+      return text(`error: ${wording.noun}只发送了 ${sent}/${messages.length} ${wording.unit}`, {
+        retryable: sent === 0,
+      })
+    }
+    manager.markMessageSent(sessionID)
+    if (batch.chars !== undefined) {
+      const nodes = messages.reduce(
+        (sum, message) => sum + (message.kind === "forward" ? message.nodes.length : 0),
+        0,
+      )
       logger.info(
-        `${label} 已发送 ${length} 字（合并转发 ${nodes.length} 个节点）`,
+        nodes > 0
+          ? `${label} 已发送 ${batch.chars} 字（合并转发 ${nodes} 个节点）`
+          : `${label} 已发送 ${batch.chars} 字`,
         traceMeta(sessionID),
       )
-      await traceSent(sessionID, target, { chars: length, mode: "forward", nodes: nodes.length })
-      return text("你已成功发送消息，可以选择结束对话")
-    } catch (error) {
-      logger.error(`${label} 发送合并转发失败`, error)
-      return text("error: 消息发送失败", { retryable: true })
+      await traceSent(
+        sessionID,
+        target,
+        nodes > 0
+          ? { chars: batch.chars, mode: "forward", nodes }
+          : { chars: batch.chars, mode: "plain", segments: sent },
+      )
     }
+    return text(batch.successText(sent))
   }
 
   const result = await ctx.tool.transform((editor) => {
@@ -611,11 +749,15 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "send_message",
       description:
-        "向当前 QQ 群聊或私聊发送一条消息。每轮必须调用一个发送工具。content: 要发送的文本；reply: true 表示发送，false 表示选择不发送（已读不回）；unlimit_length: 设为 true 可解除默认的长度告警限制。",
+        "向当前 QQ 群聊或私聊发送消息。content 是文本列表：一条内容发一条消息，要分多条说就一次给全。reply: true 表示发送，false 表示选择不发送（已读不回）；unlimit_length: 设为 true 可解除默认的长度告警限制。",
       input: {
         type: "object",
         properties: {
-          content: { type: "string", description: "要发送的文本内容；reply=false 时可省略" },
+          content: {
+            type: "array",
+            description: "要发送的文本内容列表，一条内容发一条消息；reply=false 时可省略",
+            items: { type: "string" },
+          },
           reply: { type: "boolean", description: "true 表示发送，false 表示本轮不回复" },
           unlimit_length: { type: "boolean", description: "解除默认的消息长度限制" },
         },
@@ -634,83 +776,78 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
           manager.markMessageSent(context.sessionID)
           return text("skipped")
         }
-        const content = (input.content ?? "").trim()
-        if (!content) {
+        // 模型偶尔不听话写 markdown，剥成纯文本再发出去。
+        const plains = toStringList(input.content)
+          .map((item) => toPlainText(item).trim())
+          .filter((item) => item.length > 0)
+        if (plains.length === 0) {
           logger.info(`${label} 回复内容为空`)
           manager.markMessageSent(context.sessionID)
           return text("skipped")
         }
 
-        // 模型偶尔不听话写 markdown，剥成纯文本再发出去。
-        const plain = toPlainText(content).trim()
-        if (!plain) {
-          logger.info(`${label} 回复内容剥离后为空`)
-          manager.markMessageSent(context.sessionID)
-          return text("skipped")
-        }
         const denied = checkReplyPermission(context.sessionID, target)
         if (denied) return text(denied)
-        guardOutbound(target, plain)
+        // 整批先过出站检查：有一条命中敏感信息就整批不发。
+        for (const plain of plains) guardOutbound(target, plain)
 
         // 长度按字素簇算，和拆段的口径一致：一个 emoji 只算一个。
-        const length = splitGraphemes(plain).length
-        if (length > config.warnLength && input.unlimit_length !== true) {
-          logger.warn(`send_message 内容长度 ${length} 超过 ${config.warnLength}`)
+        const chars = plains.reduce((sum, plain) => sum + splitGraphemes(plain).length, 0)
+        for (const plain of plains) {
+          const length = splitGraphemes(plain).length
+          if (length > config.warnLength && input.unlimit_length !== true) {
+            logger.warn(`send_message 内容长度 ${length} 超过 ${config.warnLength}`)
+          }
         }
 
         const operation = nextOperation()
         // 太长的回复改成合并转发，别一口气刷屏。
         const forwardThreshold = config.reply.forwardThresholdChars
-        if (forwardThreshold > 0 && length > forwardThreshold) {
-          return await sendAsForward(context.sessionID, target, plain, operation, length)
-        }
-
-        // 单段超过配置的字数就拆成多段发。
-        const chunks = splitMessage(plain, config.reply.segmentChars)
-        // 剩余额度不够分段时，宁可合并转发一条，也不要把回复截成半截。
-        if (forwardThreshold > 0 && chunks.length > limiter.remaining(modelSendScope(target))) {
-          return await sendAsForward(context.sessionID, target, plain, operation, length)
-        }
-        // 段与段之间的间隔：配了随机区间就在区间里等。
-        const wait = segmentDelayMs({
-          sendDelayMs: config.sendDelayMs,
-          minDelayMs: config.reply.minDelayMs,
-          maxDelayMs: config.reply.maxDelayMs,
-        })
-        let sent = 0
-        try {
-          for (const [index, chunk] of chunks.entries()) {
-            const verdict = await permit(target, operation)
-            if (!verdict.allowed) return refuse(context.sessionID, verdict, sent, chunks.length)
-            const response = await send(target, chunk)
-            trackSent(target, response)
-            sent += 1
-            if (index < chunks.length - 1 && wait > 0) {
-              await delay(wait)
-            }
+        const messages: Outgoing[] = []
+        for (const plain of plains) {
+          const length = splitGraphemes(plain).length
+          if (forwardThreshold > 0 && length > forwardThreshold) {
+            messages.push({ kind: "forward", nodes: await buildForwardNodes(plain) })
+            continue
           }
-        } catch (error) {
-          if (sent > 0) manager.markMessageSent(context.sessionID)
-          logger.error(`${label} 发送消息失败，已发送 ${sent}/${chunks.length} 段`, error)
-          // 已经发出部分段落时不要允许整条重试，否则会重复发送。
-          return text(`error: 消息只发送了 ${sent}/${chunks.length} 段`, { retryable: sent === 0 })
+          // 单条超过配置的字数就拆成多段发。
+          for (const chunk of splitMessage(plain, config.reply.segmentChars)) {
+            messages.push({ kind: "text", text: chunk })
+          }
         }
-        manager.markMessageSent(context.sessionID)
-        logger.info(`${label} 已发送 ${length} 字`, traceMeta(context.sessionID))
-        await traceSent(context.sessionID, target, { chars: length, mode: "plain", segments: sent })
-        return text("你已成功发送消息，可以选择结束对话")
+        // 剩余额度不够时，宁可把整批合成一条合并转发，也不要把回复截成半截。
+        if (forwardThreshold > 0 && messages.length > limiter.remaining(modelSendScope(target))) {
+          const nodes: ForwardNode[] = []
+          for (const plain of plains) nodes.push(...(await buildForwardNodes(plain)))
+          messages.length = 0
+          messages.push({ kind: "forward", nodes })
+        }
+        return await sendOutgoing(context.sessionID, target, operation, {
+          messages,
+          wording: { noun: "消息", unit: "条" },
+          successText: sentMessageText,
+          chars,
+        })
       },
     })
 
     editor.add({
       name: "send_image",
       description:
-        "向当前 QQ 群聊或私聊发送一张图片。file 可以是本地路径或 http(s) 图片地址；base64 传 base64:// 形式的数据。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录；http(s) 地址只允许公网地址。",
+        "向当前 QQ 群聊或私聊发送图片。file 是图片来源列表（本地路径或 http(s) 地址），base64 是 base64 数据列表；两个列表合成一批图片，一条一个。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录；http(s) 地址只允许公网地址。",
       input: {
         type: "object",
         properties: {
-          file: { type: "string", description: "本地文件路径或图片 URL" },
-          base64: { type: "string", description: "base64 编码的图片数据" },
+          file: {
+            type: "array",
+            description: "本地文件路径或图片 URL 列表，一条一个",
+            items: { type: "string" },
+          },
+          base64: {
+            type: "array",
+            description: "base64 编码的图片数据列表，一条一个",
+            items: { type: "string" },
+          },
         },
         additionalProperties: false,
       },
@@ -722,21 +859,30 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const target = prepared.target
         const denied = checkReplyPermission(context.sessionID, target)
         if (denied) return text(denied)
-        const file = input.file ?? (input.base64 ? `base64://${input.base64}` : undefined)
-        if (!file) return text("error: 缺少 file 或 base64")
-        const tooLarge = checkInlineSize(file, "图片")
-        if (tooLarge) return text(tooLarge)
-        if (!isInlineData(file)) guardOutbound(target, file)
-        // 路径白名单在这里就判定：不过就不占发送额度。内联数据不涉及路径与网络。
+        const sources = [
+          ...toStringList(input.file),
+          ...toStringList(input.base64).map((value) =>
+            isInlineData(value) ? value : `base64://${value}`,
+          ),
+        ]
+        if (sources.length === 0) return text("error: 缺少 file 或 base64")
+        // 整批先校验：一条不过关就整批不发。
         const mediaCheck = mediaFor(context.sessionID)
-        const plan = isInlineData(file) ? undefined : await mediaCheck.check(file)
-        const verdict = await permit(target, nextOperation())
-        if (!verdict.allowed) return refuse(context.sessionID, verdict)
-        const media = plan ? mediaCheck.materialize(plan) : file
-        const response = await send(target, [{ type: "image", data: { file: media } }])
-        trackSent(target, response)
-        manager.markMessageSent(context.sessionID)
-        return text("你已成功发送图片，可以选择结束对话")
+        const payloads: unknown[][] = []
+        for (const source of sources) {
+          const tooLarge = checkInlineSize(source, "图片")
+          if (tooLarge) return text(tooLarge)
+          if (!isInlineData(source)) guardOutbound(target, source)
+          // 路径白名单在这里就判定：不过就不占发送额度。内联数据不涉及路径与网络。
+          const plan = isInlineData(source) ? undefined : await mediaCheck.check(source)
+          const media = plan ? mediaCheck.materialize(plan) : source
+          payloads.push([{ type: "image", data: { file: media } }])
+        }
+        return await sendOutgoing(context.sessionID, target, nextOperation(), {
+          messages: payloads.map((payload) => ({ kind: "segments", payload })),
+          wording: { noun: "图片", unit: "张" },
+          successText: sentImageText,
+        })
       },
     })
 
@@ -813,11 +959,15 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "send_sticker",
       description:
-        "发送一张收藏表情（表情包）。id 是收藏表情编号，先用 qq_favorite_list 查看编号与标签的对应关系。",
+        "发送收藏表情（表情包）。id 是收藏表情编号列表，一条编号发一张；先用 qq_favorite_list 查看编号与标签的对应关系。",
       input: {
         type: "object",
         properties: {
-          id: { type: "number", description: "收藏表情编号" },
+          id: {
+            type: "array",
+            description: "收藏表情编号列表，一条编号发一张",
+            items: { type: "number" },
+          },
         },
         required: ["id"],
         additionalProperties: false,
@@ -830,46 +980,59 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const target = prepared.target
         const denied = checkReplyPermission(context.sessionID, target)
         if (denied) return text(denied)
-        const id = input.id
-        if (typeof id !== "number" || !Number.isInteger(id)) {
+        const ids = toNumberList(input.id)
+        if (ids.length === 0) {
           return text("error: 缺少 id（收藏表情编号）")
         }
         const faces = await favorites.list()
         const rows = await favoriteIndex.sync(faces, await collection.list())
-        const row = rows.find((item) => item.id === id)
-        if (!row) {
-          return text(`error: 没有找到编号 ${id} 的收藏表情，可用编号：${formatFavoriteIds(rows)}`)
+        // 整批先校验：编号有一个对不上就整批不发。
+        const stickers: { id: number; tag: string; payload: unknown[] }[] = []
+        for (const id of ids) {
+          const row = rows.find((item) => item.id === id)
+          if (!row) {
+            return text(
+              `error: 没有找到编号 ${id} 的收藏表情，可用编号：${formatFavoriteIds(rows)}`,
+            )
+          }
+          const url = typeof row.face.url === "string" ? row.face.url : undefined
+          if (!url) return text(`error: 编号 ${id} 的收藏表情缺少可用地址`)
+          guardOutbound(target, url)
+          // 收藏表情的地址同样来自外部，要走和图片一致的路径与地址白名单。
+          let plan
+          try {
+            plan = await outbound.check(url)
+          } catch (error) {
+            return text(`error: ${error instanceof Error ? error.message : String(error)}`)
+          }
+          // QQ 收藏表情带 sub_type=1（KCUSTOM）；本机收集的表情不在 QQ 收藏里，按普通图片发。
+          const data: { file: string; sub_type?: number } = { file: outbound.materialize(plan) }
+          if (!row.collected) data.sub_type = CUSTOM_FACE_SUB_TYPE
+          stickers.push({ id, tag: row.tag || "未标注", payload: [{ type: "image", data }] })
         }
-        const url = typeof row.face.url === "string" ? row.face.url : undefined
-        if (!url) return text(`error: 编号 ${id} 的收藏表情缺少可用地址`)
-        guardOutbound(target, url)
-        // 收藏表情的地址同样来自外部，要走和图片一致的路径与地址白名单。
-        let plan
-        try {
-          plan = await outbound.check(url)
-        } catch (error) {
-          return text(`error: ${error instanceof Error ? error.message : String(error)}`)
-        }
-        const verdict = await permit(target, nextOperation())
-        if (!verdict.allowed) return refuse(context.sessionID, verdict)
-        // QQ 收藏表情带 sub_type=1（KCUSTOM）；本机收集的表情不在 QQ 收藏里，按普通图片发。
-        const data: { file: string; sub_type?: number } = { file: outbound.materialize(plan) }
-        if (!row.collected) data.sub_type = CUSTOM_FACE_SUB_TYPE
-        const response = await send(target, [{ type: "image", data }])
-        trackSent(target, response)
-        manager.markMessageSent(context.sessionID)
-        return text(`你已成功发送收藏表情 ${id}「${row.tag || "未标注"}」，可以选择结束对话`)
+        return await sendOutgoing(context.sessionID, target, nextOperation(), {
+          messages: stickers.map((sticker) => ({ kind: "segments", payload: sticker.payload })),
+          wording: { noun: "收藏表情", unit: "个" },
+          successText: (count) =>
+            count === 1
+              ? `你已成功发送收藏表情 ${stickers[0]?.id}「${stickers[0]?.tag}」，可以选择结束对话`
+              : `你已成功发送 ${count} 个收藏表情，可以选择结束对话`,
+        })
       },
     })
 
     editor.add({
       name: "send_record",
       description:
-        "向当前 QQ 群聊或私聊发送一条语音。file 可以是本地路径或 http(s) 音频地址。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录；http(s) 地址只允许公网地址。",
+        "向当前 QQ 群聊或私聊发送语音。file 是语音来源列表（本地路径、http(s) 音频地址或 base64:// 数据），一条一个。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录；http(s) 地址只允许公网地址。",
       input: {
         type: "object",
         properties: {
-          file: { type: "string", description: "本地文件路径或音频 URL" },
+          file: {
+            type: "array",
+            description: "本地文件路径、音频 URL 或 base64:// 数据列表，一条一个",
+            items: { type: "string" },
+          },
         },
         additionalProperties: false,
       },
@@ -881,19 +1044,24 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const target = prepared.target
         const denied = checkReplyPermission(context.sessionID, target)
         if (denied) return text(denied)
-        if (!input.file) return text("error: 缺少 file")
-        const tooLarge = checkInlineSize(input.file, "语音")
-        if (tooLarge) return text(tooLarge)
-        if (!isInlineData(input.file)) guardOutbound(target, input.file)
+        const sources = toStringList(input.file)
+        if (sources.length === 0) return text("error: 缺少 file")
+        // 整批先校验：一条不过关就整批不发。
         const mediaCheck = mediaFor(context.sessionID)
-        const plan = isInlineData(input.file) ? undefined : await mediaCheck.check(input.file)
-        const verdict = await permit(target, nextOperation())
-        if (!verdict.allowed) return refuse(context.sessionID, verdict)
-        const media = plan ? mediaCheck.materialize(plan) : input.file
-        const response = await send(target, [{ type: "record", data: { file: media } }])
-        trackSent(target, response)
-        manager.markMessageSent(context.sessionID)
-        return text("你已成功发送语音，可以选择结束对话")
+        const payloads: unknown[][] = []
+        for (const source of sources) {
+          const tooLarge = checkInlineSize(source, "语音")
+          if (tooLarge) return text(tooLarge)
+          if (!isInlineData(source)) guardOutbound(target, source)
+          const plan = isInlineData(source) ? undefined : await mediaCheck.check(source)
+          const media = plan ? mediaCheck.materialize(plan) : source
+          payloads.push([{ type: "record", data: { file: media } }])
+        }
+        return await sendOutgoing(context.sessionID, target, nextOperation(), {
+          messages: payloads.map((payload) => ({ kind: "segments", payload })),
+          wording: { noun: "语音", unit: "条" },
+          successText: sentRecordText,
+        })
       },
     })
 
@@ -929,11 +1097,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const denied = checkReplyPermission(context.sessionID, target)
         if (denied) return text(denied)
         const identity = await botIdentity()
-        const nodes: {
-          user_id: number
-          nickname: string
-          content: { type: string; data: { text: string } }[]
-        }[] = []
+        const nodes: ForwardNode[] = []
         for (const node of input.nodes ?? []) {
           const body = toPlainText(node.content ?? "").trim()
           // 合并转发里每段都要扫：昵称由插件固定，模型只能控制正文。
@@ -1205,12 +1369,20 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "send_file",
       description:
-        "向当前 QQ 群聊或私聊发送一个本地文件。file 是文件路径，只能是机器人允许发送的目录里的普通文件；owner/admin 可用工作目录、媒体目录和配置放开的目录，普通成员只能用媒体目录；name 是对方看到的文件名，省略时用原文件名。",
+        "向当前 QQ 群聊或私聊发送本地文件。file 是文件路径列表，只能是机器人允许发送的目录里的普通文件；name 是对方看到的文件名列表，与 file 一一对应，省略时用原文件名。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录。",
       input: {
         type: "object",
         properties: {
-          file: { type: "string", description: "本地文件路径（必填）" },
-          name: { type: "string", description: "对方看到的文件名；省略时用原文件名" },
+          file: {
+            type: "array",
+            description: "本地文件路径列表（必填），一条一个",
+            items: { type: "string" },
+          },
+          name: {
+            type: "array",
+            description: "对方看到的文件名列表，与 file 一一对应；省略时用原文件名",
+            items: { type: "string" },
+          },
         },
         required: ["file"],
         additionalProperties: false,
@@ -1223,25 +1395,31 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const target = prepared.target
         const denied = checkReplyPermission(context.sessionID, target)
         if (denied) return text(denied)
-        const file = input.file?.trim()
-        if (!file) return text("error: 缺少 file")
-        let plan
-        try {
-          plan = await mediaFor(context.sessionID).check(file)
-        } catch (error) {
-          return text(`error: ${error instanceof Error ? error.message : String(error)}`)
+        const files = toStringList(input.file)
+        if (files.length === 0) return text("error: 缺少 file")
+        const names = toStringSlots(input.name)
+        const mediaCheck = mediaFor(context.sessionID)
+        // 整批先校验：一条不过关就整批不发。
+        const payloads: unknown[][] = []
+        for (const [index, file] of files.entries()) {
+          let plan
+          try {
+            plan = await mediaCheck.check(file)
+          } catch (error) {
+            return text(`error: ${error instanceof Error ? error.message : String(error)}`)
+          }
+          if (plan.kind !== "local") return text("error: 只能发送本地文件")
+          const path = plan.path
+          const name = names[index] || basename(path)
+          // 文件内容没法扫描，路径与显示名同样过一遍出站检查。
+          guardOutbound(target, `${name}\n${path}`)
+          payloads.push([{ type: "file", data: { file: path, name } }])
         }
-        if (plan.kind !== "local") return text("error: 只能发送本地文件")
-        const path = plan.path
-        const name = input.name?.trim() || basename(path)
-        // 文件内容没法扫描，路径与显示名同样过一遍出站检查。
-        guardOutbound(target, `${name}\n${path}`)
-        const verdict = await permit(target, nextOperation())
-        if (!verdict.allowed) return refuse(context.sessionID, verdict)
-        const response = await send(target, [{ type: "file", data: { file: path, name } }])
-        trackSent(target, response)
-        manager.markMessageSent(context.sessionID)
-        return text("你已成功发送文件，可以选择结束对话")
+        return await sendOutgoing(context.sessionID, target, nextOperation(), {
+          messages: payloads.map((payload) => ({ kind: "segments", payload })),
+          wording: { noun: "文件", unit: "个" },
+          successText: sentFileText,
+        })
       },
     })
   })
