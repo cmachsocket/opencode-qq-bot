@@ -42,7 +42,7 @@ import { RuntimeStart } from "./runtime/start"
 import { packageRoot, seedFile } from "./seed"
 import { redactUrl, SensitiveChecker } from "./sensitive"
 import { knownSecrets } from "./known-secrets"
-import { SessionManager } from "./session/manager"
+import { SessionManager, type HandoverState } from "./session/manager"
 import { currentTimeText, PROACTIVE_HINT } from "./session/prompt"
 import { proactiveProbability } from "./session/proactive"
 import { packageDirectory, seedSouls, SoulLibrary } from "./session/soul"
@@ -143,18 +143,31 @@ function eventTarget(event: MessageEvent): ChatTarget {
 }
 
 /**
+ * 跨重启保留的状态。
+ *
+ * 面板会话让已登录的浏览器不用重新登录；在途状态让重启之后还能接上
+ * 上一轮还在跑的消息与投递。
+ */
+interface PluginCarry {
+  /** 面板会话：令牌没变时浏览器不用重新登录。 */
+  panel?: PanelAuth
+  /** 上一代交过来的在途状态。 */
+  handover?: HandoverState[]
+}
+
+/**
  * 跑一遍插件初始化。
  *
  * 面板触发重启时这一份会再跑一次：上一代先完整卸载，再从 `config.json`
- * 重新读取配置。`previousPanelAuth` 用来把面板会话带到新一代，
+ * 重新读取配置。`carry` 用来把面板会话与在途状态带到新一代，
  * 令牌没变的话已登录的浏览器不用重新登录。
  */
 const initializer = {
   async initialize(
     ctx: Plugin.Context,
-    previousPanelAuth?: PanelAuth,
+    carry?: PluginCarry,
     restart?: () => void,
-  ): Promise<SetupGeneration<PanelAuth>> {
+  ): Promise<SetupGeneration<PluginCarry>> {
     // 配置还没解析出来，先用一个只写控制台的日志器兜底，解析完再换成正式日志器。
     const bootstrap = createLogger("[qq-bot]", { file: false })
     const version = pluginVersion()
@@ -215,9 +228,11 @@ const initializer = {
       runtime: panelRuntime,
       models: createModelProvider(ctx.model),
       logger,
-      ...(previousPanelAuth ? { auth: previousPanelAuth } : {}),
+      ...(carry?.panel ? { auth: carry.panel } : {}),
       ...(restart ? { onRestart: restart } : {}),
     })
+    // 交给下一代的跨重启状态：面板会话换新的，在途状态由交接回调填。
+    const carryOut: PluginCarry = { panel: panel.sessions }
 
     // 配置文件被外部改动时热更新：日志级别这类字段改完立即生效。
     const unsubscribeLevel = controller.onChange((next) => {
@@ -248,6 +263,8 @@ const initializer = {
     let disposed = false
     // 主动说话的定时器：初始化没走到那一步时也是 undefined。
     let proactiveTimer: ReturnType<typeof setInterval> | undefined
+    // 这一代的会话管理器：运行时搭起来之后才有，重启交接靠它导出在途状态。
+    let currentManager: SessionManager | undefined
 
     // 卸载步骤随资源一起登记：初始化还没结束时新实例就会来要清理函数，
     // 那时 dispose 必须已经可用，否则两份实例并存，谁的工具生效全看谁后注册。
@@ -490,6 +507,8 @@ const initializer = {
         cleanup.add("停止会话管理", () => manager.dispose(), CleanupOrder.manager)
         panelRuntime.manager = manager
         cleanup.add("落盘会话状态", () => manager.flush(), CleanupOrder.persist)
+        // 这一代的会话管理器：重启交接要靠它导出在途状态。
+        currentManager = manager
         // 交接在途状态最先做：接管方要拿到上一轮还在跑的状态。
         cleanup.add(
           "交接在途状态",
@@ -503,13 +522,11 @@ const initializer = {
         if (disposed) return
         await manager.load()
         // 接管上一实例留下的在途状态：那一轮还在上游跑，丢掉的话这轮的回复就没了。
-        // 只有真的接管了旧实例才有东西可接。
-        if (previous) {
-          const handover = takeHandover()
-          if (handover.length > 0) {
-            const adopted = await manager.adoptHandover(handover)
-            logger.info(`已接管上一实例的 ${adopted} 个聊天状态`)
-          }
+        // 来源有两个：别的实例接管本实例时留下的，面板重启时上一代交出来的。
+        const handover = [...takeHandover(), ...(carry?.handover ?? [])]
+        if (handover.length > 0) {
+          const adopted = await manager.adoptHandover(handover)
+          logger.info(`已接管上一实例的 ${adopted} 个聊天状态`)
         }
         // 进程重启时上游可能还在跑上一轮；恢复它的状态，否则模型调用 QQ 工具会被拒绝。
         await manager.restoreInflight()
@@ -1162,7 +1179,20 @@ const initializer = {
       })
     }
 
-    return { dispose, carry: panel.sessions }
+    return {
+      dispose,
+      carry: carryOut,
+      // 面板重启时把在途状态交给下一代：卸载会清掉这些状态。
+      handover: async () => {
+        if (!currentManager) return
+        try {
+          const states = await currentManager.exportHandover()
+          if (states.length > 0) carryOut.handover = states
+        } catch (error) {
+          logger.warn("导出在途状态失败，重启后这批消息要重新排队", error)
+        }
+      },
+    }
   },
 }
 
@@ -1171,7 +1201,7 @@ export default Plugin.define({
   async setup(ctx) {
     // 重启入口由面板调用：先卸载当前一代，再用最新配置重新初始化。
     let restart: () => void = () => {}
-    const lifecycle = new RestartableSetup<PanelAuth>((carry) =>
+    const lifecycle = new RestartableSetup<PluginCarry>((carry) =>
       initializer.initialize(ctx, carry, () => restart()),
     )
     restart = () => {

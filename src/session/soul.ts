@@ -148,15 +148,25 @@ export class SoulStore {
         this.#watch()
         return
       }
-      this.#path = undefined
-      this.#logger.warn(`角色设定不可用：${check.reason}`)
+      // 路径留着：reload() 才有东西可重试。
+      this.#path = target
+      if (check.outsideRoots) {
+        // 允许目录之外的文件不盯着：改路径或改允许目录都要重载插件。
+        this.#logger.warn(`角色设定不可用：${check.reason}（改好路径或允许目录后需要重载插件）`)
+        return
+      }
+      // 路径本身没问题（文件太大、不是普通文件等）：盯着它，改好就自动恢复。
+      this.#logger.warn(`角色设定不可用：${check.reason}（改好文件后会自动重新加载）`)
+      this.#watch()
       return
     }
     this.#path = check.path
     const content = await readSoulContent(check.path, this.options.secrets ?? [])
     if (content.reason) {
+      // 内容被拒时路径是合法的：照样盯着文件，改好之后自动重新加载。
       this.#text = ""
-      this.#logger.warn(`角色设定不可用：${content.reason}`)
+      this.#logger.warn(`角色设定不可用：${content.reason}（改好文件后会自动重新加载）`)
+      this.#watch()
       return
     }
     this.#text = content.text
@@ -278,15 +288,18 @@ export class SoulLibrary {
     return store
   }
 
-  /** 缓存的设定份数有上限：超出后丢掉最早加载的，别让它无界增长。 */
+  /**
+   * 缓存的设定份数有上限：超出后丢掉最早加载的，别让它无界增长。
+   *
+   * 默认档排在最前面，不能被淘汰：跳过它继续找下一份，
+   * 否则上限会一直卡在「刚好比上限多一份」的状态上。
+   */
   #evict(): void {
-    while (this.#stores.size > MAX_SOUL_STORES) {
-      const oldest = this.#stores.keys().next()
-      if (oldest.done) break
-      const store = this.#stores.get(oldest.value)
-      if (store === this.#defaultStore) break
-      this.#stores.delete(oldest.value)
-      store?.dispose()
+    for (const [key, store] of this.#stores) {
+      if (this.#stores.size <= MAX_SOUL_STORES) return
+      if (store === this.#defaultStore) continue
+      this.#stores.delete(key)
+      store.dispose()
     }
   }
 

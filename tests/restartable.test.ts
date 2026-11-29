@@ -24,6 +24,50 @@ describe("RestartableSetup", () => {
     expect(events).toEqual(["start:1:none", "dispose:1", "start:2:1", "dispose:2"])
   })
 
+  it("重启前先交出在途状态，交给下一代", async () => {
+    const events: string[] = []
+    let generation = 0
+    const setup = new RestartableSetup<{ id: number; handover?: string }>(async (carry) => {
+      generation += 1
+      const id = generation
+      events.push(`start:${id}:${carry?.handover ?? "none"}`)
+      const state: { id: number; handover?: string } = { id }
+      return {
+        carry: state,
+        dispose: async () => {
+          events.push(`dispose:${id}`)
+        },
+        handover: async () => {
+          events.push(`handover:${id}`)
+          state.handover = "在途状态"
+        },
+      }
+    })
+
+    await setup.begin()
+    await setup.restart()
+
+    expect(events).toEqual(["start:1:none", "handover:1", "dispose:1", "start:2:在途状态"])
+  })
+
+  it("交出在途状态失败也要继续重启", async () => {
+    let starts = 0
+    const setup = new RestartableSetup<number>(async () => {
+      starts += 1
+      return {
+        carry: starts,
+        dispose: async () => {},
+        handover: async () => {
+          throw new Error("导出失败")
+        },
+      }
+    })
+
+    await setup.begin()
+    await expect(setup.restart()).resolves.toBeUndefined()
+    expect(starts).toBe(2)
+  })
+
   it("并发重启共享同一次执行", async () => {
     let starts = 0
     const setup = new RestartableSetup<number>(async () => {

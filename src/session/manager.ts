@@ -1082,6 +1082,8 @@ export class SessionManager {
   async adoptHandover(handover: readonly HandoverState[]): Promise<number> {
     let adopted = 0
     let changed = false
+    // 接手后要立刻发出去的聊天：收集窗口已经过了（或本来就没有）的那几批。
+    const ready: ChatTarget[] = []
     for (const item of handover) {
       // 配置里已经移除的目标不再接管，避免旧状态继续获得工具权限。
       if (!isTargetAllowed(this.config.access, item.target, this.config.ownerQQ)) continue
@@ -1118,6 +1120,11 @@ export class SessionManager {
       // 收集窗口还没到点：新实例接着等，别让这批消息提前发出去。
       if (item.collectUntil !== undefined && item.collectUntil > Date.now()) {
         this.startCollectWindow(state, item.collectUntil)
+      } else {
+        // 窗口已经过了（或本来就没有）：这批消息现在就投出去。
+        // 不在这里放行的话，只能等下一条 QQ 消息进来才会动，
+        // 而那一条又会开一个全新的窗口，把这批一起压住。
+        ready.push(item.target)
       }
       // 缓存里的消息已经收过，补历史时别再重复一遍。
       for (const turn of state.buffer) {
@@ -1135,6 +1142,10 @@ export class SessionManager {
     }
     // 接手的绑定与位置要落盘，重启后才知道这一轮已经投递到哪里。
     if (changed) this.scheduleSave()
+    // 窗口已过的批次立刻投递：接手的聊天不能干等着新消息。
+    for (const target of ready) {
+      await this.targetMutex(target).runExclusive(() => this.drain(this.state(target)))
+    }
     return adopted
   }
 

@@ -55,7 +55,14 @@ export function withinRoots(target: string, roots: readonly string[]): boolean {
 
 /** 路径检查的结果。 */
 export type SoulPathCheck =
-  { ok: true; path: string } | { ok: false; missing: boolean; reason: string }
+  | { ok: true; path: string }
+  | {
+      ok: false
+      missing: boolean
+      reason: string
+      /** 路径本身在允许根之外：改了配置才有救，只能重载插件。 */
+      outsideRoots: boolean
+    }
 
 /**
  * 检查角色设定文件路径能不能用。
@@ -86,29 +93,53 @@ export async function checkSoulPath(
       return {
         ok: false,
         missing: false,
+        outsideRoots: true,
         reason: `角色设定文件 ${absolute} 不在允许的目录内，已拒绝加载`,
       }
     }
     if (!missing) {
-      return { ok: false, missing: false, reason: `角色设定文件读不到：${absolute}` }
+      return {
+        ok: false,
+        missing: false,
+        outsideRoots: false,
+        reason: `角色设定文件读不到：${absolute}`,
+      }
     }
-    return { ok: false, missing: true, reason: `角色设定文件不存在：${absolute}` }
+    return {
+      ok: false,
+      missing: true,
+      outsideRoots: false,
+      reason: `角色设定文件不存在：${absolute}`,
+    }
   }
   if (!withinRoots(real, roots)) {
     return {
       ok: false,
       missing: false,
+      outsideRoots: true,
       reason: `角色设定文件 ${absolute} 不在允许的目录内，已拒绝加载`,
     }
   }
   const info = await stat(real).catch(() => undefined)
-  if (!info) return { ok: false, missing: false, reason: `角色设定文件读不到：${absolute}` }
+  if (!info)
+    return {
+      ok: false,
+      missing: false,
+      outsideRoots: false,
+      reason: `角色设定文件读不到：${absolute}`,
+    }
   if (!info.isFile())
-    return { ok: false, missing: false, reason: `角色设定路径不是普通文件：${absolute}` }
+    return {
+      ok: false,
+      missing: false,
+      outsideRoots: false,
+      reason: `角色设定路径不是普通文件：${absolute}`,
+    }
   if (info.size > MAX_SOUL_BYTES) {
     return {
       ok: false,
       missing: false,
+      outsideRoots: false,
       reason: `角色设定文件超过 ${MAX_SOUL_BYTES} 字节：${absolute}`,
     }
   }

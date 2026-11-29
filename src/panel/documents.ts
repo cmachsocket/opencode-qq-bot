@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path"
 import { parseTargetKey } from "../chat"
 import { backupFile, DIR_MODE, writeJsonAtomic } from "../fs/atomic"
 import { knownSecrets } from "../known-secrets"
+import type { Logger } from "../logger"
 import {
   parseChatOverrides,
   resolveChatOverridesPath,
@@ -11,7 +12,7 @@ import {
 } from "../overrides"
 import { maskKnownSecrets } from "../sensitive"
 import { copyToSafeMap, hasKey, isSafeKey, safeMap } from "../safe-object"
-import { acquireStateLock } from "../state-lock"
+import { acquireStateLock, type StateLock } from "../state-lock"
 import { defaultToolPolicy, parseToolPolicy, resolveToolProfilesPath } from "../tools/policy"
 import type { PanelRuntime } from "./runtime"
 
@@ -195,15 +196,29 @@ type SaveOutcome<T> = { status: "saved"; result: T } | { status: "invalid" } | {
  * 面板的保存是「读文件 → 合并 → 写回」：没有互斥的话两个并发请求会互相覆盖，
  * 后写的拿自己的旧视图盖掉先写的改动，而且谁也不报错。
  * 锁文件就放在文档旁边，两份文档各锁各的。
+ *
+ * 锁文件建不出来时（目录只读、权限不足）降级成无锁写入：锁只是防并发丢改动，
+ * 让保存功能整个不可用更糟。
  */
 async function withDocumentLock<T>(
+  logger: Logger,
   path: string,
   run: () => Promise<SaveOutcome<T>>,
 ): Promise<SaveOutcome<T>> {
   const lockPath = join(dirname(path), `.${basename(path)}.lock`)
-  await mkdir(dirname(lockPath), { recursive: true, mode: DIR_MODE })
-  const lock = await acquireStateLock(lockPath, { retries: LOCK_RETRIES })
-  if (!lock) return { status: "busy" }
+  let lock: StateLock | undefined
+  let busy = false
+  try {
+    await mkdir(dirname(lockPath), { recursive: true, mode: DIR_MODE })
+    lock = await acquireStateLock(lockPath, { retries: LOCK_RETRIES })
+    busy = lock === undefined
+  } catch (error) {
+    logger.warn("获取文档锁失败，按无锁写入处理", error)
+    lock = undefined
+  }
+  // 锁被占用：有人正在改这份文档，这次先不写。
+  if (busy) return { status: "busy" }
+  if (!lock) return await run()
   try {
     return await run()
   } finally {
@@ -293,7 +308,7 @@ export async function saveChatOverrides(
   if (problems.length > 0) return { problems }
 
   const path = chatOverridesPath(runtime)
-  const saved = await withDocumentLock(path, async () => {
+  const saved = await withDocumentLock(runtime.logger, path, async () => {
     const { raw } = await readJsonFile(path)
     const source = isPlainObject(raw) ? raw : {}
     // 文件里的其它顶层键原样保留：面板只管自己那几个字段，不该把别的抹掉。
@@ -442,7 +457,7 @@ export async function saveToolProfiles(
   if (problems.length > 0) return { problems }
 
   const path = toolProfilesPath(runtime)
-  const saved = await withDocumentLock(path, async () => {
+  const saved = await withDocumentLock(runtime.logger, path, async () => {
     const { raw } = await readJsonFile(path)
     const source = isPlainObject(raw) ? raw : {}
     const baseProfiles: Record<string, unknown> = isPlainObject(source.profiles)

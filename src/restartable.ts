@@ -4,6 +4,12 @@ export interface SetupGeneration<T> {
   dispose: () => Promise<void>
   /** 跨重启保留的状态，交给下一次初始化。 */
   carry?: T
+  /**
+   * 交出在途状态：重启前调用一次。
+   *
+   * 卸载会清掉这些状态，重启之后只能靠它接上。
+   */
+  handover?: () => Promise<void>
 }
 
 /**
@@ -47,6 +53,14 @@ export class RestartableSetup<T> {
       if (this.stopped) return
       const previous = this.current
       this.current = undefined
+      // 先交出在途状态：卸载之后这些状态就没了，只能靠它接上。
+      if (previous?.handover) {
+        try {
+          await previous.handover()
+        } catch {
+          // 交不出来也要继续重启：插件不能因为交接失败就停摆。
+        }
+      }
       await previous?.dispose()
       if (this.stopped) return
       const next = await this.start(previous?.carry)

@@ -229,6 +229,40 @@ describe("角色设定的边界", () => {
     store.dispose()
   })
 
+  it("内容被拒后改好文件能自动恢复", async () => {
+    const root = await makeDir("soul-guard-recover")
+    const file = join(root, "soul.txt")
+    await writeFile(
+      file,
+      "你好\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n",
+      "utf-8",
+    )
+
+    const store = new SoulStore(options({ soulPath: file, home: root }), logger)
+    await store.load()
+    expect(store.text).toBe("")
+
+    // 改好文件之后不用重载插件：监听器会把新内容读回来。
+    await writeFile(file, "改好了", "utf-8")
+    await waitFor(() => store.text === "改好了")
+    store.dispose()
+  })
+
+  it("越界的路径留着，改好之后能重试", async () => {
+    const home = await makeDir("soul-guard-outside-home")
+    const outside = await makeDir("soul-guard-outside")
+    const file = join(outside, "soul.txt")
+    await writeFile(file, "越界的内容", "utf-8")
+
+    const store = new SoulStore(options({ soulPath: file, home }), logger)
+    await store.load()
+
+    expect(store.text).toBe("")
+    // 路径留着：reload() 才有东西可重试。
+    expect(store.path).toBe(file)
+    store.dispose()
+  })
+
   it("已知凭证明文被替换成占位符", async () => {
     const root = await makeDir("soul-guard-secret")
     const file = join(root, "soul.txt")
@@ -336,6 +370,34 @@ describe("SoulLibrary", () => {
     const store = await library.at("/nonexistent/soul.txt")
     expect(store.text).toBe("")
     expect(store.prompt).toContain("qq_send_message")
+
+    library.dispose()
+  })
+
+  it("缓存超过上限时淘汰最早的那份，默认档留着", async () => {
+    const root = await makeDir("soul-library-evict")
+    await mkdir(soulsDirectory(root))
+    const defaultPath = join(soulsDirectory(root), "default.txt")
+    await writeFile(defaultPath, "默认设定", "utf-8")
+
+    const library = new SoulLibrary(options({ home: root }), logger)
+    const fallback = await library.loadDefault()
+    expect(await library.at(defaultPath)).toBe(fallback)
+
+    const first = join(root, "soul-0.txt")
+    await writeFile(first, "第一份", "utf-8")
+    const oldest = await library.at(first)
+
+    // 超过上限（32 份）之后继续加载：最早的那份要被淘汰。
+    for (let index = 1; index < 40; index += 1) {
+      const file = join(root, `soul-${index}.txt`)
+      await writeFile(file, `第 ${index} 份`, "utf-8")
+      await library.at(file)
+    }
+
+    expect(await library.at(first)).not.toBe(oldest)
+    // 默认档排在最前面，但不能被淘汰掉。
+    expect(await library.at(defaultPath)).toBe(fallback)
 
     library.dispose()
   })

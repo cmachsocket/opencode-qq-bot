@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigController } from "../src/config/live"
 import { ConfigStore } from "../src/config/store"
 import { type Logger } from "../src/logger"
@@ -10,6 +10,12 @@ import { createPanelApp } from "../src/panel/api"
 import { PanelAuth } from "../src/panel/auth"
 import { PanelRuntime } from "../src/panel/runtime"
 import { ToolPolicy } from "../src/tools/policy"
+
+// 文档锁要能单独模拟失败：锁文件建不出来时（权限不足、目录只读）保存要能降级。
+vi.mock("../src/state-lock", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/state-lock")>()
+  return { ...actual, acquireStateLock: vi.fn(actual.acquireStateLock) }
+})
 
 const TOKEN = "panel-token-for-tests"
 /** 放在配置里的面板令牌：面板不回显它。 */
@@ -145,6 +151,23 @@ describe("会话覆盖", () => {
     })
     const live = await runtime.overrides?.current()
     expect(live?.chats["private:200"]?.["proactive.enabled"]).toBe(true)
+  })
+
+  it("锁文件建不出来时降级为无锁写入", async () => {
+    const { acquireStateLock } = await import("../src/state-lock")
+    vi.mocked(acquireStateLock).mockRejectedValueOnce(
+      Object.assign(new Error("permission denied"), { code: "EACCES" }),
+    )
+
+    const response = await put("/api/chat-overrides", {
+      chats: { "group:100": { wake: "all" } },
+    })
+
+    // 锁只是防并发丢改动：拿不到锁不该让保存整个不可用。
+    expect(response.status).toBe(200)
+    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+      chats: { "group:100": { wake: "all" } },
+    })
   })
 
   it("收集窗口也能从面板保存", async () => {

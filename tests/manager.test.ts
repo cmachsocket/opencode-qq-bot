@@ -1902,9 +1902,48 @@ describe("实例交接", () => {
       sessionID: undefined,
     }))
     expect(await second.manager.adoptHandover(handover)).toBe(1)
-    // 没有会话的轮次根本没投到上游，接过来也只是个空壳。
-    expect(second.manager.hasActiveTurn("session-1")).toBe(false)
-    expect(second.manager.snapshot()[0]?.buffered).toBe(1)
+    // 没有会话的轮次根本没投到上游，接过来也只是个空壳：接手的是排队的消息。
+    expect(second.manager.currentTurn("session-1")?.text).toBe("第二条")
+    // 排队的消息接手后立刻投出去，不能干等着下一条 QQ 消息。
+    expect(second.prompts).toHaveLength(1)
+    expect(second.prompts[0]?.text).toBe("第二条")
+  })
+
+  it("接手的收集窗口已经过期时立刻投递", async () => {
+    vi.useFakeTimers()
+    try {
+      const first = createHarness({ collect: { privateMs: 0, groupMs: 10_000 } })
+      vi.setSystemTime(new Date(10_000))
+      await first.manager.enqueue(group(100), { text: "第一条", files: [], atMe: false })
+
+      const handover = await first.manager.exportHandover()
+      expect(handover[0]?.collectUntil).toBe(20_000)
+
+      // 窗口在交接之前就过了：新实例接手后要马上投递，不能干等着新消息。
+      vi.setSystemTime(new Date(30_000))
+      const second = createHarness({ collect: { privateMs: 0, groupMs: 10_000 } })
+      expect(await second.manager.adoptHandover(handover)).toBe(1)
+      expect(second.prompts).toHaveLength(1)
+      expect(second.prompts[0]?.text).toBe("第一条")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("接手的失败批次接手后会重试", async () => {
+    const first = createHarness()
+    first.prompt.mockRejectedValueOnce(new Error("上游拒绝"))
+    await first.manager.enqueue(group(100), { text: "会失败的一条", files: [], atMe: false })
+    expect(first.manager.snapshot()[0]?.pending).toBe(true)
+
+    const handover = await first.manager.exportHandover()
+    expect(handover[0]?.pending).toBeDefined()
+
+    const second = createHarness()
+    expect(await second.manager.adoptHandover(handover)).toBe(1)
+    // 失败批次接手后会重试，不用等下一条消息。
+    expect(second.prompts).toHaveLength(1)
+    expect(second.prompts[0]?.text).toBe("会失败的一条")
   })
 
   it("接手的缓存消息不会在补历史时重复", async () => {
