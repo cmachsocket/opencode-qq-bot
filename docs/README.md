@@ -45,6 +45,7 @@
 | [提交审计 4d05341](reviews/commit-audit-4d05341.md) | 6 个提交：3 高危、5 中危、7 低危                                 |
 | [提交审计 554c1c5](reviews/commit-audit-554c1c5.md) | 22 个提交：4 高危、9 中危、12 低危                               |
 | [提交审计 0af32e6](reviews/commit-audit-0af32e6.md) | 18 个提交：2 中危、3 低危，另 4 条提示                           |
+| [提交审计 5744ec3](reviews/commit-audit-5744ec3.md) | 7 个提交：1 高危、2 中危、1 低危，另 1 条提示                    |
 
 ## 竞品对比（`comparisons/`）
 
