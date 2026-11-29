@@ -152,7 +152,7 @@ new SensitiveChecker().check(同上).allowed === false
 ```
 
 日志里出现这种混淆形式的概率不高，但“出站拦得住、日志漏出去”与
-`docs/configuration.md` 的脱敏承诺不一致。
+`docs/guide/configuration.md` 的脱敏承诺不一致。
 
 建议：对用于检测的副本做 `normalizeText`，再按命中位置回写原文；至少对归一化后的行做一次
 补充打码。补一条全角凭证的日志用例。
@@ -285,7 +285,7 @@ this.inflight ??= this.fetch()...
   剩下的只是失败标记问题（中危 2）。
 - **文档与许可**：`NOTICE` 已补齐 `flare-redact`、`ipaddr.js`、`request-filtering-agent`、
   `winston`、`winston-daily-rotate-file` 等直接依赖，并说明 `@opencode/plugin` /
-  `@opencode/schema` 没有独立 LICENSE 文件；`docs/configuration.md` 与 README / `.env.example`
+  `@opencode/schema` 没有独立 LICENSE 文件；`docs/guide/configuration.md` 与 README / `.env.example`
   已登记 `home`、`rateLimit.*`、`sensitive.enabled`、`log.*`、`media.allowedDirs`，
   `tests/docs.test.ts` 能守住环境变量清单的一致性。
 - **测试覆盖缺口**：现有 420 个用例没有覆盖 `closeLogger` 的作用域（中危 1）、provider 失败后

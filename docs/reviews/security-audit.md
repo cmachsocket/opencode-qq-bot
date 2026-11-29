@@ -20,7 +20,7 @@ SSRF（入站图片下载 + 出站远端媒体）、跨会话数据访问、路�
 | F-07 | 低     | `qq_send_sticker` 不经过出站媒体路径 / URL 校验                                                               | 已修复 |
 | F-08 | 低     | `base64://` 载荷同时绕过敏感扫描与路径策略                                                                    | 已修复 |
 | F-09 | 低     | `sensitive_path` 检测器的路径清单覆盖不全                                                                     | 已修复 |
-| F-10 | 低     | `docs/security-baseline.md` 不变量 14 的描述与实现不符                                                        | 已修复 |
+| F-10 | 低     | `docs/reference/security-baseline.md` 不变量 14 的描述与实现不符                                              | 已修复 |
 | F-11 | 低     | 生产依赖存在 2 个 moderate 级传递依赖漏洞                                                                     | 保留   |
 | F-12 | 提示   | `async-mutex` 是唯一浮动版本的运行时依赖                                                                      | 已修复 |
 
@@ -85,7 +85,7 @@ SSRF（入站图片下载 + 出站远端媒体）、跨会话数据访问、路�
    如果维护者确实需要主动说话能做更多事，应新增一个显式的
    `proactive` 角色 / 工具档，而不是复用 `admin`。
    相应修改 `src/session/manager.ts:1124` 与 `src/tools/policy.ts:146`，
-   并同步 `docs/configuration.md:161`、`docs/security-baseline.md` 不变量 14。
+   并同步 `docs/guide/configuration.md:161`、`docs/reference/security-baseline.md` 不变量 14。
 2. **主动说话默认关闭。** 把 `proactive.enabled` 默认值改为 `false`
    （`src/config.ts:209`），由维护者显式开启。
 3. **主动说话白名单必须显式配置。** 见 F-02。
@@ -135,7 +135,7 @@ SSRF（入站图片下载 + 出站远端媒体）、跨会话数据访问、路�
 校验与使用之间存在 TOCTOU 窗口，攻击者控制的域名可以在两次解析之间把 A 记录切到
 `127.0.0.1` / `169.254.169.254` / 内网地址，NapCat 侧就会照直下载内网资源。
 
-代码注释与 `docs/security-baseline.md:73` 已经把它列为「已知局限」，因此不算实现 bug，
+代码注释与 `docs/reference/security-baseline.md:73` 已经把它列为「已知局限」，因此不算实现 bug，
 但在 F-01 未修复的前提下，这条局限的实际影响被放大：攻击者拿到的不只是内网响应，
 还可能是机器人工作目录内任意文件的内容（`qq_send_image` 的 URL 参数允许模型传任意 URL，
 而模型在 F-01 场景下可以执行本地工具）。
@@ -268,7 +268,7 @@ if (!active) return`，同样因为没有活动轮次而**不拦截**。
 不调用 `outbound.check()`（对比同文件 `:456`、`:544` 的 `qq_send_image` / `qq_send_record`）。
 
 URL 来自 NapCat 自己的收藏表情列表，攻击者无法直接控制，因此实际风险很低。
-但这与 `docs/security-baseline.md:59` 的不变量 5「出站媒体只发白名单目录；远端地址只允许公网」
+但这与 `docs/reference/security-baseline.md:59` 的不变量 5「出站媒体只发白名单目录；远端地址只允许公网」
 不完全一致——存在一个未走校验的出口。
 
 **建议**：同样调用 `outbound.check()`，保持出口一致；或在文档中显式标注该例外。
@@ -303,13 +303,13 @@ URL 来自 NapCat 自己的收藏表情列表，攻击者无法直接控制，�
 
 ## F-10（低）安全基线文档与实现不符
 
-`docs/security-baseline.md:68` 不变量 14 写的是：
+`docs/reference/security-baseline.md:68` 不变量 14 写的是：
 
 > 工具按角色与聊天收窄：普通成员默认没有联网、网页抓取与子代理；执行前二次拦截
 
 但默认 `chat` 档（`src/tools/policy.ts:38`）是
 `allow: ["websearch", "webfetch", "qq_*"]`——普通成员**确实**有联网与网页抓取。
-`docs/configuration.md:279` 与 `docs/comparison-qq-bridge.md:272` 的描述是正确的，
+`docs/guide/configuration.md:279` 与 `docs/comparisons/comparison-qq-bridge.md:272` 的描述是正确的，
 只有 `security-baseline.md` 这一处措辞偏严。
 
 此外该不变量没有提及「owner / 管理员固定使用 `admin` 档（`allow: ["*"]`）」，
@@ -369,13 +369,13 @@ minimatch@10.2.5, 9.0.9
 | F-07 | `qq_send_sticker` 也走 `outbound.check()` + `outbound.materialize()`                                                             | `src/tools/qq.ts`                                           | `tests/tools.test.ts`                           |
 | F-08 | `base64://` 载荷加 5MB 上限，图片与语音都检查                                                                                    | `src/tools/qq.ts`                                           | `tests/tools.test.ts`                           |
 | F-09 | 路径清单补充 `id_ecdsa`、`id_dsa`、`.p12`、`.pfx`、`.jks`、`.keystore`、`.pgpass`、`.my.cnf`、`.htpasswd`、`credentials.db`      | `src/sensitive.ts`                                          | `tests/sensitive.test.ts`                       |
-| F-10 | 修正不变量 14 的措辞，新增不变量 16「无人值守轮次不得使用 `admin` 档」                                                           | `docs/security-baseline.md`                                 | `tests/docs.test.ts`                            |
+| F-10 | 修正不变量 14 的措辞，新增不变量 16「无人值守轮次不得使用 `admin` 档」                                                           | `docs/reference/security-baseline.md`                       | `tests/docs.test.ts`                            |
 | F-12 | `async-mutex` 改为精确版本 `0.5.0`                                                                                               | `package.json`                                              | —                                               |
 
 保留未改的发现：
 
 - **F-03**：出站远端媒体仍是「插件预检一次 + NapCat 下载时再解析一次」，DNS 重绑定窗口
-  由 NapCat 侧决定，插件无法彻底消除；已在 `docs/security-baseline.md` 声明为已知局限。
+  由 NapCat 侧决定，插件无法彻底消除；已在 `docs/reference/security-baseline.md` 声明为已知局限。
 - **F-11**：`glob` / `minimatch` 的两条 moderate 漏洞来自 `@opencode/plugin` 与 eslint 的
   传递依赖，修复版本是跨大版本（`glob >= 14`、`minimatch >= 11`）。强制 `overrides`
   可能破坏上游运行，等上游升级，不在本插件里硬改。
@@ -418,5 +418,5 @@ minimatch@10.2.5, 9.0.9
 5. **F-03**：出站远端媒体改为插件侧下载（改动较大，可排后）。
 6. **F-07 ~ F-12**：文档与配置一致性修补。
 
-每条修复都应按 `docs/security-baseline.md` 的「变更流程」同步更新
-不变量表、`docs/configuration.md`、`.env.example`、README 与对应测试。
+每条修复都应按 `docs/reference/security-baseline.md` 的「变更流程」同步更新
+不变量表、`docs/guide/configuration.md`、`.env.example`、README 与对应测试。

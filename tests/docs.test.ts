@@ -4,9 +4,9 @@ import { CONFIG_FIELDS } from "../src/config/fields"
 
 const read = (name: string): string => readFileSync(new URL(`../${name}`, import.meta.url), "utf8")
 
-const configuration = read("docs/configuration.md")
+const configuration = read("docs/guide/configuration.md")
 const readme = read("README.md")
-const panel = read("docs/panel.md")
+const panel = read("docs/guide/panel.md")
 const changelog = read("CHANGELOG.md")
 const example = JSON.parse(read("opencode.example.json")) as {
   plugins: Array<{ options: Record<string, unknown> }>
@@ -42,7 +42,7 @@ describe("配置来源", () => {
 
   it("文档不再出现旧的环境变量名", () => {
     for (const name of REMOVED_ENV) {
-      expect(configuration, `${name} 不该再出现在 docs/configuration.md`).not.toContain(name)
+      expect(configuration, `${name} 不该再出现在 docs/guide/configuration.md`).not.toContain(name)
       expect(readme, `${name} 不该再出现在 README`).not.toContain(name)
     }
   })
@@ -54,7 +54,7 @@ describe("配置来源", () => {
   })
 })
 
-/** README 只列常用配置项，完整字段表在 docs/configuration.md。 */
+/** README 只列常用配置项，完整字段表在 docs/guide/configuration.md。 */
 const README_KEY_FIELDS = [
   "ownerQQ",
   "admins",
@@ -76,9 +76,9 @@ const README_KEY_FIELDS = [
 ]
 
 describe("字段表与注册表一致", () => {
-  it("docs/configuration.md 覆盖全部配置项", () => {
+  it("docs/guide/configuration.md 覆盖全部配置项", () => {
     for (const field of CONFIG_FIELDS) {
-      expect(configuration, `${field.path} 没有写进 docs/configuration.md`).toContain(
+      expect(configuration, `${field.path} 没有写进 docs/guide/configuration.md`).toContain(
         `\`${field.path}\``,
       )
     }
@@ -88,7 +88,7 @@ describe("字段表与注册表一致", () => {
     for (const path of README_KEY_FIELDS) {
       expect(readme, `${path} 没有写进 README`).toContain(`\`${path}\``)
     }
-    expect(readme).toContain("docs/configuration.md")
+    expect(readme).toContain("docs/guide/configuration.md")
   })
 })
 
@@ -98,7 +98,7 @@ describe("破坏性变更的记录", () => {
     expect(changelog).toMatch(/破坏性变更|BREAKING/i)
   })
 
-  it("docs/panel.md 标了实现状态", () => {
+  it("docs/guide/panel.md 标了实现状态", () => {
     expect(panel).toContain("已实现")
   })
 })

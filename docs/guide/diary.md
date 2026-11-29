@@ -189,7 +189,7 @@ export interface DiaryLine {
 }
 ```
 
-日志、媒体、锁文件旁边要新增日记目录这一项，见 `docs/security-baseline.md` 的「本机落盘」表。
+日志、媒体、锁文件旁边要新增日记目录这一项，见 `docs/reference/security-baseline.md` 的「本机落盘」表。
 
 ## 5. 采集链路
 
@@ -410,7 +410,7 @@ export async function sendFileMessage(
 
 ## 11. 不变量与安全约束
 
-新增到 `docs/security-baseline.md` 的不变量表：
+新增到 `docs/reference/security-baseline.md` 的不变量表：
 
 | #   | 不变量                                                                                           | 实现                                                                                      | 测试                                              |
 | --- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------- |
@@ -465,8 +465,8 @@ src/config/fields.ts        新增 diary 配置节（注册表）
 src/naplink/history.ts     新增按时间范围拉取（回补用）
 src/naplink/render.ts      新增轻量素材提取
 README.md                  配置表、工具表、管理命令表、目录树（必须）
-docs/configuration.md      日记配置章节
-docs/security-baseline.md  本机落盘表 + 不变量 17–21
+docs/guide/configuration.md      日记配置章节
+docs/reference/security-baseline.md  本机落盘表 + 不变量 17–21
 CHANGELOG.md               [Unreleased] → Added
 tool-profiles.example.json 默认档补 deny，并注释放开方式
 ```
@@ -482,7 +482,7 @@ tests/diary.test.ts   日期键、slug、front matter 解析与序列化、日�
 tests/tools.test.ts   工具清单断言 + 四个新工具的读写与跨聊天拒绝 + 文件白名单拒绝
 tests/policy.test.ts  member / proactive 档拿不到 qq_diary_* 与 qq_send_file，
                       admin 也拿不到 qq_diary_*，owner 可以
-tests/docs.test.ts    不需要改（配置项跟着注册表走，README 与 docs/configuration.md 的字段表由它校验）
+tests/docs.test.ts    不需要改（配置项跟着注册表走，README 与 docs/guide/configuration.md 的字段表由它校验）
 ```
 
 ## 14. 实施阶段

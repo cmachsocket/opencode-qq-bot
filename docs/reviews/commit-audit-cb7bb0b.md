@@ -58,7 +58,7 @@ NapCat 端点 + 令牌区分，无法覆盖同进程内的重复实例）。
 触发面：群消息文本完全由群友控制（`b26d0fa` 起），模型可能��注入诱导调用该工具；
 `requireTarget`（`src/tools/qq.ts:120-132`）只要求会话处于活跃 QQ 回合，不限制路径。
 
-这是 `docs/comparison-qq-bridge.md` 里 A6 已登记的边界，至今未做限制。
+这是 `docs/comparisons/comparison-qq-bridge.md` 里 A6 已登记的边界，至今未做限制。
 
 建议：把 `file` 限制在插件自己的媒体目录与工作区内，或只允许插件自己落盘的文件引用
 （`src/naplink/media.ts` 已经产出 `file:` 引用，可直接复用）。
@@ -75,7 +75,7 @@ NapCat 端点 + 令牌区分，无法覆盖同进程内的重复实例）。
   NAT64 与 6to4 形式——`parts.length !== 4` 时直接判定为公网；
 - 不限制端口，也没有禁止明文 `http`。
 
-这也是 `docs/comparison-qq-bridge.md` 里 A5 已登记的边界。
+这也是 `docs/comparisons/comparison-qq-bridge.md` 里 A5 已登记的边界。
 
 建议：解析 A/AAAA 记录后逐个校验私网段，拒绝解析结果含私网地址的请求；限制端口与协议。
 

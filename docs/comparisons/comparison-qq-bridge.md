@@ -289,11 +289,11 @@ qq-bridge 把这些也自己做了一遍（39 个 MCP 工具 + token 台账）�
 
 三个基础设施项一起落地，共用一套门禁：本地 `bun run ci`、CI 里同样的命令、发布前再跑一遍。
 
-| #   | 落地                                                                                                                                                                                  | 位置                                                                           |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| C1  | GitHub Actions 一个 job：隐私扫描 → 冻结安装 → `tsc --noEmit` → `eslint .` → `prettier --check .` → `vitest run`（含 NOTICE 一致性用例）→ `bun audit --production --audit-level=high` | `.github/workflows/ci.yml`                                                     |
-| C3  | 根目录 `SECURITY.md`（私密上报、无 SLA、范围与部署硬要求）+ 安全基线（信任边界、数据流、不变量清单，每条带实现与测试落点）+ `NOTICE` 数据流小节                                       | `SECURITY.md`、`docs/security-baseline.md`、`NOTICE`                           |
-| C4  | tag `v*` 触发：`verify` 跑完整门禁与 `release-check`，`publish` 把包 `npm stage publish` 到暂存区并按 CHANGELOG 段创建 GitHub Release；维护者 2FA 批准后才可安装                      | `.github/workflows/release.yml`、`scripts/release-check.ts`、`docs/release.md` |
+| #   | 落地                                                                                                                                                                                  | 位置                                                                                 |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| C1  | GitHub Actions 一个 job：隐私扫描 → 冻结安装 → `tsc --noEmit` → `eslint .` → `prettier --check .` → `vitest run`（含 NOTICE 一致性用例）→ `bun audit --production --audit-level=high` | `.github/workflows/ci.yml`                                                           |
+| C3  | 根目录 `SECURITY.md`（私密上报、无 SLA、范围与部署硬要求）+ 安全基线（信任边界、数据流、不变量清单，每条带实现与测试落点）+ `NOTICE` 数据流小节                                       | `SECURITY.md`、`docs/reference/security-baseline.md`、`NOTICE`                       |
+| C4  | tag `v*` 触发：`verify` 跑完整门禁与 `release-check`，`publish` 把包 `npm stage publish` 到暂存区并按 CHANGELOG 段创建 GitHub Release；维护者 2FA 批准后才可安装                      | `.github/workflows/release.yml`、`scripts/release-check.ts`、`docs/guide/release.md` |
 
 - 许可证 / NOTICE 一致性只写一次：`tests/notice.test.ts`，CI 跑全量测试时一并执行。
 - 隐私扫描是同一个 job 里的独立步骤，放在 `bun install` 之前：此时没有 `node_modules`，

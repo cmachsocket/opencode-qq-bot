@@ -70,7 +70,7 @@
 通知文本经 `src/index.ts:294-300` 的 `event.system.push` 进入**系统提示词**。
 
 群友只要改自己的群名片，就能在系统提示词里写入任意文本：换行、结构标签、乃至指令，
-突破 `docs/security-baseline.md:57` 已经写死的「群友文本伪造不出系统结构」这条不变量。
+突破 `docs/reference/security-baseline.md:57` 已经写死的「群友文本伪造不出系统结构」这条不变量。
 同一个函数对文件名（`src/events/notice.ts:105`）与灰条内容（`src/events/notice.ts:131`）
 都做了 `sanitizeUntrustedText`，唯独人名漏掉；`src/naplink/history.ts:259-262` 对同一来源的名字
 是净化过的，行为不一致。
@@ -152,7 +152,7 @@
   未迁移的升级用户会遇到「插件谁都不回」，只有日志里一条告警。
   建议把迁移提示升级为启动时的醒目警告。
 - **唤醒判定里 @ 他人优先于全局前缀**：`src/overrides.ts:261` 的 `ignoreAtOthers` 抑制判定排在
-  `src/overrides.ts:270` 的前缀判定之前，「@某人 /ping」不会触发。`docs/configuration.md`
+  `src/overrides.ts:270` 的前缀判定之前，「@某人 /ping」不会触发。`docs/guide/configuration.md`
   记录的顺序与实现一致，属行为意外，建议在文档里补一个例子。
 - **会话覆盖为 `prefix` 时会跳过后续判定**：`src/overrides.ts` 里 `wake === "prefix"` 分支提前返回，
   该群不再检查 `replyToSelf`、`at_all` 与全局前缀。
@@ -170,9 +170,9 @@
 - **追踪文件权限偏宽**：`src/trace.ts:194` 的 `mkdir` 里的 `0o700` 只在目录新建时生效，
   `src/trace.ts:196` 的 `appendFile` 用默认 umask（通常 0644）。同项目的
   `src/naplink/media.ts:202` 已按 `0o600` 写文件，这里没对齐。
-- **未知配置项的作用域漏了 `access`**：`docs/configuration.md:24` 列出的作用域里没有 `access`，
+- **未知配置项的作用域漏了 `access`**：`docs/guide/configuration.md:24` 列出的作用域里没有 `access`，
   但代码确实会报告 `access.*` 下的未知键。
-- **`ownerQQ` 的文档描述与实现不符**：`docs/configuration.md:258` 写「自动加入 `users`」，
+- **`ownerQQ` 的文档描述与实现不符**：`docs/guide/configuration.md:258` 写「自动加入 `users`」，
   代码只豁免拒绝名单并单独放行 owner 的私聊，并没有把 owner 写进放行名单。
 
 ## 核对通过的部分
@@ -186,8 +186,8 @@
 - **工具档解析稳妥**：`src/tools/policy.ts` 的 `parseToolPolicy` 合并缺失的档位、
   对写错的结构告警并回落默认值；`ToolPolicy` 按 mtime 热加载，解析失败沿用上一份。
   `allowedTools` 里拒绝优先、放行 `*` 表示全部。
-- **按发送者角色放开本地工具是既定语义**：`docs/configuration.md:253` 写明
-  「工具按『发送者角色 + 聊天』分配」，`docs/configuration.md:264` 的表里 owner / 管理员都用
+- **按发送者角色放开本地工具是既定语义**：`docs/guide/configuration.md:253` 写明
+  「工具按『发送者角色 + 聊天』分配」，`docs/guide/configuration.md:264` 的表里 owner / 管理员都用
   `admin` 档（`allow: ["*"]`）。`src/tools/policy.ts:10` 的 `roleOf()` 按消息发送者判角色、
   `src/session/manager.ts:140-146` 在同一批消息里取最低角色，与文档一致，不作问题记录。
 - **限流 stall 窗口的等待量计算正确**：`src/rate-limit.ts` 等到窗口内第

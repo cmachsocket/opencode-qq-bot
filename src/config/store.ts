@@ -15,7 +15,7 @@ export class ConfigMissingError extends Error {
   constructor(path: string) {
     super(
       `配置文件不存在：${path}\n` +
-        "请创建该文件并按 docs/configuration.md 的字段表填写（至少要有 napcat.url），然后重启插件。",
+        "请创建该文件并按 docs/guide/configuration.md 的字段表填写（至少要有 napcat.url），然后重启插件。",
     )
     this.name = "ConfigMissingError"
   }

@@ -103,9 +103,9 @@ const STRUCTURE_TAG = /<\/?(quote|forward|history)>/gi
 
 这条同时否定了三处承诺：
 
-- `docs/diary.md` §6.2「伪造不出我们的 `<chat>` 段落标签」；
-- `docs/security-baseline.md` 不变量 18「日记素材是群友可控文本：先净化再进提示词」；
-- `docs/security-baseline.md` 不变量 3「群友文本伪造不出系统结构」。
+- `docs/guide/diary.md` §6.2「伪造不出我们的 `<chat>` 段落标签」；
+- `docs/reference/security-baseline.md` 不变量 18「日记素材是群友可控文本：先净化再进提示词」；
+- `docs/reference/security-baseline.md` 不变量 3「群友文本伪造不出系统结构」。
 
 现有的唯一相关用例 `tests/diary.test.ts:396-409` 断言的是 `<history>`，覆盖不到 `<chat>`。
 
@@ -131,7 +131,7 @@ export const DIARY_SUMMARY_MARKER = "qqDiarySummary"
 
 1. **跨聊天上下文泄漏。** 给聊天 A 总结完之后，A 的素材与 A 的日记正文仍留在同一个会话的上下文里，
    接着给聊天 B 总结时模型看到的是「A + B」两份素材。违反不变量 19
-   （「日记只能读写当前会话绑定的那个聊天，不跨聊天」）与 `docs/diary.md` 的「不跨群串档」承诺。
+   （「日记只能读写当前会话绑定的那个聊天，不跨聊天」）与 `docs/guide/diary.md` 的「不跨群串档」承诺。
 2. **确定性的写错文件。** `finish(sessionID)`（`src/diary/summary.ts:207-213`）把同一个缓冲区文本
    交给该会话上的**全部**等待方：
 
@@ -150,7 +150,7 @@ export const DIARY_SUMMARY_MARKER = "qqDiarySummary"
 处理方向（维护者裁定）：日记只记录 **owner 的会话**——采集与总结的目标收窄到 owner 那条会话，
 不再对 `allowedTargets()` 里的每个聊天都生成日记；**admin 不开放日记**（工具、命令、推送三处都按 owner 判定）。
 只剩一条被记录的会话后，跨聊天串档的前提消失，全局总结会话不再同时承载多个聊天。
-代价是范围收窄：`docs/diary.md` 里「一篇日记 = 一个聊天的一天」与第 3 节「admin 可用」要同步改掉。
+代价是范围收窄：`docs/guide/diary.md` 里「一篇日记 = 一个聊天的一天」与第 3 节「admin 可用」要同步改掉。
 
 注意 owner 与 admin 现在共用 `admin` 档（`src/tools/policy.ts:171-174`），
 所以「admin 不能访问日记」不能靠往 `admin` 档加 deny 实现——那会把 owner 一起禁掉。
@@ -182,8 +182,8 @@ const verdict = this.deps.sensitive.check(text)   // 只扫 caption，不扫文�
 await sendFileMessage(this.deps.client, target, file, { name: `日记-${date}.md`, ... })
 ```
 
-`docs/diary.md` 写的是「推送到群里时内容先过出站敏感信息拦截」，
-`docs/security-baseline.md` 不变量 2 写的是「凭证不出 QQ：命中即整条不发」——
+`docs/guide/diary.md` 写的是「推送到群里时内容先过出站敏感信息拦截」，
+`docs/reference/security-baseline.md` 不变量 2 写的是「凭证不出 QQ：命中即整条不发」——
 日记这一路把「整条」换成了「caption 与文件名」，正文里的凭证原样发出。
 
 与高危 1 叠加时后果更直接：群友通过注入控制日记正文，就能把任意文本（钓鱼链接、伪造的「系统通知」）
@@ -267,11 +267,11 @@ ${prefix}${name}${role}: ...
 所以模型可以在同一轮里反复调用 `qq_request_reply`，许可一直有效；
 理由文本本身原样回显进上下文（`src/tools/qq.ts:571-573`），没有净化。
 
-这不是一个安全边界，只是一个行为提示。`docs/diary.md` 的权限矩阵与
+这不是一个安全边界，只是一个行为提示。`docs/guide/diary.md` 的权限矩阵与
 `src/session/manager.ts:1307-1310` 的提醒文案把它描述得像权限控制，容易误解。
 
 处理（维护者裁定）：按行为提示处理，不改实现、不建授权边界。
-需要做的只是把措辞改准：`docs/diary.md` 的权限矩阵与
+需要做的只是把措辞改准：`docs/guide/diary.md` 的权限矩阵与
 `src/session/manager.ts:1307-1310` 的提醒都不该叫「权限」，
 应当写成「模型自愿遵守的约定」；同轮的 `awaitingSend` 判断与理由净化一并搁置。
 
@@ -291,13 +291,13 @@ ${prefix}${name}${role}: ...
 队列涨到 `MAX_BUFFER_TURNS = 100`（`src/session/manager.ts:1031-1047`）后**静默丢弃最早的消息**，
 只有一条 warn 日志，用户侧看不到任何提示。
 
-`10c6d37` 的 `docs/known-issues.md` 完整记录了这个现象，并列出了两个候选方案
+`10c6d37` 的 `docs/reference/known-issues.md` 完整记录了这个现象，并列出了两个候选方案
 （A：不再恢复在途轮次，一律重新提示上游；B：只信上游事件），但**两个都没有实现**。
 
 处理（维护者裁定）：暂不修复。现有两个候选方案副作用都不小，没有明显更好的方案之前保持现状；
-现象、根因与候选方案保留在 `docs/known-issues.md` 与本条，后续有方案再落地。
+现象、根因与候选方案保留在 `docs/reference/known-issues.md` 与本条，后续有方案再落地。
 
-位置：`src/session/manager.ts:1031-1047,1099-1149`、`docs/known-issues.md`
+位置：`src/session/manager.ts:1031-1047,1099-1149`、`docs/reference/known-issues.md`
 
 ### 8. 运行时搭建失败后，机器级锁被永久占住
 
@@ -383,11 +383,11 @@ chat: { allow: ["websearch", "webfetch", "qq_*"], deny: [...DIARY_DENY] }
 入站下载（`src/safe-fetch.ts`）更是在**连接层**判定 IP，天然免疫 DNS 重绑定。
 但发给不受信任角色的 `webfetch` / `websearch` 没有这层约束。
 
-`docs/security-baseline.md` 不变量 14 现在写的是「普通成员与主动说话按 `chat` / `proactive` 档（联网、网页抓取、`qq_*`）」，
+`docs/reference/security-baseline.md` 不变量 14 现在写的是「普通成员与主动说话按 `chat` / `proactive` 档（联网、网页抓取、`qq_*`）」，
 措辞与实现一致，但两处策略的严格程度差了一个量级。
 
 处理（维护者裁定）：暂不修复。成员档继续保留 `webfetch` / `websearch`，
-这条与 F-10 一起作为已知风险记录在案；`docs/security-baseline.md` 不变量 14 的措辞与实现一致，不需要改。
+这条与 F-10 一起作为已知风险记录在案；`docs/reference/security-baseline.md` 不变量 14 的措辞与实现一致，不需要改。
 
 位置：`src/tools/policy.ts:57`、`src/media-path.ts:110-125`、`src/safe-fetch.ts`
 
@@ -408,7 +408,7 @@ const DIARY_DENY = ["qq_diary_*", "qq_send_file"]
 
 于是成员可以让模型把机器人工作目录里的任意文件作为图片 / 语音发到群里；
 主动说话档同样放行这两个工具，所以无人值守的轮次也能被群里的注入内容驱动去发本地文件。
-`docs/diary.md` §3 的权限矩阵把 `qq_send_file` 列成「只对 owner / 管理员开放」，
+`docs/guide/diary.md` §3 的权限矩阵把 `qq_send_file` 列成「只对 owner / 管理员开放」，
 `README.md:446` 也写了「这些工具只有 owner 与管理员能用」——
 这一条在默认配置里是成立的（`qq_send_file` 在 `DIARY_DENY` 里），漏掉的是同样能发本地文件的
 `qq_send_image` / `qq_send_record`。
@@ -433,10 +433,10 @@ const DIARY_DENY = ["qq_diary_*", "qq_send_file"]
   不要拿工作目录顶替。
 
 功能上成员仍能转发收到的图片（来自媒体目录），失去的只是「发工作目录里任意文件」。
-文档要把这条边界写清楚：`docs/diary.md` §3 与 `README.md:446` 目前只说了 `qq_send_file` 的归属，
+文档要把这条边界写清楚：`docs/guide/diary.md` §3 与 `README.md:446` 目前只说了 `qq_send_file` 的归属，
 没写 `qq_send_image` / `qq_send_record` 的路径限制。
 
-位置：`src/tools/policy.ts:50,184-189`、`src/tools/qq.ts`、`src/index.ts:310-313`、`docs/diary.md` §3
+位置：`src/tools/policy.ts:50,184-189`、`src/tools/qq.ts`、`src/index.ts:310-313`、`docs/guide/diary.md` §3
 
 ---
 
@@ -467,7 +467,7 @@ const DIARY_DENY = ["qq_diary_*", "qq_send_file"]
   （`src/tools/qq.ts:557,590,683`）。
 - **`qq_diary_list` 的 `days` 没有上限**（`src/tools/qq.ts:1083`），
   且 `DiaryStore.list()`（`src/diary/store.ts:109-124`）为了拿标题把整个文件读了一遍——
-  `docs/diary.md` §4.3 写的是「只读这 N 个文件的 front matter 拿标题」，实现与文档不符。
+  `docs/guide/diary.md` §4.3 写的是「只读这 N 个文件的 front matter 拿标题」，实现与文档不符。
 - **日记默认开启**：`src/config.ts` 的 `diary.enabled` 默认 `true`，
   意味着默认会把放行聊天的文本落盘、每天总结、推给 owner。
   README 已披露（`README.md:443`「日记功能默认开启」）。维护者裁定**保持默认开启**：
@@ -482,7 +482,7 @@ const DIARY_DENY = ["qq_diary_*", "qq_send_file"]
   维护者裁定**这条限制要解决**：只看一半对话，总结出来的日记会错位，`DiaryLine.self` 也成了死字段。
   做法：把 `src/index.ts:827` 的自消息判断挪到 `collectDiaryLine`（`:835`）之后、交给 `handleMessage` 之前，
   由采集侧按 `user_id === selfId` 打 `self: true`；渲染素材时机器人自己的行不带 `@qq`，
-  顺带消掉与提示词第 4 条的矛盾；删掉 `docs/diary.md` §12 的「已知限制」，补一条自我发言入库的用例。
+  顺带消掉与提示词第 4 条的矛盾；删掉 `docs/guide/diary.md` §12 的「已知限制」，补一条自我发言入库的用例。
 - **总结会话永不重置**：会话 ID 落在插件存储里（`src/diary/summary.ts:285-307`），
   跨重启一直复用；每轮总结的提示词都叠在同一份上下文上，
   没有任何总量上限 ⇒ 长期运行后提示词会超出模型上下文，总结会**永久失败**。
@@ -601,8 +601,8 @@ const DIARY_DENY = ["qq_diary_*", "qq_send_file"]
 7. 中危 12：出站媒体按路径收窄（不动工具准入），连同低危里裁定要修的三条
    （机器人自我发言入素材、缓冲区只留总结会话、`isSummarySession()` 的 fail-open）。
 8. 中危 4、10 与「低危 / 提示 → 起点已有」各条；中危 7、11 暂缓，不排期。
-9. 文档修订：`docs/diary.md`（§3 权限矩阵改 owner-only、§4.3 的列表读取、§6.2 的标签断言、
-   §12 删掉「机器人发言不进日记」）、`docs/security-baseline.md` 不变量 18~20、`docs/known-issues.md`。
+9. 文档修订：`docs/guide/diary.md`（§3 权限矩阵改 owner-only、§4.3 的列表读取、§6.2 的标签断言、
+   §12 删掉「机器人发言不进日记」）、`docs/reference/security-baseline.md` 不变量 18~20、`docs/reference/known-issues.md`。
 
 涉及行为的修复需补回归用例，用例放在 `tests/` 下。
 

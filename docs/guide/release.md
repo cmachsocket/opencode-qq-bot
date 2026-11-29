@@ -143,7 +143,7 @@ npm 在 2026-09-03 之后新建的 trusted publisher 默认就是 stage-only；
   旧版本只认字符串格式，回滚后旧版本读不到任何绑定——每个聊天都会新建会话，
   旧会话变成机器人再也看不见的孤儿。回滚前先对涉及的聊天执行 `/reset`
   （解绑并删除会话），让旧版本从干净状态开始。详见
-  [`known-issues.md`](./known-issues.md#不支持降级降级到旧版本会丢掉全部会话绑定)。
+  [`known-issues.md`](../reference/known-issues.md#不支持降级降级到旧版本会丢掉全部会话绑定)。
 
 - 已公开的版本不要为了「看起来干净」去改写历史或强推 tag；npm 与 GitHub 的审计记录比整洁更重要。
 
@@ -151,5 +151,5 @@ npm 在 2026-09-03 之后新建的 trusted publisher 默认就是 stage-only；
 
 - `scripts/release-check.ts`：发布门禁，可单独跑，也负责生成 Release 正文。
 - `.github/workflows/ci.yml`：日常 CI，发布前应当已经是绿的。
-- `docs/security-baseline.md`：发布前需要对照的安全基线。
+- `docs/reference/security-baseline.md`：发布前需要对照的安全基线。
 - `SECURITY.md`：漏洞上报渠道。

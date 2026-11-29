@@ -11,10 +11,13 @@
   其余高危照常拦截。
 - 不再支持降级到旧版本：新版写的会话绑定是对象格式，旧版读不到。
   降级前先对涉及的聊天执行 `/reset`（解绑并删除会话）。
+- 文档重新分层：`docs/` 下按「使用与运维（`guide/`）/ 契约与现状（`reference/`）/
+  评审与审计留痕（`reviews/`、`comparisons/`）」归档，并新增 [docs/README.md](docs/README.md) 作为索引。
+  文档内容没动，只是路径变了；仓库内与文档内部的引用同步更新到新路径。
 
 ### Fixed
 
-会话管理专项审计发现的问题一并修掉（逐条结论见 `docs/session-audit.md`）：
+会话管理专项审计发现的问题一并修掉（逐条结论见 `docs/reviews/session-audit.md`）：
 
 - 「上游是否在执行」的判定移到唯一投递入口：上游还在跑时，冻结批次的重试与新消息
   都不投，也不计失败次数；判定不再依赖 `verifiedSessions` 这个「会话是否存在」的缓存，
@@ -203,7 +206,7 @@
   运行中打开面板会变成一个登不进去的面板。
 - 换端口失败不再把面板关掉：端口被占用时旧服务照常可用，也不会抛出没人接的 Promise 拒绝。
 - 文档里的配置示例回到新结构：README 的安装示例不再把 `napcat` / `access` 写成插件选项，
-  角色设定的示例改用 `config.json` 的 `soulName`；`docs/diary.md` 的日记配置项不再引用
+  角色设定的示例改用 `config.json` 的 `soulName`；`docs/guide/diary.md` 的日记配置项不再引用
   已删除的 `QQ_DIARY_*` 环境变量；`SECURITY.md` 不再让人提交 `.env.example`。
 
 ## [0.9.0] - 2026-11-12
@@ -216,7 +219,7 @@
 - 环境变量整体退出配置体系：`NAPCAT_*`、`QQ_*` 等旧变量不再读取，`.env.example` 已删除。
 - OpenCode 插件选项只剩 `agent`；`napcat`、`access` 等其余选项不再生效，也不会有迁移提示。
 - 没有兼容层、迁移工具或新旧字段对照表：升级时必须按
-  [docs/configuration.md](docs/configuration.md) 的字段表手写一份 `config.json`。
+  [docs/guide/configuration.md](docs/guide/configuration.md) 的字段表手写一份 `config.json`。
 - `home` 不再是配置项，工作目录固定；`agent` 只从 `opencode.json` 的插件选项读取，
   `model` 改为 `config.json` 里的偏好。
 
@@ -240,7 +243,7 @@
 
 ### Fixed
 
-按 [docs/commit-audit-4d05341.md](docs/commit-audit-4d05341.md) 的审计结论收口：
+按 [docs/reviews/commit-audit-4d05341.md](docs/reviews/commit-audit-4d05341.md) 的审计结论收口：
 
 - 面板端口被占用不再拖垮 OpenCode 进程：端口占用会重试后报错，不会变成未捕获异常。
 - 面板保存配置先校验后落盘：校验不过就不碰 `config.json`；`napcat.url` 这类必填字段不允许删除，
@@ -258,7 +261,7 @@
 ### Fixed
 
 - 日记只对 owner 开放：日记的采集、总结、推送、`/diary` 命令和三个日记工具都固定在 owner 自己的私聊，
-  admin 与普通成员拿不到日记工具。这轮按 [docs/commit-audit-d76447b.md](docs/commit-audit-d76447b.md)
+  admin 与普通成员拿不到日记工具。这轮按 [docs/reviews/commit-audit-d76447b.md](docs/reviews/commit-audit-d76447b.md)
   的审计结论收口。
 - 日记文件发出去之前先扫描正文：读正文前 4KB 过一遍敏感信息检查，命中就整条不发。
 - 日记存储加固：日期必须合法，realpath 越界（含软链接）拒绝读写，目录 `0o700`、文件 `0o600`。
@@ -297,7 +300,7 @@
   - 只对 owner 与管理员开放：成员与主动说话档在 `tool-profiles.json` 里默认 `deny` 这些工具。
   - 配置在 `diary` 一节：`path` / `enabled` / `retentionDays` / `summaryTime` / `tickSeconds` /
     `summaryTargets` / `push` / `backfill` / `backfillMax` / `maxLineChars` / `maxLinesPerDay` /
-    `timeoutMs`，环境变量为 `QQ_DIARY_*`。详见 [docs/diary.md](docs/diary.md)。
+    `timeoutMs`，环境变量为 `QQ_DIARY_*`。详见 [docs/guide/diary.md](docs/guide/diary.md)。
 
 ## [0.6.8] - 2026-11-10
 
@@ -503,14 +506,14 @@
   `bun audit --production --audit-level=high`。许可证 / NOTICE 一致性由 `tests/notice.test.ts`
   一起跑。只跑 ubuntu，Windows 路径差异等真出问题再补；合成一个 job 是为了避免多个 job
   同时下载 bun 二进制被限流。
-- 发布流程（`.github/workflows/release.yml` + `scripts/release-check.ts` + `docs/release.md`）：
+- 发布流程（`.github/workflows/release.yml` + `scripts/release-check.ts` + `docs/guide/release.md`）：
   推 `vX.Y.Z` tag 后先做同样的门禁，通过才把包 `npm stage publish` 到暂存区并按
   CHANGELOG 对应段创建 GitHub Release。信任关系是 stage-only，维护者用 2FA 执行
   `npm stage approve` 之后版本才进入 registry。`bun run release:check` 可在本地先跑一遍：
   校验 semver、CHANGELOG 段、tag 与版本一致、LICENSE ↔ `package.json` license、
   NOTICE 覆盖全部运行时依赖、工作区干净。
 - 安全文档：根目录 `SECURITY.md`（漏洞走 GitHub 私密通报，单人维护无 SLA）与
-  `docs/security-baseline.md`（信任边界、数据流与不变量清单，每条带实现与测试落点）。
+  `docs/reference/security-baseline.md`（信任边界、数据流与不变量清单，每条带实现与测试落点）。
   `NOTICE` 增补「数据流与第三方处理」一节，写明哪些数据离开本机、落在本机哪里。
 - `package.json` 新增脚本 `format:check`、`ci`、`release:check`；
   补齐 `repository` / `homepage` / `bugs`（npm `--provenance` 要求 `repository` 字段）。
@@ -681,7 +684,7 @@
   标签写在 NapCat 的 `desc` 字段里；新增 `qq_favorite_list` 列出编号与标签，
   `qq_send_sticker` 按编号发回收藏表情。编号只是发图片的句柄，由插件自己维护
   （从 1 开始，存在插件存储里），身份依据是图片 `md5`，
-  和 NapCat 的 `emo_id` / `res_id` 解耦。详见 [docs/emoji.md](docs/emoji.md)。
+  和 NapCat 的 `emo_id` / `res_id` 解耦。详见 [docs/guide/emoji.md](docs/guide/emoji.md)。
 
 ### Changed
 

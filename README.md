@@ -71,7 +71,7 @@ bun install
 - 字段写错会告警并回退到默认值，JSON 语法错误直接报错。
 - 标「立即」的字段保存即生效，标「重启」的字段要重载插件；面板顶栏的「重启插件」会就地完成这次重载。
 - 会话的 cwd、文件工具、`AGENTS.md` 与 git 都取这个工作目录，不跟随加载插件的项目目录。
-- 面板（默认开启，只监听 `127.0.0.1:7391`）可以可视化编辑这份配置，见 [docs/panel.md](docs/panel.md)。
+- 面板（默认开启，只监听 `127.0.0.1:7391`）可以可视化编辑这份配置，见 [docs/guide/panel.md](docs/guide/panel.md)。
   首次启动会在 `config.json` 里写入 `panel.token`；不想要面板就设 `panel.enabled: false`，
   令牌可以随时改值轮换，也可以用 `panel.tokenRevoked` 吊销。别把 `panel.host` 改成 `0.0.0.0`。
 - 面板里还有两个独立页面：「会话覆盖」编辑 `chat-overrides.json`，「工具档案」编辑 `tool-profiles.json`，都不用手改文件。
@@ -94,7 +94,7 @@ bun install
 | `reply.requirePermission`                   | 群里发消息前模型是否要先说明为什么要回复，默认开启                  |
 | `events.subscribe`                          | 订阅的事件类别，默认只收消息；加上 `notice` 后通知会注入会话上下文  |
 
-完整字段表（全部字段、默认值、生效时机与取值限制）在 [docs/configuration.md](docs/configuration.md)：
+完整字段表（全部字段、默认值、生效时机与取值限制）在 [docs/guide/configuration.md](docs/guide/configuration.md)：
 布尔值写 `true`/`false`、`1`/`0`、`yes`/`no`、`on`/`off`，数值直接写数字，未知字段会告警。
 
 ### 准入判定
@@ -162,7 +162,7 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 - 日记工具（`qq_diary_write` / `qq_diary_read` / `qq_diary_list`）只有 owner 能用，`qq_send_file` 对 owner / 管理员放开。
 - 模型视图里 owner / 管理员的发言分别带 `(owner)` / `(admin)` 标记，模型能分清是谁在说话。
 
-详见 [docs/configuration.md](docs/configuration.md#工具权限与配置档)。也可以在面板的「工具档案」页直接改。
+详见 [docs/guide/configuration.md](docs/guide/configuration.md#工具权限与配置档)。也可以在面板的「工具档案」页直接改。
 
 ## 会话覆盖
 
@@ -211,7 +211,7 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 - 必回与不必回都会写进提示词，模型知道这轮该不该说话；`/status` 会列出每个聊天当前的唤醒方式与主动说话开关。
 - 改完下一轮生效；单个字段写错只忽略这一项并告警，整个文件解析失败会沿用上一份。
 
-详见 [docs/configuration.md](docs/configuration.md#会话覆盖)。也可以在面板的「会话覆盖」页直接改。
+详见 [docs/guide/configuration.md](docs/guide/configuration.md#会话覆盖)。也可以在面板的「会话覆盖」页直接改。
 
 ## 角色设定
 
@@ -265,7 +265,7 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 - 命令没有 TUI 回显，结果全部通过 QQ 消息发出。
 - 模型还能用 `qq_collect_sticker` 收藏群里别人发的动画表情。
 
-详见 [docs/emoji.md](docs/emoji.md)。
+详见 [docs/guide/emoji.md](docs/guide/emoji.md)。
 
 ## 日记
 
@@ -286,7 +286,7 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 - `show` 会把日记文件本身作为附件发出来，自动生成的日记也用同样的方式推送。
 - 日记功能默认开启，关掉用 `diary.enabled=false`。
 
-详见 [docs/diary.md](docs/diary.md)。
+详见 [docs/guide/diary.md](docs/guide/diary.md)。
 
 ## 行为
 
@@ -346,12 +346,14 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 
 ## 文档
 
-- [docs/configuration.md](docs/configuration.md)：全部配置字段、取值规则与限制
-- [docs/panel.md](docs/panel.md)：配置中心与状态面板
-- [docs/emoji.md](docs/emoji.md)：收藏表情（表情包）
-- [docs/diary.md](docs/diary.md)：日记功能
-- [docs/known-issues.md](docs/known-issues.md)：已知问题
-- [docs/security-baseline.md](docs/security-baseline.md)：信任边界、数据流与不变量清单
+完整索引见 [docs/README.md](docs/README.md)，按「使用与运维 / 契约与现状 / 评审留痕」三层分类。
+
+- [docs/guide/configuration.md](docs/guide/configuration.md)：全部配置字段、取值规则与限制
+- [docs/guide/panel.md](docs/guide/panel.md)：配置中心与状态面板
+- [docs/guide/emoji.md](docs/guide/emoji.md)：收藏表情（表情包）
+- [docs/guide/diary.md](docs/guide/diary.md)：日记功能
+- [docs/reference/known-issues.md](docs/reference/known-issues.md)：已知问题
+- [docs/reference/security-baseline.md](docs/reference/security-baseline.md)：信任边界、数据流与不变量清单
 
 ## 开发
 
@@ -366,7 +368,7 @@ bun run ci            # 上面四道门禁一次跑完
 
 CI 在 `.github/workflows/ci.yml`，推 `main` 与 PR 都会跑同一套门禁，另加依赖漏洞扫描与
 许可证 / NOTICE 一致性检查。发布走 tag：推 `v<version>` 后由 `.github/workflows/release.yml`
-发布到 npm 并创建 GitHub Release，流程见 [docs/release.md](docs/release.md)。
+发布到 npm 并创建 GitHub Release，流程见 [docs/guide/release.md](docs/guide/release.md)。
 
 漏洞请走私密上报（[SECURITY.md](SECURITY.md)），不要开公开 issue。
 

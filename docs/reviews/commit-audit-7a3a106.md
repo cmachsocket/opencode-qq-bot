@@ -47,7 +47,7 @@
 - 低危：`src/emoji/label.ts` 按 `session.text.ended` 拼接模型回复的各段文本，
   `src/emoji/command.ts` 在中止信号触发后停止标注，`src/emoji/favorite-index.ts` 读失败后
   可重试，`src/emoji/favorites.ts` 的 `refresh` 会等在途请求结束再重新拉取；
-  `docs/emoji.md` 补充成本提示与净化说明，`CHANGELOG.md` 修正 `session.idle` 的表述。
+  `docs/guide/emoji.md` 补充成本提示与净化说明，`CHANGELOG.md` 修正 `session.idle` 的表述。
 
 上游核对：OpenCode `dev` 分支 `packages/core/src/location-activity.ts`、`location-lifecycle.ts`、
 `bus.ts`、`plugin/host.ts`、`packages/server/src/handlers/session.ts`、
@@ -68,7 +68,7 @@ NapCat 给的 `summary`（即表情主人写的描述），没有任何净化；
 `qq_send_sticker` 的报错文本里（`src/tools/qq.ts`）。
 
 这绕开了 `4fba751` 建立的入站净化层：表情主人可以把描述写成 `<quote>` / `</history>` 一类结构标签
-或任意指令，直接进入提示词。`docs/emoji.md:92-93` 只说明“摘要会保留在提示词里”，没有提及净化。
+或任意指令，直接进入提示词。`docs/guide/emoji.md:92-93` 只说明“摘要会保留在提示词里”，没有提及净化。
 
 建议：对 `summary` 与 `desc` 复用 `sanitizeUntrustedText`（`src/model-view.ts:24-31`）后再输出。
 
@@ -166,12 +166,12 @@ tmpdir 不可写、权限不足等异常会直接中断插件初始化，插件�
 - **编号索引读失败后不再重试**：`src/emoji/favorite-index.ts:117-120` 的 `ensureLoaded()` 永久缓存
   首次读取的 Promise，而 `read()` 在 `src/emoji/favorite-index.ts:122-130` 内吞掉异常，
   一次临时存储读取失败就会让索引长期为空、编号从 1 重新分配，
-  与 `docs/emoji.md:54`“被删掉的收藏表情留下的编号不会再分配给别人”矛盾。
+  与 `docs/guide/emoji.md:54`“被删掉的收藏表情留下的编号不会再分配给别人”矛盾。
 - **`refresh:true` 在有请求进行中被忽略**：`src/emoji/favorites.ts:93-104` 的 `list()` 在
   `inflight` 存在时直接复用旧请求，`refresh` 不生效。
 - **标注成本没有提示**：每个表情一次模型调用，最多 48 个（`src/emoji/favorites.ts:31`），
-  `docs/emoji.md` 未提示这部分开销。
-- **文档里的接口上限缺依据**：`docs/emoji.md:86` 断言 `fetch_custom_face_detail` 的 `count` 上限为 48，
+  `docs/guide/emoji.md` 未提示这部分开销。
+- **文档里的接口上限缺依据**：`docs/guide/emoji.md:86` 断言 `fetch_custom_face_detail` 的 `count` 上限为 48，
   未见可核对的来源。
 - **CHANGELOG 的“已废弃”表述不准**：`0.3.2` 称 `session.idle` 已废弃，
   但 `@opencode/schema` 2.2.5 仍定义该事件（`session-status-event.d.ts:126`）。

@@ -7,7 +7,7 @@
 | 提交      | 内容                                                              |
 | --------- | ----------------------------------------------------------------- |
 | `049fd47` | 刷新配置文档，`warnLength` 20→500，导出 `ENV_VARS`                |
-| `e3eea2e` | 新增 `docs/comparison-qq-bridge.md`                               |
+| `e3eea2e` | 新增 `docs/comparisons/comparison-qq-bridge.md`                   |
 | `f15cec8` | 对比文档补充 A4 的 OpenCode 平台落点                              |
 | `4efe8be` | 新增 `src/keepalive.ts`（保活心跳）                               |
 | `bebfb97` | `render.ts` 修复表情 / @ 消息被丢弃                               |
@@ -45,7 +45,7 @@ QQ 一条消息可携带多个 text 段，群友把 `<quote>` / `<forward>` / `<
 `render.ts:449`（文件名）、`render.ts:422`（语音转写）。
 
 连带失真的文档：`src/model-view.ts:21-22`、CHANGELOG `[Unreleased] Added` 的入站净化条目、
-README 入站净化段、`docs/comparison-qq-bridge.md` 的 A3 表。
+README 入站净化段、`docs/comparisons/comparison-qq-bridge.md` 的 A3 表。
 
 建议：整条消息渲染完成后再对拼接结果做一次整体净化（`render.ts:473` 之后），
 或改为对整条消息文本净化；补一条“两段拼成 `<quote>`”的回归用例。
@@ -130,12 +130,12 @@ splitMessage("\n\na\n\nb") === ["a\n\nb"]   // 中部空行保留
 ### 6. `history.count` 未登记到配置参考
 
 `b180063` 把 `history.count`（默认 20、`QQ_HISTORY_COUNT`、0 为关闭）写进了 `.env.example`、
-README、CHANGELOG，但 `docs/configuration.md` 的“数值范围”表（`docs/configuration.md:20-29`）
+README、CHANGELOG，但 `docs/guide/configuration.md` 的“数值范围”表（`docs/guide/configuration.md:20-29`）
 与“未知配置项”白名单（第 15 行只列 `napcat` / `proactive` / `reminder` / `keepAlive`）都没有
 `history`；该文档全文检索不到 `history`。同批的 `keepAlive` 已在该文档登记
-（`docs/configuration.md:29,46-58`），`history` 属于漏登。
+（`docs/guide/configuration.md:29,46-58`），`history` 属于漏登。
 
-位置：`docs/configuration.md:15,20-29`
+位置：`docs/guide/configuration.md:15,20-29`
 
 ---
 
@@ -160,7 +160,7 @@ README、CHANGELOG，但 `docs/configuration.md` 的“数值范围”表（`doc
   取得会话时会请求归档，让它不出现在会话列表里（上游插件接口目前忽略 `archived`，
   生效之前它仍会显示在列表中，插件会在日志里说明）；存储是机器级共享的，
   读回的会话会核对目录，不复用别的项目留下的会话。
-- **对比文档数据轻微过期**：`docs/comparison-qq-bridge.md` 称 `src/` 约 5.4k 行，实际 5136 行；
+- **对比文档数据轻微过期**：`docs/comparisons/comparison-qq-bridge.md` 称 `src/` 约 5.4k 行，实际 5136 行；
   remove-markdown 的 npm 月下载写“约 513 万”，当前为 5,371,832。
 
 ---

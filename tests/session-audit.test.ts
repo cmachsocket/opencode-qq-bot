@@ -1,8 +1,8 @@
 /**
  * 会话管理审计里确认的问题的回归用例。
  *
- * 每条用例断言的是**修复后**的行为，对应 docs/session-audit.md 里的一条结论：
- * 修复前这些用例会失败。对应条目见 docs/known-issues.md。
+ * 每条用例断言的是**修复后**的行为，对应 docs/reviews/session-audit.md 里的一条结论：
+ * 修复前这些用例会失败。对应条目见 docs/reference/known-issues.md。
  */
 import { describe, expect, it, vi } from "vitest"
 import type { Plugin } from "@opencode/plugin"

@@ -2,7 +2,7 @@
 
 审计对象：`src/session/manager.ts`（会话绑定 / 共享状态 / 上游轮次判定 / 消息队列四件事耦合在一起的部分）。
 
-审计依据：`docs/known-issues.md` 里「TODO：会话管理要单独审计」的 10 条疑点与验收标准
+审计依据：`docs/reference/known-issues.md` 里「TODO：会话管理要单独审计」的 10 条疑点与验收标准
 （每条疑点要么有结论，要么转成 known-issues 条目，不留「大概是安全的」）。
 
 审计时间：2026-11-29，审计范围为 `5744ec3`（`fix: recover rejected souls and keep adopted messages flowing`）。

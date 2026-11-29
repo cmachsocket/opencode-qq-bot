@@ -142,7 +142,7 @@ if (value === null) {
 同类问题在「工具档案」页：`ToolProfilesPage.svelte:113-143` 的 `saveProfile()` 总是提交
 `allow` / `deny`（空数组也照交），`documents.ts:354-364` 于是把已有档案的列表覆盖成 `[]`。
 
-这不是新页面的边角——这两个页是本轮新增的主功能，`docs/panel.md` 还把它们当成推荐入口。
+这不是新页面的边角——这两个页是本轮新增的主功能，`docs/guide/panel.md` 还把它们当成推荐入口。
 
 建议：
 
@@ -320,7 +320,7 @@ if (!lock) {
 置 `tokenRevoked: true` 并停止面板（`src/panel/server.ts` 的 `apply()` 调用 `auth.clear()` + `closeServer()`）；
 `ensureSecrets()` 只对未吊销的面板补发令牌，吊销状态下不再重新生成。写入非空 `panel.token` 会把
 `tokenRevoked` 复位为 `false`，所以「轮换令牌」仍是直接换值；仅清空令牌不算吊销。
-`docs/panel.md` 补了吊销与轮换说明，测试见 `tests/panel-server.test.ts`。
+`docs/guide/panel.md` 补了吊销与轮换说明，测试见 `tests/panel-server.test.ts`。
 
 ### 8. 面板默认从关闭改成开启（设计决定：保持默认开启）
 
@@ -340,15 +340,15 @@ if (!lock) {
 
 1. CHANGELOG 里点名这次默认值变更，写清「首次启动会在 `config.json` 写入 `panel.token`，
    并在 `127.0.0.1:7391` 起一个本机面板」；
-2. `docs/panel.md` 与 README 写清**怎么关掉**（`panel.enabled: false`），
+2. `docs/guide/panel.md` 与 README 写清**怎么关掉**（`panel.enabled: false`），
    以及令牌在哪看、怎么轮换；
-3. `docs/panel.md` 里补一句「面板默认只监听回环地址，不要把 `panel.host` 改成 `0.0.0.0` 暴露到网络上」。
+3. `docs/guide/panel.md` 里补一句「面板默认只监听回环地址，不要把 `panel.host` 改成 `0.0.0.0` 暴露到网络上」。
 
 位置：`src/config/fields.ts:741-748`、`src/config/live.ts:85-99`
 
 **已修复（仅补文档）**：按要求保持默认开启，未改默认值。`CHANGELOG.md` 的 `[Unreleased]` 点名了默认值变更、
 首次启动会写入 `panel.token` 并监听 `127.0.0.1:7391`，同时给出关闭（`panel.enabled: false`）、轮换与吊销的方法；
-`docs/panel.md`、`docs/configuration.md` 与 `README.md` 已同步说明，并明确提示不要把 `panel.host` 改成 `0.0.0.0`。
+`docs/guide/panel.md`、`docs/guide/configuration.md` 与 `README.md` 已同步说明，并明确提示不要把 `panel.host` 改成 `0.0.0.0`。
 
 ### 9. 告警文本当 `{#each}` 的 key，重复告警直接把页面打崩
 
@@ -475,7 +475,7 @@ API 其实支持组合删除（`profiles:{custom:null}, chats:{"group:100":null}
    会话 Cookie 是 `HttpOnly + SameSite=Strict`，实际暴露有限，但纵深防御比 `/api/config` 弱。
    建议：两个新端点与 `/api/config` 保持一致。
 6. **两个文档对未知字段的处理不一致**：会话覆盖 → 告警后静默丢弃（`src/panel/documents.ts:252-255`），
-   工具档案 → 400（`:355-359`）。`docs/panel.md:334-336` 把两者写在一起讲，行为却不同。
+   工具档案 → 400（`:355-359`）。`docs/guide/panel.md:334-336` 把两者写在一起讲，行为却不同。
 7. **无界增长的三处**：① `turnClearedAt` 从不清理（`src/session/manager.ts`）；
    ② `SoulLibrary` 按绝对路径缓存 `SoulStore`，路径可任意指定则缓存无界（`src/session/soul.ts:226-235`）；
    ③ `RecentImages` 的 chat 键随聊天数增长（`src/emoji/collection.ts:238`）。
@@ -499,12 +499,12 @@ API 其实支持组合删除（`profiles:{custom:null}, chats:{"group:100":null}
 3. `src/fs/atomic.ts` 写入前 `lstat`，目标是符号链接直接拒绝（`write-file-atomic` 会 realpath 到链接目标）；
 4. rename 之后 fsync 父目录，模块注释改成与实现一致的崩溃安全表述；
 5. 两个新 PUT 端点与 `/api/config` 一致：要求 `application/json`（否则 415），带 Cookie 的非安全请求必须带 Origin；
-6. 两个文档的未知字段统一为「告警 + 忽略」（200），`docs/panel.md` 的说法与实现对齐；
+6. 两个文档的未知字段统一为「告警 + 忽略」（200），`docs/guide/panel.md` 的说法与实现对齐；
 7. `turnClearedAt` 上限 256、`SoulLibrary` 缓存上限 32、`RecentImages` 跟踪的 chat 上限 64；
 8. `state.lock` 过期时间改为 120s、心跳间隔 30s，降低误抢占；
 9. 标题匹配只在工作区内生效且仅在元数据匹配不到时兜底；`reuseSession` 取「最近」，`recoverSession` 取「最丰富」；
 10. `CollectionStore` 落盘与删除前都校验路径在收藏目录内，越界条目直接忽略；
-11. `qq_collect_sticker` 移入 `ADMIN_DENY` / `ADMIN_ONLY`，仅管理员/群主可用；`docs/emoji.md` 注明动图按静态图发送；
+11. `qq_collect_sticker` 移入 `ADMIN_DENY` / `ADMIN_ONLY`，仅管理员/群主可用；`docs/guide/emoji.md` 注明动图按静态图发送；
 12. CI 的隐私扫描加 `--fail` 阻断，并新增一步跑全部检测器（`--only-verified --fail`）。
 
 ---
@@ -550,6 +550,6 @@ API 其实支持组合删除（`profiles:{custom:null}, chats:{"group:100":null}
    - 原型属性名必须被拒绝（`__proto__` / `constructor`）；
    - 角色设定文件里含私钥样式内容时必须**拒绝加载**，且不能进提示词；
    - 写一个同名键的稀疏补丁不能清掉该键的既有字段。
-9. **中危 7**：令牌吊销语义补进 CHANGELOG 与 `docs/panel.md`。
+9. **中危 7**：令牌吊销语义补进 CHANGELOG 与 `docs/guide/panel.md`。
 10. **中危 8**：面板默认开启是既定决策，只补文档——CHANGELOG 点名这次默认值变更，
-    `docs/panel.md` 与 README 写清怎么关掉、令牌在哪看、别把 `panel.host` 改成 `0.0.0.0`。
+    `docs/guide/panel.md` 与 README 写清怎么关掉、令牌在哪看、别把 `panel.host` 改成 `0.0.0.0`。

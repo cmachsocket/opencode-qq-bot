@@ -177,7 +177,7 @@ if (!config.panel.enabled) {
 }
 ```
 
-`panel.enabled` 在注册表里标了 `hot: true`（`src/config/fields.ts`），`docs/panel.md` 也写明面板自身设置可热更新。
+`panel.enabled` 在注册表里标了 `hot: true`（`src/config/fields.ts`），`docs/guide/panel.md` 也写明面板自身设置可热更新。
 但启动时 `enabled` 为 false 就直接 return，之后**没有任何人订阅配置变化**，把 `enabled` 改成 true 也不会启动面板。
 
 实测（`/tmp/opencode/verify-panel2.ts`）：启动时 `panel.enabled=false` → 无论用 `applyPatch` 改还是直接改文件，
@@ -307,7 +307,7 @@ config.napcat.token ?? "",
 **不含 `panel.token`**。于是令牌会原样进 `logs/*.log`，也会原样出现在面板的日志页
 （`src/logger.ts` 的环形缓冲走同一条 `maskSecrets` 链路）。
 
-`docs/panel.md` 把「启动日志里打印一次明文」记成了设计决定。打印一次本身可以接受，
+`docs/guide/panel.md` 把「启动日志里打印一次明文」记成了设计决定。打印一次本身可以接受，
 问题在于**它没有被标记为已知密钥**，所以任何一次日志外发（贴给同事、发到群里、截图）都等于面板失守——
 面板是全权控制入口，令牌泄露 = 机器人配置与日志全暴露。
 
@@ -327,7 +327,7 @@ config.napcat.token ?? "",
    `.env.local`、`.env.production` 这类同样含真实令牌与群号的文件不再被忽略，容易误提交。
    建议保留 `.env*` 并单独 `!.env.example`。
    **已修复**：改回 `.env*` + `!.env.example`。
-2. **`docs/panel.md:59` 的示例配置带 `"version": 1`**，但注册表里没有 `version` 字段，
+2. **`docs/guide/panel.md:59` 的示例配置带 `"version": 1`**，但注册表里没有 `version` 字段，
    `warnUnknownFileKeys` 每次加载都会告警「未知配置项：version」，且该键会被原样保留在文件里。
    要么把 `version` 注册成字段，要么改文档。
    **已修复**：示例去掉 `version`，文档改成「格式当前不带版本号，注册表是格式的唯一事实源」。

@@ -92,7 +92,7 @@ OpenCode 进程
 
 不做任何向后兼容：`.env`、旧的环境变量名、旧选项别名一律不再支持，也不提供迁移工具与对照表。
 
-- 现有部署写在 `opencode.json` 里的配置项（`agent` 除外）要搬进 `config.json`，按 `docs/configuration.md` 的字段表手写；字段表只描述新结构，不列旧名字。
+- 现有部署写在 `opencode.json` 里的配置项（`agent` 除外）要搬进 `config.json`，按 `docs/guide/configuration.md` 的字段表手写；字段表只描述新结构，不列旧名字。
 - 启动时若 `config.json` 不存在，直接报错提示创建——不静默用默认值跑起来，否则机器人会表现为「突然不响应任何消息」，很难排查。
 - `opencode.json` 里除 `agent` 以外的键一律忽略，不告警也不生效。
 - 配置来源变化属于破坏性变更，需在 CHANGELOG 标注。
@@ -346,7 +346,7 @@ export type FieldType =
 - 提交的是稀疏补丁：没提到的聊天、配置档与字段保持原样；字段传 `null` 表示删掉这一项。
 - 档名不能是 `__proto__`、`constructor`、`prototype` 这类原型上的属性名，会被拒绝。
 - 删除语义是「删掉这一项」，不是「把这一项清空」：给一个还不存在的键提交全 `null` 的补丁会被拒绝，不会把同名已有记录清成空对象。
-- 会话覆盖里的 `soulPath` / `soulName` 受角色设定的允许目录限制，超出会被忽略并告警（见 `docs/configuration.md` 的「角色设定」）。
+- 会话覆盖里的 `soulPath` / `soulName` 受角色设定的允许目录限制，超出会被忽略并告警（见 `docs/guide/configuration.md` 的「角色设定」）。
 - 写盘与 `config.json` 同规则：先备份 `.bak`，再原子写，文件 `0600`、目录 `0700`；写入前会拿文件锁串行化「读—改—写」，文件里的其他顶层键原样保留。
 - 这两个文件都是热加载的（运行时按 mtime 重新读），保存后立即在下一条消息 / 下一次工具调用前生效，接口返回 `restartRequired: false` 与生效时机说明；运行时没有加载这两个文件时才会提示需重启。
 
@@ -448,7 +448,7 @@ export type FieldType =
 | `src/index.ts`                               | 启动时读 `workspace/config.json`；不再传 `process.env`、不再上报改名提示；`agent` 仍从 `ctx.options` 读，其余插件选项忽略                                                                                                                                                                 |
 | `src/home.ts`                                | 工作目录固定，不再可配置                                                                                                                                                                                                                                                                  |
 | `.env.example`                               | 删除（环境变量不再是配置来源）                                                                                                                                                                                                                                                            |
-| `README.md`、`docs/configuration.md`         | 配置表改为 `config.json` 的字段与取值规则；不列旧环境变量名与旧选项别名                                                                                                                                                                                                                   |
+| `README.md`、`docs/guide/configuration.md`   | 配置表改为 `config.json` 的字段与取值规则；不列旧环境变量名与旧选项别名                                                                                                                                                                                                                   |
 | `tests/config.test.ts`、`tests/docs.test.ts` | 改为校验字段注册表与配置文件文档；`docs.test.ts` 不再检查环境变量文档                                                                                                                                                                                                                     |
 | `src/sensitive.ts`                           | 保留：环境变量仍参与日志脱敏，与配置来源无关                                                                                                                                                                                                                                              |
 | `package.json`                               | 新增运行时依赖 `hono`、`@hono/node-server`、`write-file-atomic`、`chokidar`                                                                                                                                                                                                               |
@@ -484,7 +484,7 @@ web/                     Svelte 单页应用（独立 package.json）
 | 3    | Svelte 骨架与自动表单（读取 + 本地编辑），组件用 `shadcn-svelte add` 引入          | 表单覆盖全部注册表字段，前端零硬编码字段名                       |
 | 4    | 保存落盘、热更新与「需重启」提示                                                   | 重启后配置仍生效；热字段立即生效                                 |
 | 5    | 状态面板、日志尾部与 SSE                                                           | 面板内容与 `/status` 命令输出一致；日志页能实时滚动              |
-| 6    | 打包（`web/dist` 进 `files`）、更新 `docs/configuration.md` 与 README              | `npm pack` 含前端产物；文档字段表与注册表一致                    |
+| 6    | 打包（`web/dist` 进 `files`）、更新 `docs/guide/configuration.md` 与 README        | `npm pack` 含前端产物；文档字段表与注册表一致                    |
 
 ## 风险
 

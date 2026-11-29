@@ -1,6 +1,6 @@
 # 能力对比条目状态总览
 
-> 用途：`docs/comparison-qq-bridge.md` 与 `docs/comparison-astrbot.md` 保留为**评审记录**（为什么提、
+> 用途：`docs/comparisons/comparison-qq-bridge.md` 与 `docs/comparisons/comparison-astrbot.md` 保留为**评审记录**（为什么提、
 > 参照项目怎么做的）；这份文档是它们的**状态索引**，只回答「现在是什么状态、落在哪、配置面是什么」。
 >
 > 尚未实现的条目 = 早期阶段的待办，不等于缺陷。
@@ -38,8 +38,8 @@
 | B7  | 通知事件订阅             | **已实现** | `src/events/notice.ts`、`src/events/store.ts`、`tests/events.test.ts`                                  | 可配置订阅类别与通知类型；只记日志并注入上下文，不自己起一轮；默认只订阅消息类                          |
 | C1  | 持续集成                 | **已实现** | `.github/workflows/ci.yml`                                                                             | 隐私扫描 → 冻结安装 → `tsc --noEmit` → `eslint .` → `prettier --check .` → `vitest run` → `bun audit`   |
 | C2  | 隐私扫描                 | **已实现** | CI 阶段、`scripts/trufflehog.yml`                                                                      | 扫工作树与 git 历史：QQ 号、凭证赋值、PEM、绝对路径                                                     |
-| C3  | 安全基线与漏洞报告       | **已实现** | `SECURITY.md`、`docs/security-baseline.md`、`NOTICE`                                                   | 信任边界、数据流、不变量清单，每条带实现与测试落点                                                      |
-| C4  | 发布流程                 | **已实现** | `.github/workflows/release.yml`、`scripts/release-check.ts`、`docs/release.md`                         | tag `v*` 触发；先跑完整门禁，再暂存发布并建 GitHub Release                                              |
+| C3  | 安全基线与漏洞报告       | **已实现** | `SECURITY.md`、`docs/reference/security-baseline.md`、`NOTICE`                                         | 信任边界、数据流、不变量清单，每条带实现与测试落点                                                      |
+| C4  | 发布流程                 | **已实现** | `.github/workflows/release.yml`、`scripts/release-check.ts`、`docs/guide/release.md`                   | tag `v*` 触发；先跑完整门禁，再暂存发布并建 GitHub Release                                              |
 | C5  | 日志文件与脱敏           | **已实现** | `src/logger.ts`、`tests/logger.test.ts`                                                                | `winston` + `winston-daily-rotate-file`，文件轮转 + 出站脱敏                                            |
 | C6  | 配置面扩展               | **已实现** | `src/access.ts`、`src/overrides.ts`、`src/session/soul.ts`、`src/session/manager.ts`                   | allow / deny 双列表与 owner 豁免；每会话覆盖唤醒、主动说话、agent、模型与角色设定                       |
 | D1  | 只含 QQ 表情的消息被丢弃 | **已修复** | `src/naplink/render.ts`、`tests/render.test.ts`                                                        | 门卫改按可渲染段类型放行，与渲染分支一一对应                                                            |
@@ -107,7 +107,7 @@ AstrBot 自己充当 agent runtime（44 个 provider、工具循环、OS 沙箱�
 | `toolProfilesPath`            | `""`（`tool-profiles.json`）  | `QQ_TOOL_PROFILES`                 | A4         |
 | `chatOverridesPath`           | `""`（`chat-overrides.json`） | `QQ_CHAT_OVERRIDES`                | C6         |
 
-取值规则、限制与示例见 [`configuration.md`](./configuration.md)。
+取值规则、限制与示例见 [`configuration.md`](../guide/configuration.md)。
 
 ---
 

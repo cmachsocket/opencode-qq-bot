@@ -48,17 +48,17 @@
 
 ## 修复状态
 
-| 编号   | 问题                                        | 状态     | 做法                                               |
-| ------ | ------------------------------------------- | -------- | -------------------------------------------------- |
-| 中危 1 | 角色设定被拒后永不恢复                      | 已修复   | 内容被拒照样建监听；越界保留路径并提示重载         |
-| 中危 2 | 接管后没有任何投递触发器                    | 已修复   | `adoptHandover()` 末尾对过期批次补一次 drain       |
-| 低危 3 | `SoulLibrary` 的缓存上限完全失效            | 已修复   | `#evict()` 跳过默认档继续淘汰，而不是 `break`      |
-| 低危 4 | 文档锁的非 `ELOCKED` 错误直接 500           | 已修复   | 取锁失败记警告并降级为无锁写入                     |
-| 低危 5 | 面板重启丢弃收集窗口里的消息                | 已修复   | 重启前先交出在途状态，新一代接手                   |
-| 提示 6 | `config.json` 是符号链接时保存直接失败      | 已补文档 | `docs/configuration.md` 的「文件格式」一节         |
-| 提示 7 | 绑定表超过 512 条静默淘汰最旧               | 已补文档 | `docs/configuration.md` 的「会话与绑定」一节       |
-| 提示 8 | 工具档案缺失时连发消息工具都不放行          | 已补文档 | `docs/configuration.md` 的「工具权限与配置档」一节 |
-| 提示 9 | `docs/known-issues.md` 的会话管理审计仍未做 | 待办     | 见文末                                             |
+| 编号   | 问题                                                  | 状态     | 做法                                                     |
+| ------ | ----------------------------------------------------- | -------- | -------------------------------------------------------- |
+| 中危 1 | 角色设定被拒后永不恢复                                | 已修复   | 内容被拒照样建监听；越界保留路径并提示重载               |
+| 中危 2 | 接管后没有任何投递触发器                              | 已修复   | `adoptHandover()` 末尾对过期批次补一次 drain             |
+| 低危 3 | `SoulLibrary` 的缓存上限完全失效                      | 已修复   | `#evict()` 跳过默认档继续淘汰，而不是 `break`            |
+| 低危 4 | 文档锁的非 `ELOCKED` 错误直接 500                     | 已修复   | 取锁失败记警告并降级为无锁写入                           |
+| 低危 5 | 面板重启丢弃收集窗口里的消息                          | 已修复   | 重启前先交出在途状态，新一代接手                         |
+| 提示 6 | `config.json` 是符号链接时保存直接失败                | 已补文档 | `docs/guide/configuration.md` 的「文件格式」一节         |
+| 提示 7 | 绑定表超过 512 条静默淘汰最旧                         | 已补文档 | `docs/guide/configuration.md` 的「会话与绑定」一节       |
+| 提示 8 | 工具档案缺失时连发消息工具都不放行                    | 已补文档 | `docs/guide/configuration.md` 的「工具权限与配置档」一节 |
+| 提示 9 | `docs/reference/known-issues.md` 的会话管理审计仍未做 | 待办     | 见文末                                                   |
 
 本轮修复的落点：
 
@@ -69,7 +69,7 @@
 | 低危 3   | `src/session/soul.ts`（`SoulLibrary.#evict()`）                                                             |
 | 低危 4   | `src/panel/documents.ts`（`withDocumentLock()`）                                                            |
 | 低危 5   | `src/restartable.ts`（`SetupGeneration.handover`）、`src/index.ts`（跨重启的在途状态）                      |
-| 提示 6–8 | `docs/configuration.md`                                                                                     |
+| 提示 6–8 | `docs/guide/configuration.md`                                                                               |
 
 回归用例：`tests/soul.test.ts`（内容被拒后自愈、越界路径保留、缓存上限真的淘汰）、
 `tests/manager.test.ts`（窗口过期立刻投递、失败批次接手后重试）、
@@ -249,7 +249,7 @@ dispose 时新一代替换还没发生，所以为 `false` → `src/index.ts:498
 **提示 6：`config.json` 是符号链接时保存直接失败，文档没写。**
 `src/fs/atomic.ts` 在写入前 `lstat` 目标与 `.bak`，是符号链接就抛
 「拒绝写入符号链接：…（请把它换成普通文件再试）」。这是上一轮审计（
-`docs/commit-audit-554c1c5.md` 低危 3）有意加的加固，但 `docs/configuration.md:661` 只讲了
+`docs/reviews/commit-audit-554c1c5.md` 低危 3）有意加的加固，但 `docs/guide/configuration.md:661` 只讲了
 路径白名单里的符号链接解析，没有一句「配置文件本身不能是符号链接」。用 dotfiles 管理
 `config.json` 的用户会在面板保存时撞上 500。建议在配置文档里补一行。
 
@@ -264,7 +264,7 @@ dispose 时新一代替换还没发生，所以为 `false` → `src/index.ts:498
 但后果比想象的重——档名写错、或把 `profiles` 手工清空，机器人就完全不能回话。
 建议在 `docs/` 里点明，或在面板上把「空档案」标红。
 
-**提示 9：`docs/known-issues.md` 开头那条「会话管理要单独审计」还没做。**
+**提示 9：`docs/reference/known-issues.md` 开头那条「会话管理要单独审计」还没做。**
 上一轮明确只覆盖了明显缺陷，10 条疑点（版本号时间基准、墓碑合并顺序、`/stop` 打断判定、
 机器锁易主时序等）仍然挂着。本次审计的中危 2 正好落在其中「队列与状态一致性」这条上。
 
@@ -288,7 +288,7 @@ dispose 时新一代替换还没发生，所以为 `false` → `src/index.ts:498
   `new Intl.DateTimeFormat("en-US", { timeZone })` 试探，`time-format.ts` 按时区缓存 formatter；
   `timezone` 没有标 `hot`，文档也写「重启生效」，口径一致。
 - **CI 的依赖豁免只开一条且写了到期复核**：`bun audit … --ignore=GHSA-fc5q-39xc-vjpf`
-  注释指向 `docs/known-issues.md`，那里写明「2026-11-17 复核；picomatch ≥ 4.0.8 或公告撤下后移除」。
+  注释指向 `docs/reference/known-issues.md`，那里写明「2026-11-17 复核；picomatch ≥ 4.0.8 或公告撤下后移除」。
   trufflehog 也钉死在 `3.99.8`，扫描用 `--fail` 阻断。
 
 ---
