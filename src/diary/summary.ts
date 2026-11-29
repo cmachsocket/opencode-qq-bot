@@ -10,13 +10,15 @@ import { toPlainText } from "../outbound"
 import { findSession } from "../session/find"
 import { softTruncate } from "../text"
 import type { DiaryCollector, DiaryLine } from "./collector"
-import { chatLabel, fallbackTitle } from "./format"
+import { chatLabel, dateKey, fallbackTitle } from "./format"
 import type { DiaryStore } from "./store"
 
 /** 插件存储里保存生成会话 ID 的键。 */
 export const DIARY_SUMMARY_SESSION_KEY = "diary-summary-session"
 /** 会话标记：用来认出已经建好的生成会话。 */
 export const DIARY_SUMMARY_MARKER = "qqDiarySummary"
+/** 会话标记里记的日期：这个生成会话是哪一天建的。 */
+export const DIARY_SUMMARY_DATE_MARKER = "qqDiaryDate"
 /** 等待模型生成日记的超时时间。 */
 export const DIARY_SUMMARY_TIMEOUT_MS = 120_000
 /** 标题最长字符数。 */
@@ -25,6 +27,13 @@ export const DIARY_TITLE_MAX_CHARS = 20
 export const DIARY_BODY_MAX_CHARS = 800
 /** 失败后重试前的等待时间。 */
 const RETRY_DELAY_MS = 10_000
+
+/** 存储里的生成会话记录：会话 ID 与它所属的日期。 */
+interface StoredSummarySession {
+  /** 会话是哪一天建的；旧版本没有这一项，那种记录一律作废。 */
+  date?: string
+  sessionID: string
+}
 
 /**
  * 生成日记用的提示词。
@@ -127,6 +136,8 @@ export class DiarySummarizer {
   private readonly waiters = new Map<string, ((text: string | undefined) => void)[]>()
   private listener: Promise<void> | undefined
   private sessionID: string | undefined
+  /** 当前生成会话属于哪一天：跨天就换一个会话。 */
+  private sessionDate: string | undefined
   private creating: Promise<string> | undefined
   /** 同一时间只跑一个生成：全局生成会话的缓冲区不能同时承载两份素材。 */
   private readonly mutex = new Mutex()
@@ -262,25 +273,36 @@ export class DiarySummarizer {
     })
   }
 
-  /** 取得（必要时创建）专用的生成会话。 */
-  private async ensureSession(): Promise<string> {
-    if (this.sessionID) return this.sessionID
-    this.creating ??= this.resolveSession().finally(() => {
+  /** 取得（必要时创建）当天的生成会话。 */
+  private async ensureSession(date: string): Promise<string> {
+    if (this.sessionID && this.sessionDate === date) return this.sessionID
+    this.creating ??= this.resolveSession(date).finally(() => {
       this.creating = undefined
     })
     return this.creating
   }
 
-  private async resolveSession(): Promise<string> {
+  /**
+   * 解析当天的生成会话。
+   *
+   * 生成会话按天换：同一个会话的上下文只增不减，跑久了会超出模型上下文。
+   * 换天时新建一个会话，并把前一个删掉，不给上游留只增不减的旧会话。
+   */
+  private async resolveSession(date: string): Promise<string> {
     const stored = await this.readStoredSession()
-    if (stored) {
-      this.sessionID = stored
-      return stored
+    // 还是今天的会话就接着用：同一天里的几轮生成不用重建上下文。
+    if (stored?.date === date && (await this.sessionUsable(stored.sessionID))) {
+      this.sessionID = stored.sessionID
+      this.sessionDate = date
+      return stored.sessionID
     }
-    const found = await this.findSummarySession()
+    // 换天，或者存储里记的会话已经没了：前一个会话删掉，别留在上游。
+    if (stored) await this.removeSession(stored.sessionID)
+    const found = await this.findSummarySession(date)
     if (found) {
       this.sessionID = found
-      await this.writeStoredSession(found)
+      this.sessionDate = date
+      await this.writeStoredSession(date, found)
       this.deps.logger.info(`复用日记生成会话 ${found}`)
       return found
     }
@@ -289,44 +311,75 @@ export class DiarySummarizer {
       location: this.location,
       ...(this.deps.config.agent ? { agent: this.deps.config.agent } : {}),
       ...(this.deps.config.model ? { model: this.deps.config.model } : {}),
-      metadata: { [DIARY_SUMMARY_MARKER]: true },
+      metadata: { [DIARY_SUMMARY_MARKER]: true, [DIARY_SUMMARY_DATE_MARKER]: date },
     })
     this.sessionID = created.id
-    await this.writeStoredSession(created.id)
-    this.deps.logger.info(`新建日记生成会话 ${created.id}`)
+    this.sessionDate = date
+    await this.writeStoredSession(date, created.id)
+    this.deps.logger.info(`新建日记生成会话 ${created.id}（${date}）`)
     return created.id
   }
 
-  private async readStoredSession(): Promise<string | undefined> {
+  /**
+   * 读存储里记的生成会话。
+   *
+   * 旧版本记的是一串会话 ID，没有日期：那种记录一律作废，
+   * 换天时连着旧会话一起清掉。
+   */
+  private async readStoredSession(): Promise<StoredSummarySession | undefined> {
     try {
       const stored = await this.deps.ctx.storage.get(DIARY_SUMMARY_SESSION_KEY)
-      if (typeof stored !== "string" || stored.length === 0) return undefined
-      const info = await this.deps.ctx.session.get({ sessionID: stored })
-      if (info?.location?.directory !== this.location.directory) {
-        this.deps.logger.debug(`存储里的日记生成会话 ${stored} 不在机器人工作目录，忽略`)
-        return undefined
+      if (typeof stored === "string" && stored.length > 0) return { sessionID: stored }
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return undefined
+      const record = stored as Partial<StoredSummarySession>
+      if (typeof record.sessionID !== "string" || record.sessionID.length === 0) return undefined
+      return {
+        sessionID: record.sessionID,
+        ...(typeof record.date === "string" && record.date.length > 0 ? { date: record.date } : {}),
       }
-      return info?.id ?? stored
     } catch (error) {
       this.deps.logger.debug("读取日记生成会话失败，将新建会话", error)
       return undefined
     }
   }
 
-  private async writeStoredSession(sessionID: string): Promise<void> {
+  /** 记下当天的生成会话。 */
+  private async writeStoredSession(date: string, sessionID: string): Promise<void> {
     try {
-      await this.deps.ctx.storage.set(DIARY_SUMMARY_SESSION_KEY, sessionID)
+      await this.deps.ctx.storage.set(DIARY_SUMMARY_SESSION_KEY, { date, sessionID })
     } catch (error) {
       this.deps.logger.warn("保存日记生成会话失败", error)
     }
   }
 
-  /** 查找带生成标记的历史会话。 */
-  private async findSummarySession(): Promise<string | undefined> {
+  /** 这个会话还能不能用：存在，而且在机器人工作目录里。 */
+  private async sessionUsable(sessionID: string): Promise<boolean> {
+    try {
+      const info = await this.deps.ctx.session.get({ sessionID })
+      return info?.location?.directory === this.location.directory
+    } catch {
+      return false
+    }
+  }
+
+  /** 删掉用旧的生成会话：上下文只增不减，留着只会让上游越来越臃肿。 */
+  private async removeSession(sessionID: string): Promise<void> {
+    try {
+      await this.deps.ctx.session.remove({ sessionID })
+      this.deps.logger.info(`已删除旧的日记生成会话 ${sessionID}`)
+    } catch (error) {
+      this.deps.logger.warn(`删除旧的日记生成会话 ${sessionID} 失败`, error)
+    }
+  }
+
+  /** 查找当天建的生成会话。 */
+  private async findSummarySession(date: string): Promise<string | undefined> {
     return await findSession(
       this.deps.ctx,
       this.location.directory,
-      (session) => session.metadata?.[DIARY_SUMMARY_MARKER] === true,
+      (session) =>
+        session.metadata?.[DIARY_SUMMARY_MARKER] === true &&
+        session.metadata?.[DIARY_SUMMARY_DATE_MARKER] === date,
       this.deps.logger,
       "查找日记生成会话失败",
     )
@@ -363,11 +416,13 @@ export class DiarySummarizer {
     this.start()
     const prompt = buildDiaryPrompt(date, chat, lines)
     const timeoutMs = this.deps.timeoutMs ?? DIARY_SUMMARY_TIMEOUT_MS
+    // 生成会话按天换：这里记的是这次生成跑在哪一天，与素材日期无关。
+    const runDate = dateKey()
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (this.abort.signal.aborted) return undefined
       if (attempt > 0) await delay(RETRY_DELAY_MS)
-      const summary = await this.runOnce(prompt, timeoutMs)
+      const summary = await this.runOnce(prompt, timeoutMs, runDate)
       if (!summary) continue
       if (this.abort.signal.aborted) return undefined
       const entry = await this.deps.store.write(chat, date, {
@@ -386,8 +441,9 @@ export class DiarySummarizer {
   private async runOnce(
     prompt: string,
     timeoutMs: number,
+    date: string,
   ): Promise<{ title: string; body: string } | undefined> {
-    const sessionID = await this.ensureSession()
+    const sessionID = await this.ensureSession(date)
     // 丢掉上一轮的残留文本，保证拿到的是这次提问的回复。
     this.buffers.delete(sessionID)
     try {

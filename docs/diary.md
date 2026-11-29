@@ -162,10 +162,10 @@ updated: 2026-11-10T15:30:00.000Z
 
 ### 4.4 其它存储
 
-| 内容        | 位置                                       | 说明                                   |
-| ----------- | ------------------------------------------ | -------------------------------------- |
-| 生成会话 ID | `ctx.storage`，键 `diary-summary-session`  | 与 `emoji-label-session` 同一套做法    |
-| 素材行      | `<diary_path>/raw/<聊天slug>/<日期>.jsonl` | 每行一个 JSON 对象，按 `time` 升序追加 |
+| 内容     | 位置                                       | 说明                                                    |
+| -------- | ------------------------------------------ | ------------------------------------------------------- |
+| 生成会话 | `ctx.storage`，键 `diary-summary-session`  | 存 `{ date, sessionID }`：`date` 是这个会话是哪一天建的 |
+| 素材行   | `<diary_path>/raw/<聊天slug>/<日期>.jsonl` | 每行一个 JSON 对象，按 `time` 升序追加                  |
 
 素材行结构：
 
@@ -257,8 +257,12 @@ export interface DiaryLine {
 照 `src/emoji/label.ts` 的做法建一个专用会话：
 
 - 会话落在机器人工作目录（`location.directory = home.directory`），不跟随加载插件的项目目录。
-- 会话标题「日记生成」，带 `metadata: { qqDiarySummary: true }` 标记。
-- 会话 ID 存在 `ctx.storage` 的 `diary-summary-session`；重启后先读这个 ID，`session.get` 确认它还在机器人工作目录里才复用，否则新建。
+- 会话标题「日记生成」，带 `metadata: { qqDiarySummary: true, qqDiaryDate: "<YYYY-MM-DD>" }` 标记。
+- 生成会话**按天换**：同一天里的几轮生成复用同一个会话；跨天时新建一个会话，并把前一个用
+  `ctx.session.remove()` 删掉，上下文每天重置，不会越攒越多。
+- 当前会话记在 `ctx.storage` 的 `diary-summary-session`（值是 `{ date, sessionID }`）：重启后先读这份记录，
+  日期是今天、且 `session.get` 确认会话还在机器人工作目录里才复用，否则删掉旧会话再新建。
+  旧版本留下的是一串会话 ID、没有日期，那种记录一律作废并清理。
 - 这个会话**不绑定任何 QQ 目标**，所以它拿不到按聊天的工具限制。
 - 摘工具之前先注入角色设定：人格取日记范围那条私聊（owner 私聊）上的会话覆盖（`soulPath` / `soulName`），没有覆盖就用默认档（`souls.at(undefined)`）。生成会话本身没有聊天键，所以拿不到别的聊天的人格。注入的只有角色设定正文，没有 `soul.prompt` 里那段「必须调用 `qq_send_message`」的 QQ 守则——生成会话本来就没有发送类工具。
 

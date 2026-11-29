@@ -553,7 +553,15 @@ describe("日记生成", () => {
 })
 
 describe("日记生成会话", () => {
-  async function makeSummarizer(options?: { foreignText?: string }) {
+  async function makeSummarizer(options?: {
+    foreignText?: string
+    /** 存储里预置的生成会话记录。 */
+    stored?: unknown
+    /** 已存在的会话；不在里面的一律当作不存在。 */
+    existing?: string[]
+    /** 会话列表里能查到的会话。 */
+    listed?: Array<{ id: string; metadata?: Record<string, unknown> }>
+  }) {
     const root = await tempRoot()
     const home = await tempRoot()
     const store = makeStore(root)
@@ -567,13 +575,35 @@ describe("日记生成会话", () => {
       wake = undefined
     }
     const sessionID = "ses_summary"
+    const existing = new Set(options?.existing ?? [sessionID])
+    const listed = options?.listed ?? []
+    /** 新建出来的会话 id，按顺序记。 */
+    const created: string[] = []
+    /** 被删掉的会话 id。 */
+    const removed: string[] = []
+    /** 插件存储里的当前值。 */
+    const storageState: { value: unknown } = { value: options?.stored }
+    let createdCount = 0
     const ctx = {
       session: {
-        get: vi.fn(async () => ({ id: sessionID, location: { directory: home } })),
-        list: vi.fn(async () => ({ data: [], cursor: { next: undefined } })),
-        create: vi.fn(async () => ({ id: sessionID })),
-        prompt: vi.fn(async ({ text }: { text: string }) => {
-          prompts.push(text)
+        get: vi.fn(async (input: { sessionID: string }) => {
+          if (!existing.has(input.sessionID)) throw new Error("会话不存在")
+          return { id: input.sessionID, location: { directory: home } }
+        }),
+        list: vi.fn(async () => ({ data: listed, cursor: { next: undefined } })),
+        create: vi.fn(async () => {
+          createdCount += 1
+          const id = `ses_summary_${createdCount}`
+          created.push(id)
+          existing.add(id)
+          return { id }
+        }),
+        remove: vi.fn(async (input: { sessionID: string }) => {
+          removed.push(input.sessionID)
+          existing.delete(input.sessionID)
+        }),
+        prompt: vi.fn(async (input: { sessionID: string; text: string }) => {
+          prompts.push(input.text)
           // 别的会话的输出会混进同一个全局事件流里，不能进生成正文。
           if (options?.foreignText) {
             emit({
@@ -581,13 +611,18 @@ describe("日记生成会话", () => {
               data: { sessionID: "ses_other", text: options.foreignText },
             })
           }
-          emit({ type: "session.text.ended", data: { sessionID, text: "标题\n\n正文" } })
-          emit({ type: "session.execution.succeeded", data: { sessionID } })
+          emit({
+            type: "session.text.ended",
+            data: { sessionID: input.sessionID, text: "标题\n\n正文" },
+          })
+          emit({ type: "session.execution.succeeded", data: { sessionID: input.sessionID } })
         }),
       },
       storage: {
-        get: vi.fn(async () => undefined),
-        set: vi.fn(async () => {}),
+        get: vi.fn(async () => storageState.value),
+        set: vi.fn(async (_key: string, value: unknown) => {
+          storageState.value = value
+        }),
       },
       event: {
         subscribe: async function* ({ signal }: { signal: AbortSignal }) {
@@ -611,11 +646,11 @@ describe("日记生成会话", () => {
       collector,
       store,
     })
-    return { summarizer, store, collector, prompts, sessionID }
+    return { summarizer, store, collector, prompts, sessionID, created, removed, storageState }
   }
 
-  it("同一聊天同一天并发生成只跑一次", async () => {
-    const { summarizer, store, collector, prompts } = await makeSummarizer()
+  /** 塞一条当天的聊天记录，供生成用。 */
+  async function seedChat(collector: DiaryCollector): Promise<void> {
     await collector.append("private:200", {
       id: "1",
       time: Math.floor(Date.now() / 1000),
@@ -625,6 +660,11 @@ describe("日记生成会话", () => {
       self: false,
       backfilled: false,
     })
+  }
+
+  it("同一聊天同一天并发生成只跑一次", async () => {
+    const { summarizer, store, collector, prompts, created } = await makeSummarizer()
+    await seedChat(collector)
     const [first, second] = await Promise.all([
       summarizer.summarize("private:200", dateKey()),
       summarizer.summarize("private:200", dateKey()),
@@ -632,8 +672,69 @@ describe("日记生成会话", () => {
     expect(first).toBe("标题")
     expect(second).toBe("标题")
     expect(prompts).toHaveLength(1)
+    // 同一天只建一个会话：上下文接着上一轮用。
+    expect(created).toHaveLength(1)
     const entry = await store.read("private:200", dateKey())
     expect(entry?.body).toBe("正文")
+    await summarizer.dispose()
+  })
+
+  it("同一天里接着用存储里记的会话", async () => {
+    const today = dateKey()
+    const { summarizer, collector, created, removed } = await makeSummarizer({
+      stored: { date: today, sessionID: "ses_today" },
+      existing: ["ses_today"],
+    })
+    await seedChat(collector)
+    expect(await summarizer.summarize("private:200", today)).toBe("标题")
+    expect(created).toEqual([])
+    expect(removed).toEqual([])
+    await summarizer.dispose()
+  })
+
+  it("跨天时新建会话并把前一天的会话删掉", async () => {
+    const { summarizer, collector, created, removed } = await makeSummarizer({
+      stored: { date: "2000-01-01", sessionID: "ses_old" },
+      existing: ["ses_old"],
+    })
+    await seedChat(collector)
+    expect(await summarizer.summarize("private:200", dateKey())).toBe("标题")
+    expect(removed).toEqual(["ses_old"])
+    expect(created).toEqual(["ses_summary_1"])
+    await summarizer.dispose()
+  })
+
+  it("存储里记的会话已经没了就重新建一个", async () => {
+    const today = dateKey()
+    const { summarizer, collector, created, removed } = await makeSummarizer({
+      stored: { date: today, sessionID: "ses_gone" },
+      existing: [],
+    })
+    await seedChat(collector)
+    expect(await summarizer.summarize("private:200", today)).toBe("标题")
+    expect(removed).toEqual(["ses_gone"])
+    expect(created).toEqual(["ses_summary_1"])
+    await summarizer.dispose()
+  })
+
+  it("旧版本留下的会话记录没有日期，作废并清理", async () => {
+    const { summarizer, collector, created, removed } = await makeSummarizer({
+      stored: "ses_legacy",
+      existing: ["ses_legacy"],
+    })
+    await seedChat(collector)
+    expect(await summarizer.summarize("private:200", dateKey())).toBe("标题")
+    expect(removed).toEqual(["ses_legacy"])
+    expect(created).toEqual(["ses_summary_1"])
+    await summarizer.dispose()
+  })
+
+  it("存储里记下当天的会话与日期", async () => {
+    const today = dateKey()
+    const { summarizer, collector, storageState } = await makeSummarizer()
+    await seedChat(collector)
+    await summarizer.summarize("private:200", today)
+    expect(storageState.value).toEqual({ date: today, sessionID: "ses_summary_1" })
     await summarizer.dispose()
   })
 

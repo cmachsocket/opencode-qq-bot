@@ -110,25 +110,32 @@
   `upstreamRunning()`。
 - `src/index.ts`：上游事件订阅、`scheduleMessage`、`handleMessage`。
 
-## 日记生成会话长期复用，上下文只增不减
+## 日记生成会话长期复用，上下文只增不减（已修复）
 
 ### 现象
 
 - 每天的自动生成都复用同一个上游会话，提示词叠在旧上下文上。
 - 运行足够久之后，生成请求会因超出模型上下文而持续失败。
 
-### 现状
+### 处理
 
-- 会话 ID 存在 `ctx.storage` 的 `diary-summary-session`，重启后继续复用（`src/diary/summary.ts`）。
-- 目前只有单次生成的 120 秒超时，没有轮次上限，也没有按天重建。
-- 2026-11-11 的审计把它列为低危，未要求本轮修复。
+2026-11-29 落地候选方案 A（按天换生成会话）：
 
-### 候选方案
+- 生成会话按**运行日期**分：同一天里的几轮生成复用同一个会话；跨天时新建一个会话，
+  并把前一个用 `ctx.session.remove()` 删掉，上下文每天重置。
+- 状态源：上游会话的 `metadata`（`qqDiarySummary: true` 与 `qqDiaryDate: "<YYYY-MM-DD>"`）
+  加上 `ctx.storage` 里记的 `{ date, sessionID }`。
+- 存储里旧版本留下的「只有会话 ID、没有日期」的记录一律作废：换天时连着旧会话一起清掉，
+  不留孤儿会话。
 
-- **A. 按天换生成会话。** 把 `ctx.storage` 的键从 `diary-summary-session` 换成带日期的键
-  （如 `diary-summary-session:2026-11-11`），每天第一次生成时新建会话，昨天的会话用
-  `ctx.session.remove()` 清掉。状态源：上游会话本身 + storage 里记的当前会话 ID。
-  风险：每天多一个会话需要清理；跨天不再共享上下文。
+### 残留
+
+- 同一天内多轮生成仍复用同一个会话：一天里生成次数很多时，上下文还是会涨。
+  兜底是候选方案 F（轮次上限），暂未实现。
+- 单次生成仍然只有 120 秒超时，没有别的超时策略。
+
+### 其它候选方案（未采用）
+
 - **B. 每轮结束后压缩历史。** 用 `ctx.session.compact({ sessionID })`（上游自带 compaction，
   `SessionDomain` 有 `compact`）把旧轮次压掉，保留同一个会话。状态源：上游的 compaction
   结果。风险：compact 自己要跑一次模型，多一次开销和失败点；`session.compaction.*` 事件
@@ -143,13 +150,12 @@
   （`isSummarySession()`）和「从 session 事件里捞文本」（`buffers` / `waiters`）。
   状态源：返回值 `{ text }`。风险：没有会话就没有 `session.execution.*` 事件可订阅，超时
   只能靠请求取消；这次生成在 TUI 里看不到；输出格式要求要写进提示词。
-- **F. 轮次上限兜底。** 同一个生成会话累计 N 轮后强制换新（即使还没跨天），防止同一天内
-  多轮生成也把上下文撑爆。状态源：上游会话的轮次计数。风险：N 不好定，估大了照样超。
 
 ### 相关代码位置
 
-- `src/diary/summary.ts`：`ensureSession()`、`resolveSession()`、`runOnce()`、
-  `DIARY_SUMMARY_SESSION_KEY`。
+- `src/diary/summary.ts`：`ensureSession()`、`resolveSession()`、`readStoredSession()`、
+  `writeStoredSession()`、`removeSession()`、`findSummarySession()`、
+  `DIARY_SUMMARY_SESSION_KEY`、`DIARY_SUMMARY_DATE_MARKER`。
 - `src/diary/collector.ts`：素材收集与保留天数。
 
 ## 日记生成超时只放弃等待，不取消上游请求
