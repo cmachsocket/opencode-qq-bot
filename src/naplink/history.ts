@@ -4,7 +4,7 @@ import type { Logger } from "../logger"
 import type { Role } from "../tools/policy"
 import { formatModelMessage, sanitizeSenderName } from "../model-view"
 import type { MediaStore } from "./media"
-import { createImageBudget, renderMessage, type PromptFile, type RenderContext } from "./render"
+import { createPromptBudget, renderMessage, type PromptFile, type RenderContext } from "./render"
 
 /** 已经投递到的位置：消息 ID 与发送时间。 */
 export interface HistoryPosition {
@@ -77,8 +77,8 @@ export function createHistoryProvider(deps: {
         : await fetchLatest(ctx, count, options.exclude)
       if (entries.length === 0) return { text: "", files: [] }
 
-      // 整批历史共用一份图片预算，避免单次回填塞爆上下文。
-      const budget = createImageBudget()
+      // 整批历史共用一份附件预算，避免单次回填塞爆上下文。
+      const budget = createPromptBudget()
       const lines: string[] = []
       const files: PromptFile[] = []
       for (const entry of entries) {

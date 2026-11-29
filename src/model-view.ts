@@ -12,7 +12,7 @@
 import { ZERO_WIDTH } from "./text"
 
 /** 提示词里的结构标签；群友文本里出现同样字样时换成全角，避免伪造。 */
-const STRUCTURE_TAG = /<\/?(quote|forward|history|chat)>/gi
+const STRUCTURE_TAG = /<\/?(quote|forward|history|chat|file)(\s[^<>]*)?>/gi
 
 /** 换行类字符：换行、段分隔符、下一行、垂直制表、换页。 */
 const NEWLINE_LIKE = /[\r\n\u2028\u2029\u0085\u000B\u000C]+/g
@@ -49,6 +49,25 @@ export function sanitizeUntrustedText(value: string): string {
       .replace(NEWLINE_LIKE, " ")
       .replace(ZERO_WIDTH, "")
       .replace(PRIVATE_USE, ""),
+  )
+}
+
+/**
+ * 净化文件正文。
+ *
+ * 和聊天文本一样要挡住结构标签与零宽字符，但保留换行与制表符：
+ * 代码、日志、Markdown 压成一行就读不出结构了。
+ */
+export function sanitizeDocumentText(value: string): string {
+  return neutralizeStructureTags(
+    String(value ?? "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/【/g, "[")
+      .replace(/】/g, "]")
+      .replace(ZERO_WIDTH, "")
+      .replace(PRIVATE_USE, "")
+      // 换行与制表符之外的 C0 控制字符直接去掉。
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ""),
   )
 }
 

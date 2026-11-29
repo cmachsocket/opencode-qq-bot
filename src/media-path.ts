@@ -1,20 +1,18 @@
 import { lookup } from "node:dns/promises"
 import { realpath, stat } from "node:fs/promises"
-import { homedir } from "node:os"
 import { isAbsolute, join, resolve, sep } from "node:path"
 import ipaddr from "ipaddr.js"
-import { expandTilde } from "./home"
+import { defaultHome, expandTilde } from "./home"
 import { ALLOWED_PORTS } from "./safe-fetch"
 
 /**
- * 媒体目录：`$XDG_STATE_HOME/opencode-qq-bot/media`。
+ * 媒体目录：机器人工作目录下的 `media`。
  *
- * 未设置 `XDG_STATE_HOME` 时用 `~/.local/state/opencode-qq-bot/media`。
+ * 工作目录由 {@link defaultHome} 固定，媒体和会话在同一棵目录树里，
+ * 模型读到的相对路径与出站白名单的口径一致。
  */
 export function defaultMediaDir(): string {
-  const state = process.env.XDG_STATE_HOME?.trim()
-  const base = state && isAbsolute(state) ? state : join(homedir(), ".local", "state")
-  return join(base, "opencode-qq-bot", "media")
+  return join(defaultHome(), "media")
 }
 
 /** 出站媒体的路径策略。 */

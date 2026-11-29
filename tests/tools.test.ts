@@ -14,6 +14,7 @@ import { FavoriteIndex, type IndexStorage } from "../src/emoji/favorite-index"
 import type { Logger } from "../src/logger"
 import { OutboundMedia } from "../src/media-path"
 import type { QQClient } from "../src/naplink/client"
+import { createMediaStore } from "../src/naplink/media"
 import { SendRateLimiter } from "../src/rate-limit"
 import { SensitiveChecker } from "../src/sensitive"
 import type { SessionManager } from "../src/session/manager"
@@ -50,6 +51,8 @@ interface Harness {
   collection: CollectionStore
   /** 各聊天最近收到的图片。 */
   recentImages: RecentImages
+  /** 入站媒体存储，供文件读取工具使用。 */
+  media: import("../src/naplink/media").MediaStore
   /** 临时工作目录，媒体文件都放在这里。 */
   workspace: string
 }
@@ -192,6 +195,9 @@ async function createHarness(
     logger as unknown as Logger,
   )
   const recentImages = new RecentImages()
+  const media = await createMediaStore(logger as unknown as Logger, {
+    root: join(workspace, "media"),
+  })
 
   await registerTools({
     ctx,
@@ -211,12 +217,24 @@ async function createHarness(
     sensitive: new SensitiveChecker({ enabled: config.sensitive.enabled }),
     outbound,
     outboundMember,
+    media,
     tracer,
     canSend,
     diary,
   })
 
-  return { tools, api, favorites, manager, logger, diary, collection, recentImages, workspace }
+  return {
+    tools,
+    api,
+    favorites,
+    manager,
+    logger,
+    diary,
+    collection,
+    recentImages,
+    media,
+    workspace,
+  }
 }
 
 const context = { sessionID: "session-1" }
@@ -230,6 +248,7 @@ describe("registerTools", () => {
       "qq_diary_list",
       "qq_diary_read",
       "qq_diary_write",
+      "qq_download_file",
       "qq_favorite_list",
       "qq_fetch_ptt_text",
       "qq_get_group_member_info",
@@ -1572,5 +1591,38 @@ describe("qq_collect_sticker", () => {
     }[]
     expect(payload[0]?.data.file).toContain("favorites")
     expect(payload[0]?.data.sub_type).toBeUndefined()
+  })
+})
+
+describe("qq_download_file", () => {
+  const dataUrl = (bytes: Uint8Array) =>
+    `data:application/octet-stream;base64,${Buffer.from(bytes).toString("base64")}`
+
+  const download = (harness: Awaited<ReturnType<typeof createHarness>>, raw: unknown) =>
+    harness.tools.get(`${TOOL_NAMESPACE}_download_file`)?.execute(raw, context)
+
+  it("返回落盘文件的本地路径", async () => {
+    const harness = await createHarness()
+    const stored = await harness.media.storeDocument(dataUrl(Buffer.from("0123456789")), "a.txt")
+    const id = (stored?.file.id as string).slice(0, 16)
+    const result = await download(harness, { id: id.toUpperCase() })
+    expect(result?.content).toContain(stored?.file.uri.replace("file://", ""))
+    expect(result?.content).toContain("10 字节")
+    expect(result?.content).toContain("read 工具")
+  })
+
+  it("二进制文件同样返回路径", async () => {
+    const harness = await createHarness()
+    const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x00])
+    const stored = await harness.media.storeDocument(dataUrl(pdf), "报告.pdf")
+    const result = await download(harness, { id: stored?.file.id })
+    expect(result?.content).toContain(".pdf")
+    expect(result?.content).toContain(`${pdf.byteLength} 字节`)
+  })
+
+  it("拒绝无效与找不到的 id", async () => {
+    const harness = await createHarness()
+    expect((await download(harness, { id: "../etc/passwd" }))?.content).toContain("id 无效")
+    expect((await download(harness, { id: "0123456789abcdef" }))?.content).toContain("没有找到文件")
   })
 })

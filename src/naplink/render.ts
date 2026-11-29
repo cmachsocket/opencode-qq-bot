@@ -6,18 +6,20 @@ import { renderFace } from "../emoji/faces"
 import type { Logger } from "../logger"
 import {
   neutralizeStructureTags,
+  sanitizeDocumentText,
   sanitizeSenderName,
   sanitizeUntrustedText,
   StructureTagGuard,
 } from "../model-view"
 import { hydrateSegment } from "./client"
 import {
+  MAX_DOCUMENT_BYTES,
   MAX_IMAGE_BYTES,
   inlineImageBytes,
+  safeDocumentName,
   truncateCodePoints,
   type MediaStore,
   type PromptFile,
-  type StoredImage,
 } from "./media"
 
 export type { PromptFile } from "./media"
@@ -34,11 +36,17 @@ export const MAX_FORWARD_TOTAL_CHARS = 8000
 export const MAX_PROMPT_IMAGES = 8
 /** 单轮提示里引用图片的原始字节总量上限，超出的图片只保留占位文本。 */
 export const MAX_PROMPT_IMAGE_BYTES = 16 * 1024 * 1024
+/** 单轮提示里最多附带（内联以外的）文件数量，超出的文件只保留占位文本。 */
+export const MAX_PROMPT_FILES = 4
+/** 单轮提示里附带文件的原始字节总量上限。 */
+export const MAX_PROMPT_FILE_BYTES = 32 * 1024 * 1024
+/** 单轮提示里内联文本文件的总字符数上限，超出的部分截断。 */
+export const MAX_INLINE_FILE_CHARS = 8000
 
 export interface RenderedMessage {
   /** 纯文本版本，用于会话历史与提示词。 */
   text: string
-  /** 图片附件，交给 OpenCode 作为多模态输入。 */
+  /** 图片与文件附件，交给 OpenCode 作为多模态输入。 */
   files: PromptFile[]
   /** 这条消息回复的是机器人自己。 */
   replyToSelf?: boolean
@@ -198,34 +206,54 @@ export function describeMentions(
   return { mentioned, atAll, atOthersFirst }
 }
 
-/** 图片引用的预算：数量与原始字节总量，渲染过程中边用边扣。 */
-export interface ImageBudget {
+/** 一轮提示的附件预算：图片与文件分开计数，内联文本按字符数扣减。 */
+export interface PromptBudget {
   images: number
-  bytes: number
+  imageBytes: number
+  files: number
+  fileBytes: number
+  /** 还能内联的文本字符数。 */
+  inlineChars: number
 }
 
-/** 创建一份默认图片预算。 */
-export function createImageBudget(): ImageBudget {
-  return { images: MAX_PROMPT_IMAGES, bytes: MAX_PROMPT_IMAGE_BYTES }
+/** 创建一份默认附件预算。 */
+export function createPromptBudget(): PromptBudget {
+  return {
+    images: MAX_PROMPT_IMAGES,
+    imageBytes: MAX_PROMPT_IMAGE_BYTES,
+    files: MAX_PROMPT_FILES,
+    fileBytes: MAX_PROMPT_FILE_BYTES,
+    inlineChars: MAX_INLINE_FILE_CHARS,
+  }
 }
 
 /** 从预算里扣掉一张图片；预算不足或单图过大时不扣。 */
-function takeImage(budget: ImageBudget, file: PromptFile): boolean {
+function takeImage(budget: PromptBudget, file: PromptFile): boolean {
   const bytes = file.bytes ?? inlineImageBytes(file.uri)
   if (bytes > MAX_IMAGE_BYTES) return false
-  if (budget.images <= 0 || budget.bytes < bytes) return false
+  if (budget.images <= 0 || budget.imageBytes < bytes) return false
   budget.images -= 1
-  budget.bytes -= bytes
+  budget.imageBytes -= bytes
   return true
 }
 
-/** 按预算裁剪图片附件列表（数量与字节总量）。 */
+/** 从预算里扣掉一个文件；预算不足或单文件过大时不扣。 */
+function takeFile(budget: PromptBudget, file: PromptFile): boolean {
+  const bytes = file.bytes ?? 0
+  if (bytes > MAX_DOCUMENT_BYTES) return false
+  if (budget.files <= 0 || budget.fileBytes < bytes) return false
+  budget.files -= 1
+  budget.fileBytes -= bytes
+  return true
+}
+
+/** 按预算裁剪附件列表；图片与文件各用各的额度。 */
 export function limitFiles(files: readonly PromptFile[]): PromptFile[] {
-  const budget = createImageBudget()
+  const budget = createPromptBudget()
   const kept: PromptFile[] = []
   for (const file of files) {
-    if (!takeImage(budget, file)) continue
-    kept.push(file)
+    const taken = file.kind === "file" ? takeFile(budget, file) : takeImage(budget, file)
+    if (taken) kept.push(file)
   }
   return kept
 }
@@ -256,7 +284,7 @@ export async function resolveUserName(ctx: RenderContext, userId: string): Promi
 
 interface ForwardContent {
   text: string
-  images: StoredImage[]
+  files: PromptFile[]
 }
 
 interface ForwardBudget {
@@ -273,7 +301,7 @@ function createForwardBudget(): ForwardBudget {
  *
  * 转发内容与普通消息共用，保证两边对同一种段落的措辞一致。
  *
- * @returns 段落文本；需要特殊处理（@、图片、语音、引用、转发）时返回 `undefined`。
+ * @returns 段落文本；需要特殊处理（@、图片、语音、文件、引用、转发）时返回 `undefined`。
  */
 function describeSegment(segment: Segment): string | undefined {
   switch (segment.type) {
@@ -283,8 +311,6 @@ function describeSegment(segment: Segment): string | undefined {
       return "[视频]"
     case "audio":
       return "[音频]"
-    case "file":
-      return `[文件]${sanitizeUntrustedText(segment.data.name || segment.data.file)}`
     case "face":
       return renderFace(segment.data.id)
     case "json":
@@ -298,16 +324,69 @@ function describeSegment(segment: Segment): string | undefined {
   }
 }
 
+/**
+ * 渲染一条文件消息：文本内联进提示词，其余作为附件交出。
+ *
+ * 文件名始终保留占位文本；下载失败或超出预算时消息里只剩下文件名。
+ */
+async function renderDocument(
+  ctx: RenderContext,
+  segment: MessageSegment,
+  budget: PromptBudget,
+  guard: StructureTagGuard,
+): Promise<{ text: string; file?: PromptFile }> {
+  const data = segment.data as { file?: string; name?: string; url?: string }
+  const name = safeDocumentName(data.name || data.file || "文件")
+  const label = `[文件]${sanitizeUntrustedText(name)}`
+  await hydrateSegment(ctx.api, segment, ctx.logger)
+  const url = data.url || data.file
+  // `file` 字段常常只是文件名或 NapCat 本地路径，拿不到直链时只留占位文本。
+  if (!url || !/^(https?:|data:|base64:\/\/)/i.test(url)) return { text: label }
+  const document = await ctx.media.storeDocument(url, name)
+  if (!document) return { text: label }
+  // 落盘文件名是内容哈希；给模型看短前缀，够用也省字。
+  const id = document.file.id?.slice(0, 16) ?? ""
+  const readHint = (detail: string): string =>
+    id ? `（${detail}，文件 id: ${id}，可用 qq_download_file 获取）` : `（${detail}）`
+  if (document.text !== undefined) {
+    const text = sanitizeDocumentText(document.text).trim()
+    const total = countCodePoints(text)
+    if (text && budget.inlineChars > 0) {
+      const kept = truncateCodePoints(text, budget.inlineChars)
+      const keptChars = countCodePoints(kept)
+      budget.inlineChars -= keptChars
+      // 引号会把属性提前闭合，换成单引号。
+      const attribute = sanitizeSenderName(name).replaceAll('"', "'")
+      const open = guard.protect(`<file name="${attribute}">`)
+      const truncated = keptChars < total
+      const head = truncated ? `${label}${readHint(`共 ${total} 字，已截断`)}` : label
+      return { text: `${head}\n${open}\n${kept}\n${guard.protect("</file>")}` }
+    }
+    if (total > 0) return { text: `${label}${readHint(`共 ${total} 字`)}` }
+  }
+  if (!takeFile(budget, document.file)) {
+    return { text: `${label}${readHint(`${document.bytes} 字节，超出本轮附件额度`)}` }
+  }
+  return { text: label, file: document.file }
+}
+
+/** 按码点计数，避免为大文本先摊平成数组。 */
+function countCodePoints(value: string): number {
+  let count = 0
+  for (const _char of value) count += 1
+  return count
+}
+
 async function renderForwardSegments(
   ctx: RenderContext,
   message: readonly MessageSegment[],
   depth: number,
-  budget: ImageBudget,
+  budget: PromptBudget,
   forwardBudget: ForwardBudget,
   guard: StructureTagGuard,
 ): Promise<ForwardContent> {
   const parts: string[] = []
-  const images: StoredImage[] = []
+  const files: PromptFile[] = []
   for (const segment of segments(message)) {
     try {
       const described = describeSegment(segment)
@@ -327,7 +406,13 @@ async function renderForwardSegments(
           if (!url) break
           const stored = await ctx.media.storeImage(url)
           if (!stored || !takeImage(budget, stored)) break
-          images.push(stored)
+          files.push(stored)
+          break
+        }
+        case "file": {
+          const document = await renderDocument(ctx, segment, budget, guard)
+          parts.push(document.text)
+          if (document.file) files.push(document.file)
           break
         }
         case "record":
@@ -350,7 +435,7 @@ async function renderForwardSegments(
             forwardBudget,
           )
           parts.push(nested.text)
-          images.push(...nested.images)
+          files.push(...nested.files)
           break
         }
         default:
@@ -361,7 +446,7 @@ async function renderForwardSegments(
       parts.push("[无法解析的消息]")
     }
   }
-  return { text: parts.join("").trim(), images }
+  return { text: parts.join("").trim(), files }
 }
 
 /**
@@ -374,12 +459,12 @@ export async function renderForward(
   id: string | undefined,
   guard: StructureTagGuard,
   depth = 0,
-  budget: ImageBudget = createImageBudget(),
+  budget: PromptBudget = createPromptBudget(),
   forwardBudget: ForwardBudget = createForwardBudget(),
 ): Promise<ForwardContent> {
-  if (!id) return { text: "[合并转发]", images: [] }
+  if (!id) return { text: "[合并转发]", files: [] }
   if (forwardBudget.nodes <= 0 || forwardBudget.chars <= 0) {
-    return { text: "[合并转发（内容过多，已截断）]", images: [] }
+    return { text: "[合并转发（内容过多，已截断）]", files: [] }
   }
   let nodes: { name: string; segments: MessageSegment[] }[] = []
   try {
@@ -397,12 +482,12 @@ export async function renderForward(
     }))
   } catch (error) {
     ctx.logger.warn(`解析合并转发失败 id=${id}`, error)
-    return { text: "[合并转发（获取失败）]", images: [] }
+    return { text: "[合并转发（获取失败）]", files: [] }
   }
-  if (nodes.length === 0) return { text: "[合并转发]", images: [] }
+  if (nodes.length === 0) return { text: "[合并转发]", files: [] }
 
   const body: string[] = []
-  const images: StoredImage[] = []
+  const files: PromptFile[] = []
   let consumed = 0
   for (const node of nodes) {
     if (consumed >= MAX_FORWARD_NODES || forwardBudget.nodes <= 0 || forwardBudget.chars <= 0) {
@@ -422,7 +507,7 @@ export async function renderForward(
     const limited = truncateCodePoints(line, Math.max(0, forwardBudget.chars))
     forwardBudget.chars -= Array.from(limited).length
     body.push(limited)
-    images.push(...rendered.images)
+    files.push(...rendered.files)
   }
   if (consumed < nodes.length) {
     body.push(`...（还有 ${nodes.length - consumed} 条）`)
@@ -434,7 +519,7 @@ export async function renderForward(
   }
   return {
     text: `${guard.protect("<forward>")}\n${rendered}\n${guard.protect("</forward>")}`,
-    images,
+    files,
   }
 }
 
@@ -451,17 +536,28 @@ async function fetchVoiceText(ctx: RenderContext, messageId: number | undefined)
 }
 
 /**
- * 把一条 QQ 消息拆成 (纯文本, 图片附件)。
+ * 把引用或转发里的附件改成带序号的展示名，保留扩展名。
+ *
+ * 同一批附件混在一起时，模型靠名字区分来源。
+ */
+function renumberFile(file: PromptFile, prefix: string, index: number): PromptFile {
+  const ext = file.ext ?? /\.([A-Za-z0-9]{1,10})$/u.exec(file.name)?.[1] ?? "bin"
+  return { ...file, name: `${prefix}-${index}.${ext}` }
+}
+
+/**
+ * 把一条 QQ 消息拆成 (纯文本, 附件)。
  *
  * 引用消息会展开成 ``<quote>`` 块，合并转发展开成 ``<forward>`` 块，
- * 图片既留占位文本又内联成附件，语音先转写成文字。
+ * 图片既留占位文本又内联成附件，文本文件净化后内联，其余文件作为附件，
+ * 语音先转写成文字。
  *
- * `budget` 可以和调用方共享，用于让一批消息共用同一份图片预算。
+ * `budget` 可以和调用方共享，用于让一批消息共用同一份附件预算。
  */
 export async function renderMessage(
   ctx: RenderContext,
   event: MessageEvent,
-  budget: ImageBudget = createImageBudget(),
+  budget: PromptBudget = createPromptBudget(),
 ): Promise<RenderedMessage> {
   const textBuffer: string[] = []
   const files: PromptFile[] = []
@@ -470,7 +566,7 @@ export async function renderMessage(
   const voiceCache = new Map<string, string>()
   // 插件自己生成的结构标签用占位符保护，整条消息净化完再还原。
   const guard = new StructureTagGuard()
-  let imageIndex = 0
+  let fileIndex = 0
 
   const replySegments = message.filter((segment) => segment.type === "reply")
   let replyToSelf = false
@@ -496,9 +592,9 @@ export async function renderMessage(
           guard,
         )
         quoteLines.push(`${name}：${quoted.text || "[空消息]"}`)
-        for (const image of quoted.images) {
-          imageIndex += 1
-          files.push({ ...image, name: `qq-quote-${imageIndex}.${image.ext}` })
+        for (const file of quoted.files) {
+          fileIndex += 1
+          files.push(renumberFile(file, "qq-quote", fileIndex))
         }
       } catch (error) {
         ctx.logger.warn(`获取引用消息失败 id=${segment.data.id}`, error)
@@ -529,8 +625,14 @@ export async function renderMessage(
           if (!url) break
           const stored = await ctx.media.storeImage(url)
           if (!stored || !takeImage(budget, stored)) break
-          imageIndex += 1
-          files.push({ ...stored, name: `qq-image-${imageIndex}.${stored.ext}` })
+          fileIndex += 1
+          files.push(renumberFile(stored, "qq-image", fileIndex))
+          break
+        }
+        case "file": {
+          const document = await renderDocument(ctx, segment, budget, guard)
+          textBuffer.push(document.text)
+          if (document.file) files.push(document.file)
           break
         }
         case "record": {
@@ -558,12 +660,9 @@ export async function renderMessage(
           const prefix =
             textBuffer.length > 0 && !textBuffer[textBuffer.length - 1]?.endsWith("\n") ? "\n" : ""
           textBuffer.push(`${prefix}${forward.text}\n`)
-          for (const image of forward.images) {
-            imageIndex += 1
-            files.push({
-              ...image,
-              name: `qq-forward-${imageIndex}.${image.ext}`,
-            })
+          for (const file of forward.files) {
+            fileIndex += 1
+            files.push(renumberFile(file, "qq-forward", fileIndex))
           }
           break
         }

@@ -12,24 +12,24 @@ async function workspace(): Promise<string> {
 }
 
 describe("defaultMediaDir", () => {
-  it("follows XDG_STATE_HOME", () => {
-    const previous = process.env.XDG_STATE_HOME
-    process.env.XDG_STATE_HOME = "/tmp/state"
+  it("在工作目录下建 media", () => {
+    const previous = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = "/tmp/data"
     try {
-      expect(defaultMediaDir()).toBe("/tmp/state/opencode-qq-bot/media")
+      expect(defaultMediaDir()).toBe("/tmp/data/opencode-qq-bot/workspace/media")
     } finally {
-      if (previous === undefined) delete process.env.XDG_STATE_HOME
-      else process.env.XDG_STATE_HOME = previous
+      if (previous === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = previous
     }
   })
 
-  it("falls back to ~/.local/state", () => {
-    const previous = process.env.XDG_STATE_HOME
-    delete process.env.XDG_STATE_HOME
+  it("未设置 XDG_DATA_HOME 时跟随默认工作目录", () => {
+    const previous = process.env.XDG_DATA_HOME
+    delete process.env.XDG_DATA_HOME
     try {
-      expect(defaultMediaDir()).toMatch(/\.local\/state\/opencode-qq-bot\/media$/)
+      expect(defaultMediaDir()).toMatch(/\.local\/share\/opencode-qq-bot\/workspace\/media$/)
     } finally {
-      if (previous !== undefined) process.env.XDG_STATE_HOME = previous
+      if (previous !== undefined) process.env.XDG_DATA_HOME = previous
     }
   })
 })

@@ -25,6 +25,7 @@ import type { Logger } from "../logger"
 import type { OutboundMedia } from "../media-path"
 import { neutralizeStructureTags, sanitizeUntrustedText } from "../model-view"
 import type { QQClient } from "../naplink/client"
+import type { MediaStore } from "../naplink/media"
 import { splitGraphemes, splitMessage, segmentDelayMs, toPlainText } from "../outbound"
 import type { RateLimitVerdict, SendRateLimiter } from "../rate-limit"
 import { modelSendScope, pluginSendScope } from "../rate-limit"
@@ -63,6 +64,7 @@ export const QQ_TOOL_NAMES = [
   "qq_collect_sticker",
   "qq_get_group_member_info",
   "qq_fetch_ptt_text",
+  "qq_download_file",
   "qq_get_login_info",
   "qq_send_file",
   "qq_diary_write",
@@ -90,6 +92,8 @@ export interface ToolDeps {
   sensitive: SensitiveChecker
   /** 出站媒体的路径与地址把关。 */
   outbound: OutboundMedia
+  /** 入站媒体存储，供 qq_download_file 定位落盘文件。 */
+  media: MediaStore
   /**
    * 普通成员可用的出站媒体把关，只放开媒体目录。
    *
@@ -156,6 +160,12 @@ interface DiaryReadInput {
 
 interface DiaryListInput {
   days?: number
+}
+
+interface DownloadFileInput {
+  id?: string
+  offset?: number
+  limit?: number
 }
 
 interface FileInput {
@@ -405,6 +415,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     sensitive,
     outbound,
     outboundMember,
+    media,
     diary,
     tracer,
   } = deps
@@ -1224,6 +1235,36 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         }
         const result = await client.api.fetchPttText(input.message_id)
         return text(result?.text ?? "")
+      },
+    })
+
+    editor.add({
+      name: "download_file",
+      description: [
+        "把聊天里收到的文件取到本机工作目录，返回可以直接读取的本地路径。",
+        "id 取文件占位文本里的「文件 id」；文本与二进制文件都能取，取到后用 read 工具读取。",
+        "文件保留 7 天，过期或找不到会返回错误。",
+      ].join(""),
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "文件 id（占位文本里的十六进制串）" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      options: { namespace: TOOL_NAMESPACE, codemode: false },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as DownloadFileInput
+        const prepared = prepareQuery(context.sessionID)
+        if (prepared.error) return prepared.error
+        const id = typeof input.id === "string" ? input.id.trim().toLowerCase() : ""
+        if (!/^[0-9a-f]{8,64}$/u.test(id)) return text("error: 文件 id 无效")
+        const found = await media.locate(id)
+        if (!found) return text(`error: 没有找到文件 id=${id}；可能已过期（文件保留 7 天）`)
+        return text(
+          `文件已保存到 ${found.path}（${found.ext}，${found.size} 字节），可以直接用 read 工具读取。`,
+        )
       },
     })
 

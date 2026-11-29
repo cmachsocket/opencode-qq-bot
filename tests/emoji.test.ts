@@ -894,6 +894,15 @@ describe("RecentImages", () => {
     expect(images.latest(target)?.file).toBe(png)
   })
 
+  it("ignores document attachments", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-bot-recent-"))
+    const pdf = join(dir, "report.pdf")
+    await writeFile(pdf, "%PDF-1.7")
+    const images = new RecentImages()
+    await images.record(target, [{ uri: `file://${pdf}`, name: "report.pdf", kind: "file" }])
+    expect(images.latest(target)).toBeUndefined()
+  })
+
   it("ignores images from other chats", async () => {
     const dir = await mkdtemp(join(tmpdir(), "qq-bot-recent-"))
     const gif = join(dir, "sticker.gif")

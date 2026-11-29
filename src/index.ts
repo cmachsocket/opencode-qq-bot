@@ -606,6 +606,7 @@ const initializer = {
             sensitive,
             outbound,
             outboundMember,
+            media,
             diary: diaryStore,
             tracer,
             // 没有机器级锁的实例不能发送：那是别的实例的机器人。

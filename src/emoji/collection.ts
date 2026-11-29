@@ -264,6 +264,8 @@ export class RecentImages {
   ): Promise<void> {
     const images: ReceivedImage[] = []
     for (const file of files) {
+      // 只记图片；文档附件进不了表情收藏，还会挤掉最近收到的图片。
+      if (file.kind === "file") continue
       const path = localPath(file.uri)
       if (!path) continue
       const ext = extname(path).replace(/^\./, "").toLowerCase()

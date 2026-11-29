@@ -63,7 +63,8 @@ export async function hydrateSegment(
   const data = segment.data as MediaSegmentData
   // 已有可用的远程直链时不要覆盖。
   if (pickRemoteUrl(data.url)) return
-  const fileId = data.file ?? data.file_id
+  // 文件段的 `file` 多是本地路径或文件名，优先用 `file_id` 找直链。
+  const fileId = segment.type === "file" ? (data.file_id ?? data.file) : (data.file ?? data.file_id)
   if (typeof fileId !== "string" || fileId.length === 0) return
   if (/^(file|base64|data):/i.test(fileId)) return
 
