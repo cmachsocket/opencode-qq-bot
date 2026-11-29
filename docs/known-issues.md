@@ -2,76 +2,24 @@
 
 记录已复现但还没修掉的问题，避免同样的坑再踩一遍。
 
-## TODO：会话管理要单独审计
+## 会话管理专项审计（已完成）
 
-### 背景
+原先这里的「TODO：会话管理要单独审计」已经做完：逐条结论、证据与修法见
+[`session-audit.md`](./session-audit.md)。10 条疑点的结论：
 
-`src/session/manager.ts` 是插件里最复杂的一块，一件事里耦合了四样东西：
+1. 版本号的时间基准 —— 有问题：时钟回拨后在途记录再也写不进去（见下文「时钟回拨后该聊天的在途状态再也写不进去」）。
+2. 墓碑与绑定的合并顺序 —— 没问题：墓碑与绑定都按版本比较，不会误删更新的绑定。
+3. 交接路径没有打通新机制 —— 有问题：交接不带绑定版本与轮次开始时间（见下文「交接不带走绑定版本与轮次开始时间」）。
+4. `/stop` 的打断判定 —— 正常路径没问题，与 `/reset` 的口径不一致（见下文「`/stop` 与 `/reset` 的打断判定口径不一致」）。
+5. `/compact` 的判忙 —— 有问题：与「重启后消息卡在队列」同根因。
+6. 全局会话搜索 —— 没问题：最坏扫描 9000 条记录、45 次 list 调用；跨目录只按标记匹配。
+7. 机器锁易主的时序 —— 有问题：最长 30 秒的窗口（见下文「机器锁易主与写共享状态之间有最长 30 秒的窗口」）。
+8. `/stop` 与长回合的交错 —— 状态一致没问题；副作用是 `/stop` 之后模型仍可能发出消息。
+9. 队列与状态的一致性 —— 有问题：失败批次重试不检查上游状态（见下文「失败批次重试时不检查上游是否在执行」）。
+10. 共享状态文件的格式演进 —— 有问题：降级会丢掉全部绑定（见下文「降级到旧版本会丢掉全部会话绑定」）。
 
-- **会话绑定**：目标 ↔ 上游会话的对应关系，以及跨重启的持久化；
-- **共享状态**：绑定表、活动表、位置表、在途表，外加跨进程写锁；
-- **上游轮次判定**：怎么知道上游还在跑（目前靠时间戳推断）；
-- **消息队列**：本地缓冲、待重试批次、去重。
-
-`27a46fc`（跨重启保留会话绑定）往这个文件里加了 527 行：版本化绑定、墓碑（tombstone）、
-合并写、跨进程锁；`7336fa8` 又加了 `/stop` 与 `/compact`，两者都要读写轮次状态。
-改动量与耦合度都到了需要单独审计的程度。
-
-`554c1c5..0af32e6` 这一轮审计（见 `docs/commit-audit-554c1c5.md`）**只覆盖了明显缺陷**，
-没有对会话管理做系统审计。下面这些是留给专项审计的疑点清单。
-
-### 待审计的疑点
-
-1. **版本号的时间基准**。`mergeTable()` 的判定是「本地版本 > 存量版本」，版本号来自
-   `Date.now()` 与 `bindingAt` / `unboundAt` 三个来源。跨进程时它们是否单调、
-   系统时钟回拨会怎样、两个实例的时钟不一致会怎样，都没有验证过。
-2. **墓碑与绑定的合并顺序**。`writeBindings()` 里「墓碑更新 → 删本地绑定 → 重算 `unboundAt`」
-   这套顺序，在两个实例并发写时，会不会把一个**更新的**绑定误当成过期绑定删掉。
-3. **交接路径没有打通新机制**。`exportHandover()` / `adoptHandover()` 带的是旧格式的交接数据
-   （sessionID / 轮次 / 队列），不带绑定版本与墓碑；`adoptHandover()` 走 `bindSession()`
-   直接按当前时间写一个新版本。旧实例留下的墓碑与新实例的绑定合并后是什么结果，没验证。
-4. **`/stop` 的打断判定**。`stopTarget()` 用 `result?.interrupted !== false` 判定是否打断，
-   也就是把 `undefined` 当成「已打断」。上游 `session.interrupt()` 的返回值语义没有核实过。
-5. **`/compact` 的判忙**。`compactTarget()` 用 `state.current !== undefined || sessionRunning()`
-   判忙，后者仍然是时间戳推断——与上文「重启后消息卡在队列」是同一个老问题，
-   在压缩路径上会重演一次。
-6. **全局会话搜索**。`findSessionCandidates()` 现在会全局列会话（最多 5 页 × 200 条），
-   候选还按标题 `QQ 群 <id>` / `QQ 私聊 <id>` 兜底匹配。候选数量、耗时、
-   以及「别的项目里同名会话被接管」的概率，都需要量化。
-7. **机器锁易主的时序**。`writable()` 依赖闭包读 `botLock`；`persist()` 拿到写锁之后
-   还会再复查一次 `writable()`。旧实例正在写 → 新实例接管 → 旧实例继续写，这段窗口里
-   状态会不会互相冲掉，要专门构造并发场景验证。
-8. **`/stop` 与长回合的交错**。`targetMutex` 只护住短临界区，模型回合不在临界区内。
-   「回合正在收尾时来了 `/stop`」「`/stop` 之后回合才收尾」两种顺序下，
-   `awaitingSend` / `reminders` / `idleAt` 会不会不一致。
-9. **队列与状态的一致性**。本地缓冲、待重试批次、失败批次冻结这几样，
-   跟 `awaitingSend`、看门狗的空闲判定是不是同一个事实源。
-10. **共享状态文件的格式演进**。绑定表加了版本号与墓碑，旧版本的共享状态文件能不能读、
-    读不了时是回退还是报错，没有定过策略。
-
-### 审计方法建议
-
-- **单一状态源**：绑定、轮次、队列三类状态各自只能有一个事实源；
-  凡是插件自己维护的第二份状态（时间戳推断、内存计数）都要能说清为什么不是冗余。
-- **故障注入**：写锁拿不到、进程在写入中途被杀、时钟回拨、两个实例同时接管、
-  上游会话被删——每种都要有一个可复现的用例。
-- **状态机化**：把 `state.current` / `awaitingSend` / `buffer` / `pending` 的合法组合列出来，
-  对照代码里所有赋值点，确认没有落到非法组合。
-
-### 验收标准
-
-每条疑点要么有结论（没问题 / 有问题并给出修法），要么转成 `docs/known-issues.md` 里的条目，
-不留下「大概是安全的」这种没有依据的结论。
-
-### 相关代码位置
-
-- `src/session/manager.ts`：`bindingAt` / `unboundAt` / `turnClearedAt`、`mergeTable()`、
-  `writeBindings()`、`bindSession()` / `clearBinding()`、`persist()`、`stopTarget()`、
-  `compactTarget()`、`exportHandover()` / `adoptHandover()`、`findSessionCandidates()`。
-- `src/state-lock.ts`：跨进程写锁。
-- `src/session/find.ts`：会话列表与候选筛选。
-- `src/runtime/claim.ts`：实例与机器锁。
-- `src/keepalive.ts`：keepalive 会话的重建时机。
+审计另外确认了一个不在清单里的问题，严重度最高：**重启后的第一次投递绕过了「上游仍在执行」判定**
+（见下文同名条目）。
 
 ## 重启后消息卡在队列，上游收不到新消息
 
@@ -290,3 +238,320 @@ if (!force && state.sessionID && this.verifiedSessions.has(state.sessionID)) {
 
 - picomatch 发布修复版（≥ 4.0.8）后升到该版本并去掉 `--ignore`；
   或上游撤下这条公告。两者任一成立就该把豁免拿掉。
+
+## 重启后的第一次投递绕过了「上游仍在执行」判定
+
+### 现象
+
+- 插件重启后，上游那一轮还在跑，插件却又往同一个上游会话投了一轮。
+- 群里只看到一条回复，另一条被静默丢掉；模型日志里能看到两次投递。
+
+### 触发条件
+
+1. 插件重启时上游会话里有一轮还没结束（`restoreInflight()` 恢复出了在途轮次）。
+2. 重启后这个聊天收到新消息，进入 `deliver()`。
+
+### 根因
+
+`deliver()` 的忙判定要求会话先在 `verifiedSessions` 里：
+
+```ts
+if (!force && state.sessionID && this.verifiedSessions.has(state.sessionID)) {
+```
+
+`verifiedSessions` 是「本实例确认过这个会话存在」的缓存，只有 `sessionExists()`、`resolveSession()`、
+`recoverSession()` 会往里加（`src/session/manager.ts:2233`、`:2055`、`:2110`）。而 `readBindings()`
+恢复绑定时不登记（`:587`），于是恢复出来的绑定第一次进入 `deliver()` 时，忙判定整段被跳过：
+
+- `dispatch()` 直接覆盖 `state.current`（`:1736`），恢复出来的轮次的 `awaitingSend`、角色、
+  `replyAllowed` 全部丢失；
+- 恢复出来的那轮随后调用 `qq_send_message` 时，发送守卫按「新轮次没发过」放行；它发完之后
+  `awaitingSend` 变成 false，新轮次的真实回复就被守卫拒掉（`src/tools/send-guard.ts:48`）。
+
+根因是「上游是否在执行」的判定放错了位置：它属于唯一投递入口 `dispatch()`，却写在 `deliver()`
+的新消息分支里，还依赖了与「会话是否存在」耦合的缓存。
+
+### 影响
+
+- 同一个上游会话上并行跑两轮，插件只认后一轮：先发的那条能发出去，后发的那条被守卫拒掉。
+- 恢复出来的轮次角色可能丢失，这一轮里 owner / 管理员的权限退化成普通成员。
+
+### 诊断要点
+
+- 日志里同一个 `sessionID` 出现两次「已投递消息到会话」。
+- 追踪文件里同一会话有两条 `agent_start`，但只有一条 `response_sent`。
+- 新消息投递后 `manager.activeTurn(sessionID)` 返回的是新轮次：恢复轮的 `role` / `traceId` 已经不在了。
+
+### 候选方案
+
+- **A. 忙判定移进 `dispatch()`。** 在唯一投递入口统一判断「上游是否在执行」，忙就不投，
+  消息留在队列里。状态源：上游的 `session.status` / `session.execution.*`。
+- **B. 恢复绑定时登记会话。** `readBindings()` 恢复后校验会话存在并加进 `verifiedSessions`，
+  让现有判定立刻生效。改动最小，但忙判定仍然只覆盖新消息分支。
+- **C. 恢复在途轮次时把它标成占用中。** 新一轮要等恢复出来的那轮结束（收到结束事件）才投。
+
+### 相关代码位置
+
+- `src/session/manager.ts`：`deliver()`、`dispatch()`、`readBindings()`、`verifiedSessions`。
+- `src/tools/send-guard.ts`：发送去重守卫。
+
+## 失败批次重试时不检查上游是否在执行
+
+### 现象
+
+- 群里偶尔出现两条内容相近、互相重复的回复。
+- 上游会话里同时跑着两轮。
+
+### 触发条件
+
+1. 某一轮投递失败（例如客户端超时，但上游其实已经收到了这一轮），批次被冻结在 `state.pending`。
+2. 这时上游正在执行。
+3. 有新消息到来，`deliver()` 先重试冻结的批次。
+
+### 根因
+
+`deliver()` 里冻结批次的重试排在忙判定之前：
+
+- 重试：`src/session/manager.ts:1641`
+- 忙判定：`src/session/manager.ts:1674`
+
+重试走的是 `dispatch()`，而 `dispatch()` 本身不检查上游是否在执行：它直接覆盖 `state.current`
+（`:1736`），再往上游投一轮。
+
+### 影响
+
+- 上游同时跑两轮，插件只认后一轮：先发的那条能发出去，后发的那条被守卫拒掉。
+- 重试到 3 次仍失败时，这批消息会被丢弃，并给聊天补一条失败提示（`:1650`）。
+
+### 诊断要点
+
+- 日志里「第 N 次投递失败，仍会保留这批消息」之后紧接着又出现「已投递消息到会话」。
+- 上游会话里两条 assistant 消息时间挨得很近。
+
+### 候选方案
+
+- **A. 重试前先判忙。** 冻结批次重试前走与新消息相同的忙判定，上游还在跑就继续等。
+- **B. 忙判定收进 `dispatch()`。** 唯一投递入口统一判断，冻结批次与新批次共用同一条判定。
+- **C. 冻结批次改投上游 inbox。** 不在本地重试冻结的批次，把内容作为新消息投进上游 inbox，
+  由上游自己排队（与「重启后消息卡在队列」的方案 A / F 同一方向）。
+
+### 相关代码位置
+
+- `src/session/manager.ts`：`deliver()`、`dispatch()`、`state.pending`。
+
+## 时钟回拨后该聊天的在途状态再也写不进去
+
+### 现象
+
+- 系统时间被回拨过之后，某个聊天重启后恢复不出在途轮次，或恢复出来的是很旧的一轮。
+- 该聊天的「在途轮次」记录在共享状态里不再更新。
+
+### 触发条件
+
+1. 系统时钟回拨（NTP 回跳、运维改时间、虚拟机快照恢复），回拨幅度大于两次投递的间隔。
+2. 之后再投递一轮：新一轮的版本比存储里的旧版本小。
+
+### 根因
+
+在途记录的版本来自裸的墙上时钟：
+
+- `dispatch()`：`state.turnStartedAt = Date.now()`（`src/session/manager.ts:1754`）
+- `writeInflight()` 拿 `turnStartedAt` 当版本（`:921`）
+- `endTurn()` 的墓碑版本同样来自它（`:1348`）
+
+`mergeTable()` 只在「本地版本 > 存量版本」时覆盖（`:777`），墓碑也只在「存量版本 ≤ 墓碑版本」时删除
+（`:783`）。时钟回拨后新版本一直比存量小：
+
+- 新一轮的在途记录写不进去，存储里那条旧记录成为永久上界；
+- 这一轮结束时写的墓碑版本同样偏小，也删不掉那条旧记录。
+
+绑定表不受影响：`bindSession()` 用 `Math.max(Date.now(), previous + 1)`（`:2311`），
+`readBindings()` 用存储里的版本恢复基线（`:589`）。
+
+### 影响
+
+- 该聊天的在途状态被冻结在旧值上，直到系统时钟追上旧版本为止。
+- 这期间重启，`restoreInflight()` 恢复的是旧记录：角色、`awaitingSend`、`reminders` 都是旧的，
+  工具权限也跟着错。
+
+### 诊断要点
+
+- 共享状态里 `inflight` 条目的 `turnStartedAt` 明显早于当前时间，且不再变化。
+- `timedatectl` 能看到时钟被调整过。
+
+### 候选方案
+
+- **A. 在途记录也用单调版本。** 加一个 `inflightAt: Map<string, number>` 基线（照 `bindingAt` 的写法），
+  写入时取 `Math.max(Date.now(), 基线 + 1)`，读回时用存储里的版本更新基线；墓碑版本用同一个值。
+- **B. 版本换成不依赖墙上时钟的量。** 例如「轮次序号 + 实例标识」，跨实例比较要另立规则。
+- **C. 检测到时钟回拨就拒写。** `Date.now()` 比上一次写入小时，不写该目标的状态并告警，
+  避免静默写入旧值。
+
+### 相关代码位置
+
+- `src/session/manager.ts`：`dispatch()`、`writeInflight()`、`endTurn()`、`mergeTable()`。
+
+## 降级到旧版本会丢掉全部会话绑定
+
+### 现象
+
+- 插件降级到旧版本后，所有聊天都新建了会话，历史全留在旧会话里成了孤儿。
+- 旧版本回写共享状态时，会把新版本写的绑定整表覆盖掉。
+
+### 触发条件
+
+1. 新版本已经把绑定写成 `{ sessionID, at }` 对象格式（`src/session/manager.ts:794`）。
+2. 回退到 `27a46fc` 之前的版本。
+
+### 根因
+
+- 旧版（`27a46fc^`）读绑定只认字符串：`git show 27a46fc^:src/session/manager.ts` 第 443 行
+  `typeof value !== "string"` 就跳过；写回时整表覆盖成 `Record<string, string>`（同文件第 515-519 行）。
+- 新版写的是对象（`src/session/manager.ts:794`），旧版读不了 → 所有绑定被跳过 → 每个聊天都新建会话。
+- 反方向没问题：新版读旧格式由 `parseBindings()` 兼容（`:140`），旧格式版本记 0。
+
+### 影响
+
+- 每个聊天都新建会话，上下文从头开始；旧会话成为机器人再也看不见的孤儿。
+- 旧版回写时把新格式整表覆盖成字符串，版本信息与墓碑语义一起丢失。
+
+### 诊断要点
+
+- 降级后日志里大量「已投递消息到会话」但会话 ID 都是新的。
+- 共享状态里 `bindings` 的值从对象变成字符串。
+
+### 候选方案
+
+- **A. 新版同时维护一份旧格式。** 旧格式写在另一个键（如 `bindings.legacy`），读时优先新键、
+  回退旧键；降级后旧版本仍能从 `bindings` 读到绑定。
+- **B. 换新键名。** 新版改用 `bindings.v2`，旧键保留一个版本周期。降级后旧版本读旧键仍可用，
+  但升级回来会丢掉旧版本期间的改动。
+- **C. 明确不支持降级。** 发布说明里写明「降级前先 `/reset` 全部会话」，并把绑定表做成可导出。
+
+### 相关代码位置
+
+- `src/session/manager.ts`：`parseBindings()`、`writeBindings()`。
+
+## 机器锁易主与写共享状态之间有最长 30 秒的窗口
+
+### 现象
+
+- 两个实例短暂并存时，旧实例写出的共享状态可能盖掉新实例的状态。
+- 少见，只在机器被挂起或事件循环长时间阻塞后出现。
+
+### 触发条件
+
+1. 持锁实例的心跳停了超过 `STALE_MS` = 120 秒（进程被挂起、机器休眠、事件循环长时间阻塞）。
+2. 新实例抢到锁并开始写共享状态。
+3. 旧实例在这 30 秒内落盘。
+
+### 根因
+
+机器锁的心跳间隔 `UPDATE_MS` = 30 秒（`src/bot-lock.ts:25`），锁被判失效后由 proper-lockfile 在下一次
+心跳才回调 `onCompromised`（`src/bot-lock.ts:60` → `src/index.ts:354`）。回调之前旧实例仍然认为持锁 →
+`canWrite()` 为真 → 仍会写共享状态。
+
+写路径本身还有第二道防线：要拿跨进程写锁（`src/state-lock.ts`），拿到锁之后再查一次 `writable()`
+（`src/session/manager.ts:672`）。真正冲掉新状态还要版本比较让旧值胜出（要时钟也偏快）。
+
+### 影响
+
+- 旧实例写回的绑定 / 在途记录可能盖掉新实例写的版本（取决于两边的时钟）。
+- 严重时表现为「消息投到旧会话」。
+
+### 诊断要点
+
+- 日志里「机器人连接锁失效，停止接收 QQ 消息」与旧实例的落盘时间差。
+- `proper-lockfile` 的 `onCompromised` 报错。
+
+### 候选方案
+
+- **A. 缩短心跳间隔。** `UPDATE_MS` 从 30 秒降到 10 秒，窗口同比缩短；代价是心跳更频繁。
+- **B. `canWrite` 主动校验。** 每次写之前确认锁目录的修改时间还在心跳窗口内，不依赖回调。
+- **C. 共享状态里记持锁者。** 写入时带上持锁者标识，发现持锁者不是自己就放弃写。
+
+### 相关代码位置
+
+- `src/bot-lock.ts`、`src/index.ts`（`canWrite` 闭包、`onCompromised`）。
+- `src/session/manager.ts`：`persist()`、`writable()`。
+- `src/state-lock.ts`。
+
+## 交接不带走绑定版本与轮次开始时间
+
+### 现象
+
+- 实例交接后紧接着又重启一次，恢复出来的在途轮次是旧实例写的那一条。
+
+### 触发条件
+
+1. 旧实例卸载时把在途状态交接给新实例（`exportHandover()` / `adoptHandover()`）。
+2. 交接数据里没有 `turnStartedAt`，新实例写出的在途记录版本偏小。
+3. 新实例再重启一次。
+
+### 根因
+
+`exportHandover()`（`src/session/manager.ts:1033`）导出 `current` / `awaitingSend` / `reminders` /
+`lastDispatchAt` / `idleAt` / `buffer` / `pending` / `pendingAttempts` / `collectUntil`，
+不带绑定版本、墓碑、`turnStartedAt`、`historyDone`、`sessionCreated`。
+
+- 绑定：接手方走 `bindSession()`，按当前时间写新版本（`:2311`），比旧实例新 → 旧实例滞后落盘不会覆盖，安全。
+- 在途记录：版本退回 `lastDispatchAt`（`:921`），可能小于旧实例写的 `turnStartedAt` → 合并写时旧记录胜出
+  → 接手方的在途状态写不进去。
+
+### 影响
+
+- 交接后在途记录被冻结在旧实例写的那一条上，直到时钟追上去。
+- `historyDone` / `sessionCreated` 没带过去，接手后第一次会重新补一次历史（由 `restoredPositions` 缓解）。
+
+### 诊断要点
+
+- 共享状态里 `inflight` 条目的 `turnStartedAt` 是旧实例写的值，交接后不再更新。
+
+### 候选方案
+
+- **A. 交接数据带上 `turnStartedAt`。** 接手方用它作为该目标在途版本的基线。
+- **B. 交接整条在途记录。** 把在途记录连同版本一起交接，接手方按存储值的语义写入。
+
+### 相关代码位置
+
+- `src/session/manager.ts`：`exportHandover()`、`adoptHandover()`、`writeInflight()`。
+- `src/index.ts`：交接点（`CleanupOrder.handover`）。
+
+## `/stop` 与 `/reset` 的打断判定口径不一致
+
+### 现象
+
+- `/stop` 说「已停止」，但上游那一轮其实还在跑，模型随后又发了消息。
+- `/reset` 报「已打断」，即使上游当时根本没有可打断的执行。
+
+### 触发条件
+
+- `/stop` 走 `stopTarget()`，`/reset` 走 `resetTarget()` → `detachSession()`。
+
+### 根因
+
+- 上游返回类型是 `SessionInterruptResponse = { interrupted: boolean }`，`interrupted` 必填布尔
+  （`node_modules/@opencode/client/dist/promise/generated/types.d.ts:165`）。
+- `stopTarget()` 用 `result?.interrupted !== false`（`src/session/manager.ts:1194`）：把 `undefined`
+  当成「已打断」。
+- `detachSession()` 根本不读返回值，只要不抛异常就算「已打断」（`:1265`）。
+
+同一件事两套口径：一边把「没有结论」当成功，一边把「抛异常」当失败。
+
+### 影响
+
+- 判定为「已打断」时会给聊天补一句「已停止」，但上游那轮可能还在跑，消息随后又发出来。
+- `/reset` 报「已打断」时不准确，但对 `/reset` 的语义（删会话重建）影响不大。
+
+### 诊断要点
+
+- 上游会话里没有 `session.execution.interrupted` 事件，插件却已经提示「已停止」。
+
+### 候选方案
+
+- **A. 两处统一成 `=== true`。** 异常按未打断处理，只在明确返回 `interrupted: true` 时才提示。
+- **B. 以事件为准。** 打断后等 `session.execution.interrupted` 事件到了再提示，接口返回值只做参考。
+
+### 相关代码位置
+
+- `src/session/manager.ts`：`stopTarget()`、`detachSession()`。
