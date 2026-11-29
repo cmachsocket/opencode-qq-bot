@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { CONFIG_FIELDS } from "../src/config/fields"
 
@@ -100,5 +100,18 @@ describe("破坏性变更的记录", () => {
 
   it("docs/guide/panel.md 标了实现状态", () => {
     expect(panel).toContain("已实现")
+  })
+})
+
+describe("文档索引", () => {
+  it("reviews/ 与 comparisons/ 下的文档都登记在 docs/README.md", () => {
+    const index = read("docs/README.md")
+    for (const dir of ["reviews", "comparisons"]) {
+      const files = readdirSync(new URL(`../docs/${dir}`, import.meta.url))
+      for (const name of files) {
+        if (!name.endsWith(".md")) continue
+        expect(index, `docs/${dir}/${name} 没有登记进 docs/README.md`).toContain(`${dir}/${name}`)
+      }
+    }
   })
 })

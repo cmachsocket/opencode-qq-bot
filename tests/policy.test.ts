@@ -138,6 +138,21 @@ describe("defaultToolPolicy", () => {
       ]).sort(),
     ).toEqual(["qq_diary_list", "qq_diary_read", "qq_diary_write", "qq_send_file"])
   })
+
+  it("keeps the file locator away from members and proactive turns", () => {
+    const names = ["qq_download_file", "qq_send_message"]
+    const file = defaultToolPolicy()
+    for (const profile of ["chat", "readonly", "proactive"] as const) {
+      expect(
+        allowedTools(file.profiles[profile]!, names),
+        `${profile} 档不该拿到取文件工具`,
+      ).toEqual(["qq_send_message"])
+    }
+    expect(allowedTools(file.profiles.admin!, names).sort()).toEqual([
+      "qq_download_file",
+      "qq_send_message",
+    ])
+  })
 })
 
 describe("profileNameFor", () => {
@@ -226,6 +241,24 @@ describe("ToolPolicy", () => {
     expect([...(await policy.allow("owner", "private:200", names))].sort()).toEqual(
       [...names].sort(),
     )
+  })
+
+  it("keeps the file locator away from members even with a wide profile", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-policy-"))
+    const path = join(dir, "tool-profiles.json")
+    await writeFile(
+      path,
+      JSON.stringify({ profiles: { chat: { allow: ["*"], deny: [] } } }),
+      "utf8",
+    )
+    const policy = new ToolPolicy(path, logger)
+    const names = ["qq_download_file", "qq_send_message"]
+    // 配置档放开也要按角色再收一次：普通成员拿不到取文件工具。
+    expect([...(await policy.allow("member", "group:100", names))]).toEqual(["qq_send_message"])
+    expect([...(await policy.allow("admin", "group:100", names))].sort()).toEqual([
+      "qq_download_file",
+      "qq_send_message",
+    ])
   })
 
   it("misses a file by using the built-in policy", async () => {

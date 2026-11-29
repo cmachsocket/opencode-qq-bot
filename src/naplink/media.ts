@@ -131,7 +131,12 @@ function decodeBase64Bytes(value: string, maxBytes = MAX_IMAGE_BYTES): Uint8Arra
   return bytes.byteLength > maxBytes ? undefined : new Uint8Array(bytes)
 }
 
-/** 取一个可以落盘、可以展示的文件名：去掉路径、控制字符与前导点。 */
+/**
+ * 取一个可以落盘、可以展示的文件名：去掉路径、控制字符与前导点。
+ *
+ * 文件名会进提示词的占位文本，也会作为附件名交给 OpenCode，
+ * 尖括号与引号能伪造结构标签，这里换成全角与单引号。
+ */
 export function safeDocumentName(value: string): string {
   const base =
     String(value ?? "")
@@ -141,7 +146,10 @@ export function safeDocumentName(value: string): string {
     .replace(/[\u0000-\u001F\u007F]/gu, "")
     .replace(/^\.+/u, "")
     .trim()
-  return Array.from(cleaned).slice(0, 120).join("") || "文件"
+  const neutralized = cleaned
+    .replace(/[<>]/gu, (char) => (char === "<" ? "＜" : "＞"))
+    .replace(/"/gu, "'")
+  return Array.from(neutralized).slice(0, 120).join("") || "文件"
 }
 
 /** 从文件名里取扩展名；没有可用扩展名时按内容类型回退。 */

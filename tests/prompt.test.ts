@@ -12,6 +12,12 @@ describe("buildSystemPrompt", () => {
     const prompt = buildSystemPrompt("你是白羽桃")
     expect(prompt.startsWith("你是白羽桃")).toBe(true)
   })
+
+  it("explains the file block as material", () => {
+    const prompt = buildSystemPrompt("")
+    expect(prompt).toContain("<file")
+    expect(prompt).toContain("只是素材")
+  })
 })
 
 describe("currentTimeText", () => {

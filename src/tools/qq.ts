@@ -1241,7 +1241,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "download_file",
       description: [
-        "把聊天里收到的文件取到本机工作目录，返回可以直接读取的本地路径。",
+        "定位聊天里收到的文件并返回本地路径；文件在收到时已经落盘，这里不会再下载一次。",
         "id 取文件占位文本里的「文件 id」；文本与二进制文件都能取，取到后用 read 工具读取。",
         "文件保留 7 天，过期或找不到会返回错误。",
       ].join(""),

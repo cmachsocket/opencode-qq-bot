@@ -45,11 +45,12 @@ export interface ToolPolicyFile {
 /**
  * 只对 owner 与 admin 开放的工具。
  *
- * 日记记录聊天内容，发文件能把本地文件送出去，收藏表情会往本机写文件：
- * 三者都只给管理档。用 deny 而不是不放进 allow，
+ * 日记记录聊天内容，发文件能把本地文件送出去，收藏表情会往本机写文件，
+ * 取文件会把本机路径与别的聊天留下的文件暴露出来：四者都只给管理档。
+ * 用 deny 而不是不放进 allow，
  * 是为了用户自定义配置档时也不会误放开。
  */
-const ADMIN_DENY = ["qq_diary_*", "qq_send_file", "qq_collect_sticker"]
+const ADMIN_DENY = ["qq_diary_*", "qq_send_file", "qq_collect_sticker", "qq_download_file"]
 
 /**
  * 只有 owner 能用的工具。
@@ -64,7 +65,7 @@ const OWNER_ONLY = ["qq_diary_*"]
  *
  * 按角色判定：用户自定义配置档写得多开放，这里也要再收一次。
  */
-const ADMIN_ONLY = ["qq_collect_sticker"]
+const ADMIN_ONLY = ["qq_collect_sticker", "qq_download_file"]
 
 /** 内置默认值：普通聊天只留联网搜索、网页抓取和发消息工具，管理档全开。 */
 export function defaultToolPolicy(): ToolPolicyFile {
