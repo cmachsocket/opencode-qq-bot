@@ -2,6 +2,14 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [Unreleased]
+
+### Changed
+
+- 依赖漏洞扫描不再豁免 picomatch 的上游公告：上游已于 2026-11-18 撤回
+  `GHSA-fc5q-39xc-vjpf`（判定不是安全问题），扫描步骤去掉 `--ignore`，
+  其余高危照常拦截。
+
 ## [0.11.0] - 2026-11-29
 
 ### Added
