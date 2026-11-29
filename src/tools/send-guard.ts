@@ -6,6 +6,9 @@ import type { SessionManager, Turn } from "../session/manager"
 export const DUPLICATE_SEND_REFUSAL =
   "禁止连续调用发送工具：上一步已经发送过消息，再发可能重复。请先调用其它工具（例如查看消息或整理内容），或直接结束本轮。"
 
+/** `/stop` 之后仍要发送时回给模型的说明。 */
+export const STOPPED_SEND_REFUSAL = "这一轮已被用户停止，不要再发送消息。等用户发来新消息再继续。"
+
 /** 匹配 qq_send_message 与 qq_delete_message 等出站动作；钩子里可能带或不带命名空间。 */
 const SEND_TOOL = /^(?:qq_)?(?:send[_-]|delete_message$)/
 
@@ -35,7 +38,14 @@ export async function registerSendGuard(
 
   const before = await ctx.tool.hook("execute.before", async (event) => {
     const active = manager.activeTurn(event.sessionID)
-    if (!active) return
+    if (!active) {
+      // `/stop` 之后上游那一轮可能还在跑：这时不让它再往聊天里发消息。
+      if (SEND_TOOL.test(event.tool) && manager.isStopped(event.sessionID)) {
+        logger.warn(`会话已被停止，拒绝调用 ${event.tool}`)
+        throw new Error(STOPPED_SEND_REFUSAL)
+      }
+      return
+    }
     const turn = active.turn
     const previous = last.get(event.sessionID)
     const send = SEND_TOOL.test(event.tool)

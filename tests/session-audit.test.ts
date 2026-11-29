@@ -1,8 +1,8 @@
 /**
  * 会话管理审计里确认的问题的回归用例。
  *
- * 每条用例记录的是**当前**行为，不是期望行为：断言写成现状，是为了把问题钉住，
- * 修复时用例应该跟着翻转。对应条目见 docs/known-issues.md 与 docs/session-audit.md。
+ * 每条用例断言的是**修复后**的行为，对应 docs/session-audit.md 里的一条结论：
+ * 修复前这些用例会失败。对应条目见 docs/known-issues.md。
  */
 import { describe, expect, it, vi } from "vitest"
 import type { Plugin } from "@opencode/plugin"
@@ -81,6 +81,7 @@ function createWorld() {
           }
         }),
         synthetic: vi.fn(async () => {}),
+        compact: vi.fn(async () => ({ id: "compaction-1" })),
         list: vi.fn(async () => ({ data: [], cursor: {} })),
         switchAgent: vi.fn(async () => {}),
         switchModel: vi.fn(async () => {}),
@@ -131,7 +132,7 @@ function createWorld() {
 }
 
 describe("重启后的第一次投递（known-issues 同名条目）", () => {
-  it("接手在途轮次后，新消息仍会直接投给正在执行的上游会话", async () => {
+  it("接手在途轮次后，新消息要等上游结束才投递", async () => {
     const world = createWorld()
     const first = world.create()
     await first.enqueue(group(100), turn("第一条"))
@@ -145,22 +146,24 @@ describe("重启后的第一次投递（known-issues 同名条目）", () => {
     expect(await second.restoreInflight()).toBe(1)
     expect(second.currentTurn("session-1")?.text).toBe("")
 
-    // 修好后这条应该排队等上游结束；现在忙判定被整段跳过，直接又投了一轮。
+    // 上游还在执行：新消息留在队列里，不往同一个会话上再投一轮。
     await second.enqueue(group(100), turn("第二条"))
+    await second.flush()
+    expect(world.prompts).toHaveLength(1)
+    // 恢复出来的那轮没有被新轮次覆盖：它的角色与发送权限都还在。
+    expect(second.currentTurn("session-1")?.text).toBe("")
+
+    // 上游这一轮结束之后，队列里的消息才投出去。
+    world.busy.delete("session-1")
+    await second.handleExecutionEnd("session-1", "session.execution.succeeded")
     await second.flush()
     expect(world.prompts).toHaveLength(2)
     expect(world.prompts[1]?.text).toBe("第二条")
-
-    // 接手时恢复的轮次被新轮次覆盖：它一调用发送工具，新轮次的真实回复就会被
-    // send-guard 当成重复发送拒掉。
-    expect(second.currentTurn("session-1")?.text).toBe("第二条")
-    second.markMessageSent("session-1")
-    expect(second.activeTurn("session-1")?.replied).toBe(true)
   })
 })
 
 describe("时钟回拨（known-issues 同名条目）", () => {
-  it("回拨时钟后新一轮的在途状态写不进共享表，墓碑也清不掉旧记录", async () => {
+  it("回拨时钟后新一轮的在途版本仍然比存量新，墓碑也清得掉旧记录", async () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(new Date(1_000_000))
@@ -180,16 +183,13 @@ describe("时钟回拨（known-issues 同名条目）", () => {
       await second.enqueue(group(100), turn("第二条"))
       await second.flush()
       expect(world.prompts).toHaveLength(2)
-      // 消息确实投出去了，但在途记录还是第一轮的：重启后会按旧轮次恢复。
-      expect(world.inflight()["group:100"]).toMatchObject({
-        turnStartedAt: 1_000_000,
-        lastDispatchAt: 1_000_000,
-      })
+      // 版本不再退回回拨后的时间：新记录比存量的那条新，重启后能恢复出这一轮。
+      expect(world.inflight()["group:100"]?.turnStartedAt).toBe(1_000_001)
 
-      // 这一轮结束写的墓碑同样盖不住旧记录，旧记录成了永久上界。
+      // 这一轮结束写的墓碑同样盖得住旧记录，旧记录不会变成永久上界。
       await second.handleExecutionEnd("session-1", "session.execution.succeeded")
       await second.flush()
-      expect(world.inflight()["group:100"]).toBeDefined()
+      expect(world.inflight()["group:100"]).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }
@@ -197,7 +197,7 @@ describe("时钟回拨（known-issues 同名条目）", () => {
 })
 
 describe("失败批次重试（known-issues 同名条目）", () => {
-  it("上游还在执行时，冻结的批次仍会被重投一次", async () => {
+  it("上游还在执行时，冻结的批次不会被重投", async () => {
     const world = createWorld()
     world.failNextPrompt()
     const manager = world.create()
@@ -211,13 +211,14 @@ describe("失败批次重试（known-issues 同名条目）", () => {
     await manager.enqueue(group(100), turn("第二条"))
     await manager.flush()
 
-    // 修好后这里应该等上游结束；现在重试排在忙判定之前，又多投了一轮。
-    expect(world.prompts).toHaveLength(2)
+    // 上游还在跑：重试排队等着，不往同一个会话上再投一轮。
+    expect(world.prompts).toHaveLength(1)
+    expect(manager.describeTurn("session-1").pending).toBe(true)
   })
 })
 
 describe("/stop 与 /reset 的打断判定（known-issues 同名条目）", () => {
-  it("上游没给结论时 /stop 按已打断处理", async () => {
+  it("上游没给结论时 /stop 按没打断处理", async () => {
     const world = createWorld()
     const manager = world.create()
     await manager.enqueue(group(100), turn("你好"))
@@ -226,11 +227,12 @@ describe("/stop 与 /reset 的打断判定（known-issues 同名条目）", () =
 
     const result = await manager.stopTarget(group(100))
 
-    expect(result.interrupted).toBe(true)
-    expect(world.notices).toEqual([{ target: group(100), text: INTERRUPTED_NOTICE }])
+    expect(result.interrupted).toBe(false)
+    // 没打断就不发「已停止」的通知：上游那一轮可能还在跑。
+    expect(world.notices).toEqual([])
   })
 
-  it("上游明确说没打断时，/stop 与 /reset 给出相反的结论", async () => {
+  it("上游明确说没打断时，/stop 与 /reset 给出相同的结论", async () => {
     const stopWorld = createWorld()
     const stop = stopWorld.create()
     await stop.enqueue(group(100), turn("你好"))
@@ -243,21 +245,59 @@ describe("/stop 与 /reset 的打断判定（known-issues 同名条目）", () =
     await reset.enqueue(group(100), turn("你好"))
     resetWorld.busy.add("session-1")
     resetWorld.setInterruptResult({ interrupted: false })
-    // 删除路径不读返回值：上游说没打断，它仍然报已打断。
-    expect((await reset.resetTarget(group(100))).interrupted).toBe(true)
+    // 两处口径一致：上游说没打断，就都按没打断算。
+    expect((await reset.resetTarget(group(100))).interrupted).toBe(false)
+  })
+
+  it("上游打断成功时 /stop 仍然补一句已停止", async () => {
+    const world = createWorld()
+    const manager = world.create()
+    await manager.enqueue(group(100), turn("你好"))
+    world.busy.add("session-1")
+
+    const result = await manager.stopTarget(group(100))
+
+    expect(result.interrupted).toBe(true)
+    expect(world.notices).toEqual([{ target: group(100), text: INTERRUPTED_NOTICE }])
+  })
+})
+
+describe("用户停止后的发送限制", () => {
+  it("/stop 之后拦下上游那一轮的发送，上游结束后恢复", async () => {
+    const world = createWorld()
+    const manager = world.create()
+    await manager.enqueue(group(100), turn("你好"))
+    world.busy.add("session-1")
+
+    await manager.stopTarget(group(100))
+    expect(manager.isStopped("session-1")).toBe(true)
+
+    // 上游这一轮结束：限制随之撤掉，人工在 TUI 里驱动会话不受影响。
+    await manager.handleExecutionEnd("session-1", "session.execution.interrupted")
+    expect(manager.isStopped("session-1")).toBe(false)
+  })
+
+  it("轮次已经结束后再 /stop 不留下停止标记", async () => {
+    const world = createWorld()
+    const manager = world.create()
+    await manager.enqueue(group(100), turn("你好"))
+    await manager.handleExecutionEnd("session-1", "session.execution.succeeded")
+
+    await manager.stopTarget(group(100))
+    expect(manager.isStopped("session-1")).toBe(false)
   })
 })
 
 describe("实例交接（known-issues 同名条目）", () => {
-  it("交接状态里没有轮次开始时间，接手后在途版本退回投递时间", async () => {
+  it("交接带上轮次开始时间与历史补齐标记", async () => {
     const world = createWorld()
     const first = world.create()
     await first.enqueue(group(100), turn("你好"))
 
     const handover = await first.exportHandover()
     expect(handover).toHaveLength(1)
-    expect(handover[0]).not.toHaveProperty("turnStartedAt")
-    expect(handover[0]).not.toHaveProperty("historyDone")
+    expect(handover[0]).toHaveProperty("turnStartedAt")
+    expect(handover[0]?.historyDone).toBe(false)
 
     const second = world.create()
     expect(await second.adoptHandover(handover)).toBe(1)
@@ -266,7 +306,7 @@ describe("实例交接（known-issues 同名条目）", () => {
 })
 
 describe("轮次结束后的状态（known-issues 同名条目）", () => {
-  it("idle 结束时只清轮次，不重置 awaitingSend", async () => {
+  it("idle 结束时轮次与 awaitingSend 一起清掉", async () => {
     const world = createWorld()
     const manager = world.create({ config: { reminder: { enabled: false, max: 2 } } })
     await manager.enqueue(group(100), turn("你好"))
@@ -275,7 +315,29 @@ describe("轮次结束后的状态（known-issues 同名条目）", () => {
     await manager.handleIdle("session-1")
 
     expect(manager.hasActiveTurn("session-1")).toBe(false)
-    // 现状：轮次没了但 awaitingSend 还是 true（当前无害，activeTurn 以 current 为准）。
-    expect(manager.describeTurn("session-1").awaitingSend).toBe(true)
+    // 轮次没了就不该再等着模型发消息：不留「没有轮次却还在等回复」的非法组合。
+    expect(manager.describeTurn("session-1").awaitingSend).toBe(false)
+  })
+})
+
+describe("/compact 的判忙（known-issues 同名条目）", () => {
+  it("只按上游状态判忙：上游空闲就压缩，上游在跑就说忙", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(1_700_000_000_000))
+      const world = createWorld()
+      const manager = world.create()
+      await manager.enqueue(group(100), turn("你好"))
+
+      // 刚投递完还在宽限期内，先把时间推过去。
+      vi.setSystemTime(new Date(1_700_000_000_000 + 10_000))
+      // 上游空闲：本地还有轮次状态也照样压缩，压缩这条路不能跟着消息投递一起失效。
+      expect(await manager.compactTarget(group(100))).toEqual({ compacted: true })
+
+      world.busy.add("session-1")
+      expect(await manager.compactTarget(group(100))).toEqual({ compacted: false, reason: "busy" })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

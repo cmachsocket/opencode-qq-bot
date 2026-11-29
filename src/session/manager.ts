@@ -293,6 +293,8 @@ interface ChatState {
   collectUntil?: number
   /** 收集窗口的定时器：到点后关闭窗口并投递攒下的消息。 */
   collectTimer?: ReturnType<typeof setTimeout>
+  /** 用户执行过 `/stop`：没有活动轮次时禁止模型再往聊天里发消息。 */
+  stopped?: boolean
 }
 
 /** 插件存储接受的值类型。 */
@@ -342,6 +344,10 @@ export interface HandoverState {
   pendingAttempts: number
   /** 消息收集窗口的截止时间（毫秒）；还没到点就由新实例接着等。 */
   collectUntil?: number
+  /** 当前轮次开始投递的时间戳（毫秒）；在途记录的版本，接手后不能倒退。 */
+  turnStartedAt?: number
+  /** 接手前是否已经补过历史；补过就不用再补一次。 */
+  historyDone?: boolean
 }
 
 /** 角色权限高低：数字越小权限越低。 */
@@ -445,6 +451,8 @@ export class SessionManager {
   private readonly unboundAt = new Map<string, number>()
   /** 轮次结束的目标：那一轮的版本，写回时据此删掉存储里不比它新的在途记录。 */
   private readonly turnClearedAt = new Map<string, number>()
+  /** 每个目标的在途版本下限：在途记录靠版本比较新旧，版本必须单调递增。 */
+  private readonly inflightAt = new Map<string, number>()
   /** 每个目标已经投递到的位置。 */
   private readonly positions = new Map<string, HistoryPosition>()
   /** 启动时读到的位置快照，用于补齐重启期间错过的消息。 */
@@ -489,6 +497,26 @@ export class SessionManager {
   /** 载入上次运行时保存的目标与会话绑定。 */
   async load(): Promise<void> {
     await this.ensureBindings()
+    await this.raiseStoredTurnVersions()
+  }
+
+  /**
+   * 用存储里已有的在途记录抬高版本下限。
+   *
+   * 共享表里那条记录的版本是别的实例写下的：本地时钟比它慢时（校时回拨、
+   * 虚拟机快照恢复），新一轮的版本必须比它大才盖得住，否则这一轮的在途状态
+   * 永远写不进共享表，重启后又按旧记录恢复。
+   */
+  private async raiseStoredTurnVersions(): Promise<void> {
+    const stored = await this.readStored(INFLIGHT_KEY, "读取在途轮次失败")
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return
+    for (const [key, value] of Object.entries(stored)) {
+      const target = parseTargetKey(key)
+      if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
+      const record = parseInflight(value)
+      if (!record) continue
+      this.raiseTurnVersion(target, record.turnStartedAt ?? record.lastDispatchAt)
+    }
   }
 
   /**
@@ -515,6 +543,9 @@ export class SessionManager {
       if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
       const record = parseInflight(value)
       if (!record) continue
+      // 存储里的版本就是下限：新一轮的版本必须比它大，时钟回拨也一样。
+      // 不管这一轮要不要恢复，下限都得先抬起来。
+      this.raiseTurnVersion(target, record.turnStartedAt ?? record.lastDispatchAt)
       const state = this.states.get(targetKey(target))
       // 已经有这一轮的状态（例如刚从上一个实例接手）就不要覆盖。
       if (!state || state.current || state.sessionID !== record.sessionID) continue
@@ -914,6 +945,13 @@ export class SessionManager {
         at: now,
       })
     }
+    // 存储里已有的版本也要算进下限：别的实例写的版本更晚时，
+    // 本地下一轮的版本必须比它大才盖得住，不能被时钟差永久压住。
+    const stored = parseInflightTable(await this.readStored(INFLIGHT_KEY, "读取在途轮次失败"))
+    for (const [key, record] of stored) {
+      const target = parseTargetKey(key)
+      if (target) this.raiseTurnVersion(target, record.turnStartedAt ?? record.lastDispatchAt)
+    }
     await this.mergeTable(
       INFLIGHT_KEY,
       local,
@@ -1026,6 +1064,15 @@ export class SessionManager {
   }
 
   /**
+   * 这个会话是否被 `/stop` 停过。
+   *
+   * 没有活动轮次时用它拦住发送：上游那一轮可能还在跑，`/stop` 之后不该再发消息。
+   */
+  isStopped(sessionID: string): boolean {
+    return this.sessions.get(sessionID)?.stopped === true
+  }
+
+  /**
    * 导处在途状态，供实例交接时交给新实例。
    *
    * 只导出还有事情要做的聊天：正在执行的一轮、排队的消息、冻结的失败批次。
@@ -1052,6 +1099,10 @@ export class SessionManager {
         ...(state.pending ? { pending: state.pending } : {}),
         pendingAttempts: state.pendingAttempts,
         ...(state.collectUntil !== undefined ? { collectUntil: state.collectUntil } : {}),
+        // 在途版本一起交接：接手方拿它当版本下限，在途状态才写得回去。
+        ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
+        // 历史补没补齐要跟着交接走：接手方不该再补一次同样的历史。
+        historyDone: state.historyDone === true,
       })
     }
     return handover
@@ -1114,6 +1165,10 @@ export class SessionManager {
       state.reminders = current ? item.reminders : 0
       state.lastDispatchAt = item.lastDispatchAt
       state.idleAt = item.idleAt
+      state.turnStartedAt = item.turnStartedAt
+      state.historyDone = item.historyDone
+      // 接手方的在途版本不能比旧实例的小：否则这一轮的在途状态写不回共享表。
+      this.raiseTurnVersion(item.target, item.turnStartedAt ?? item.lastDispatchAt)
       state.buffer = [...item.buffer]
       state.pending = item.pending
       state.pendingAttempts = item.pendingAttempts
@@ -1187,20 +1242,25 @@ export class SessionManager {
       this.clearCollectWindow(state)
       let interrupted = false
       const sessionID = state.sessionID
-      if (sessionID && (await this.sessionRunning(sessionID))) {
+      // 上游还在跑时打断它；打断后它可能还会调发送工具，先记下来。
+      const running = sessionID ? await this.sessionRunning(sessionID) : false
+      if (sessionID && running) {
         try {
           const result = await this.ctx.session.interrupt({ sessionID })
-          // 上游明确说没打断时按没打断算；没给结论就当打断了。
-          interrupted = result?.interrupted !== false
+          // 只有上游明确说打断了才算打断：没给结论按没打断处理（与 `/reset` 同一口径）。
+          interrupted = result?.interrupted === true
         } catch (error) {
           this.logger.warn(`${targetLabel(target)} 打断会话 ${sessionID} 失败`, error)
         }
       }
       // 轮次就地结束：上游的中断事件可能迟到，不能让这个聊天一直显示执行中。
+      const hadTurn = state.current !== undefined
       this.endTurn(state, "stopTarget")
-      state.awaitingSend = false
       state.reminders = 0
       state.idleAt = Date.now()
+      // 用户喊停了：上游那一轮可能还在跑，它再调发送工具时一律拒绝。
+      // 没有正在跑的轮次就不标记：否则人工在 TUI 里驱动会话时也会被拦。
+      if (running || hadTurn) state.stopped = true
       this.scheduleSave()
       // 队列清空了，兜底轮询不用再跑。
       this.syncWatchdog()
@@ -1224,7 +1284,8 @@ export class SessionManager {
     return this.targetMutex(target).runExclusive(async () => {
       const sessionID = state.sessionID
       if (!sessionID) return { compacted: false, reason: "no-session" }
-      if (state.current !== undefined || (await this.sessionRunning(sessionID))) {
+      // 只认上游：本地轮次状态可能与上游对不上（重启、接管、事件丢失）。
+      if (await this.upstreamBusy(state)) {
         return { compacted: false, reason: "busy" }
       }
       try {
@@ -1244,10 +1305,11 @@ export class SessionManager {
    */
   private resetTurnState(state: ChatState, reason: string): void {
     this.endTurn(state, reason)
-    state.awaitingSend = false
     state.reminders = 0
     state.historyDone = false
     state.sessionCreated = false
+    // 重置之后这个聊天重新开始：不再受之前 `/stop` 的限制。
+    state.stopped = false
     this.scheduleSave()
   }
 
@@ -1264,8 +1326,9 @@ export class SessionManager {
     let interrupted = false
     if (await this.sessionRunning(sessionID)) {
       try {
-        await this.ctx.session.interrupt({ sessionID })
-        interrupted = true
+        const result = await this.ctx.session.interrupt({ sessionID })
+        // 只有上游明确说打断了才算打断：没给结论按没打断处理（与 `/stop` 同一口径）。
+        interrupted = result?.interrupted === true
       } catch (error) {
         this.logger.warn(`${targetLabel(state.target)} 打断会话 ${sessionID} 失败`, error)
       }
@@ -1322,6 +1385,33 @@ export class SessionManager {
   }
 
   /**
+   * 抬高某个目标的在途版本下限。
+   *
+   * 存储里已有的版本也要算进来：别的实例写的版本更晚时，本地版本必须更大才盖得住。
+   */
+  private raiseTurnVersion(target: ChatTarget, version: number | undefined): void {
+    if (version === undefined || !Number.isFinite(version)) return
+    const key = targetKey(target)
+    const current = this.inflightAt.get(key) ?? 0
+    if (version > current) this.inflightAt.set(key, version)
+  }
+
+  /**
+   * 取一个新的在途版本：严格大于这个目标已经见过的所有版本。
+   *
+   * 在途记录靠版本比较新旧（见 `mergeTable`），版本直接用墙上时钟的话，
+   * 时钟一回拨（校时、虚拟机快照、NTP 回跳）新轮次的版本就比存量小，
+   * 那一轮的在途状态再也写不进共享表。这里给每个目标维护一个下限。
+   */
+  private nextTurnVersion(target: ChatTarget): number {
+    const key = targetKey(target)
+    const previous = this.inflightAt.get(key) ?? 0
+    const version = Math.max(Date.now(), previous + 1)
+    this.inflightAt.set(key, version)
+    return version
+  }
+
+  /**
    * 结束当前轮次，并记下是哪条路径清的。
    *
    * 所有清空 `current` 的地方都走这里，线上排查时能看出轮次是何时、被谁清掉的。
@@ -1330,6 +1420,8 @@ export class SessionManager {
     if (!state.current) {
       // 不清空也要保留上一次真正的原因，别让空跑覆盖掉关键证据。
       this.logger.debug(`${targetLabel(state.target)} 清轮次时已经没有轮次：${reason}`)
+      // 轮次没了就不该再等着模型发消息：否则会留下「没有轮次却还在等回复」的非法组合。
+      state.awaitingSend = false
       return
     }
     const now = Date.now()
@@ -1345,9 +1437,10 @@ export class SessionManager {
     })
     state.current = undefined
     // 轮次结束了：墓碑记下这一轮的版本，写回时把存储里不比它新的在途记录删掉。
+    // 墓碑与在途记录用同一个版本，写回时墓碑才盖得住自己写的那条。
     this.turnClearedAt.set(
       targetKey(state.target),
-      state.turnStartedAt ?? state.lastDispatchAt ?? Date.now(),
+      state.turnStartedAt ?? state.lastDispatchAt ?? this.nextTurnVersion(state.target),
     )
     // 墓碑只用来盖掉存储里的旧记录，留最近这些就够：留着不清理会一直涨。
     while (this.turnClearedAt.size > MAX_TURN_CLEARED) {
@@ -1356,6 +1449,8 @@ export class SessionManager {
       this.turnClearedAt.delete(oldest.value)
     }
     state.turnStartedAt = undefined
+    // 轮次结束了就不该再等模型发消息：等回复的标记只在本轮有效。
+    state.awaitingSend = false
     // 发送权限只在本轮有效：轮次结束就收回，下一轮要重新说明理由。
     state.replyAllowed = false
     state.replyReason = undefined
@@ -1597,6 +1692,20 @@ export class SessionManager {
   }
 
   /**
+   * 上游是不是还在跑这个会话。
+   *
+   * 只认上游：本地轮次状态可能与上游对不上（重启、接管、事件丢失）。
+   * 刚投递的轮次可能还没在上游留下忙碌时间，先给它一点时间。
+   */
+  private async upstreamBusy(state: ChatState): Promise<boolean> {
+    if (!state.sessionID) return false
+    if (await this.sessionRunning(state.sessionID)) return true
+    const idleConfirmed = state.idleAt > 0 && state.idleAt >= state.lastDispatchAt
+    if (!idleConfirmed && Date.now() - state.lastDispatchAt < SUBMIT_GRACE_MS) return true
+    return false
+  }
+
+  /**
    * 结束信号是否属于更早的轮次。
    *
    * 上游 `time.idle` 只在执行结束时更新；它早于本次投递时间，说明这是上一轮
@@ -1636,6 +1745,16 @@ export class SessionManager {
 
   /** 把缓存里的消息投进上游会话。 */
   private async deliver(state: ChatState, force = false): Promise<void> {
+    // 没有要投的东西就到此为止：省掉一次上游状态查询。
+    if (state.buffer.length === 0 && !state.pending) return
+    // 上游还在执行时什么都不投：冻结批次的重试与新批次走同一条判定。
+    // 判定放在投递入口，重试就不会排在判定之前，把又一轮塞进正在跑的会话。
+    if (!force && (await this.upstreamBusy(state))) {
+      this.logger.info(
+        `${targetLabel(state.target)} 上游仍在执行，保留 ${state.buffer.length} 条消息`,
+      )
+      return
+    }
     // 上一批投递失败时，原样重试：内容与 id 都不能变。
     // 上游按 id 判定重复，同样的 id 带上不同内容会被判为冲突，那一批就永远送不进去。
     if (state.pending) {
@@ -1660,6 +1779,9 @@ export class SessionManager {
       } else {
         state.pending = undefined
         state.pendingAttempts = 0
+        // 重试这一批已经开了一轮新的上游执行：新到的消息等它结束再投，
+        // 不能在同一个上游会话上并行跑两轮。
+        return
       }
     }
     if (state.buffer.length === 0) return
@@ -1670,17 +1792,6 @@ export class SessionManager {
         `${targetLabel(state.target)} 消息收集窗口未到，保留 ${state.buffer.length} 条消息`,
       )
       return
-    }
-    if (!force && state.sessionID && this.verifiedSessions.has(state.sessionID)) {
-      if (await this.sessionRunning(state.sessionID)) {
-        this.logger.info(
-          `${targetLabel(state.target)} 上游仍在执行，保留 ${state.buffer.length} 条消息`,
-        )
-        return
-      }
-      // 刚投递的轮次可能还没在上游留下忙碌时间，先给它一点时间。
-      const idleConfirmed = state.idleAt > 0 && state.idleAt >= state.lastDispatchAt
-      if (!idleConfirmed && Date.now() - state.lastDispatchAt < SUBMIT_GRACE_MS) return
     }
 
     const turns = state.buffer
@@ -1751,13 +1862,15 @@ export class SessionManager {
       ...(turn.source ? { source: turn.source } : {}),
     })
     // 轮次开始时间单独记一份：在途记录拿它当版本，落后一轮的记录盖不掉这一轮。
-    state.turnStartedAt = Date.now()
+    // 版本单调递增：时钟回拨时靠下限兜住，新一轮照样写得进共享表。
+    state.turnStartedAt = this.nextTurnVersion(state.target)
+    // 新的一轮开始：之前 `/stop` 留下的标记失效，模型又可以发消息了。
+    state.stopped = false
     let sessionID: string | undefined
     try {
       sessionID = await this.ensureSession(state.target)
       if (!sessionID) {
         this.endTurn(state, "dispatch: 没有会话")
-        state.awaitingSend = false
         return false
       }
       // 先把在途状态落盘：进程在模型执行期间重启时，下一实例据此恢复工具权限。
@@ -1790,7 +1903,6 @@ export class SessionManager {
       return true
     } catch (error) {
       this.endTurn(state, "dispatch: 投递失败")
-      state.awaitingSend = false
       this.logger.error(`${label} 投递消息失败${sessionID ? `（会话 ${sessionID}）` : ""}`, error)
       return false
     }
@@ -1830,15 +1942,17 @@ export class SessionManager {
 
       // 提醒沿用它正在提醒的那一轮的角色，别把 owner / 管理员降成普通成员。
       const reminderRole = state.current?.role ?? this.defaultRole(state.target)
+      // endTurn 会把「等回复」的标记收掉，提醒的判定要用清轮次之前的值。
+      const awaitingSend = state.awaitingSend
       this.endTurn(state, "handleIdle")
 
       if (
-        !state.awaitingSend ||
+        !awaitingSend ||
         !this.config.reminder.enabled ||
         state.reminders >= this.config.reminder.max
       ) {
         this.logger.debug(`${label} 空闲结束，不再提醒`, {
-          awaitingSend: state.awaitingSend,
+          awaitingSend,
           reminderEnabled: this.config.reminder.enabled,
           reminders: state.reminders,
         })
@@ -1849,13 +1963,15 @@ export class SessionManager {
       state.reminders += 1
       state.idleAt = 0
       state.lastDispatchAt = Date.now()
-      state.turnStartedAt = Date.now()
+      state.turnStartedAt = this.nextTurnVersion(state.target)
       state.current = {
         text: "[提醒]",
         files: [],
         atMe: false,
         ...(reminderRole ? { role: reminderRole } : {}),
       }
+      // 提醒是新的一轮：模型还没发过东西，发送许可要重新给。
+      state.awaitingSend = true
       this.logger.warn(`${label} 模型未调用发送工具，提醒第 ${state.reminders} 次`)
       // 群里按约定不主动发言，提醒里得说清楚先说明理由再发。
       const permissionHint =
@@ -1920,7 +2036,8 @@ export class SessionManager {
         await this.notifyFailure(state, interrupted ? INTERRUPTED_NOTICE : FAILURE_NOTICE)
       }
       this.endTurn(state, `handleExecutionEnd: ${reason}`)
-      state.awaitingSend = false
+      // 轮次已经结束：被 `/stop` 拦下的那一轮不会再发消息了，限制可以撤掉。
+      state.stopped = false
       state.idleAt = Date.now()
       await this.drain(state, true)
     })
@@ -2003,6 +2120,8 @@ export class SessionManager {
         this.logger.debug(`${targetLabel(state.target)} 忽略上一轮迟到的结束信号`)
         return
       }
+      // 上游已经空闲：被 `/stop` 拦下的那一轮也结束了，限制可以撤掉。
+      state.stopped = false
       if (state.buffer.length === 0 && !state.pending) {
         // 只有没有新轮次时，idle 时间才代表当前状态；投递缓存时若也写入，
         // 会与紧接着的 dispatch 落在同一毫秒，误判为新一轮已经结束。
@@ -2334,7 +2453,7 @@ export class SessionManager {
       // 先占位，避免用户消息或下一次心跳同时投递。
       state.idleAt = 0
       state.lastDispatchAt = Date.now()
-      state.turnStartedAt = Date.now()
+      state.turnStartedAt = this.nextTurnVersion(state.target)
       state.current = {
         text,
         files: [],
@@ -2350,13 +2469,11 @@ export class SessionManager {
       try {
         if (state.sessionID && (await this.sessionRunning(state.sessionID))) {
           this.endTurn(state, "proactive: 上游仍在执行")
-          state.awaitingSend = false
           return
         }
         const sessionID = await this.ensureSession(target)
         if (!sessionID) {
           this.endTurn(state, "proactive: 没有会话")
-          state.awaitingSend = false
           return
         }
         this.scheduleSave()

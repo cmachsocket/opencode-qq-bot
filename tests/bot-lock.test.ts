@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, rmSync, utimesSync } from "node:fs"
 import { afterEach, describe, expect, it } from "vitest"
-import { acquireBotLock, botLockPath } from "../src/bot-lock"
+import { acquireBotLock, botLockHolderPath, botLockPath } from "../src/bot-lock"
 
 const lockPath = botLockPath()
+const holderPath = botLockHolderPath()
 
 afterEach(() => {
   rmSync(lockPath, { recursive: true, force: true })
+  rmSync(holderPath, { force: true })
 })
 
 describe("bot lock", () => {
@@ -52,5 +54,26 @@ describe("bot lock", () => {
     expect(lock).toBeDefined()
     rmSync(lockPath, { recursive: true, force: true })
     await expect(lock?.release()).resolves.toBeUndefined()
+  })
+
+  it("reports the lock as held while this instance owns it", async () => {
+    const lock = await acquireBotLock()
+    expect(lock?.isHeld()).toBe(true)
+    await lock?.release()
+    expect(lock?.isHeld()).toBe(false)
+  })
+
+  it("reports the lock as lost once another holder takes it over", async () => {
+    const first = await acquireBotLock({ onCompromised: () => {} })
+    expect(first?.isHeld()).toBe(true)
+    // 持锁进程被冻住：心跳停了，锁目录的修改时间退回过期窗口之前。
+    const past = new Date(Date.now() - 180_000)
+    utimesSync(lockPath, past, past)
+    const second = await acquireBotLock({ onCompromised: () => {} })
+    expect(second).toBeDefined()
+    expect(second?.isHeld()).toBe(true)
+    // 旧持有者立刻发现自己不再独占：不用等下一个心跳周期才发现易主。
+    expect(first?.isHeld()).toBe(false)
+    await second?.release()
   })
 })

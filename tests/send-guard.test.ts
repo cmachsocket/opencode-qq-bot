@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest"
 import type { Plugin } from "@opencode/plugin"
 import type { Logger } from "../src/logger"
 import type { SessionManager, Turn } from "../src/session/manager"
-import { DUPLICATE_SEND_REFUSAL, registerSendGuard } from "../src/tools/send-guard"
+import {
+  DUPLICATE_SEND_REFUSAL,
+  registerSendGuard,
+  STOPPED_SEND_REFUSAL,
+} from "../src/tools/send-guard"
 
 interface BeforeEvent {
   tool: string
@@ -25,11 +29,13 @@ interface Harness {
     activeTurn: ReturnType<typeof vi.fn>
     hasActiveTurn: ReturnType<typeof vi.fn>
     currentTurn: ReturnType<typeof vi.fn>
+    isStopped: ReturnType<typeof vi.fn>
   }
   logger: Record<keyof Logger, ReturnType<typeof vi.fn>>
   setActive(active: boolean): void
   setTurn(turn: Turn | undefined): void
   setReplied(replied: boolean): void
+  setStopped(stopped: boolean): void
   before(tool: string, id?: string): Promise<void>
   after(
     tool: string,
@@ -42,6 +48,7 @@ interface Harness {
 async function createHarness(): Promise<Harness> {
   let active = true
   let replied = false
+  let stopped = false
   let turn: Turn | undefined = newTurn()
   const manager = {
     activeTurn: vi.fn(() =>
@@ -49,6 +56,7 @@ async function createHarness(): Promise<Harness> {
     ),
     hasActiveTurn: vi.fn(() => active),
     currentTurn: vi.fn(() => turn),
+    isStopped: vi.fn(() => stopped),
   }
   const logger = {
     debug: vi.fn(),
@@ -89,6 +97,9 @@ async function createHarness(): Promise<Harness> {
     },
     setReplied(next) {
       replied = next
+    },
+    setStopped(next) {
+      stopped = next
     },
     async before(tool, id = `${tool}-${Math.random()}`) {
       await hooks.get("execute.before")?.({ tool, sessionID: "ses_1", id, status: "completed" })
@@ -193,6 +204,32 @@ describe("registerSendGuard", () => {
     await harness.before("qq_send_message", "c1")
     await expect(harness.before("qq_send_message", "c2")).resolves.toBeUndefined()
     expect(harness.logger.warn).not.toHaveBeenCalled()
+  })
+
+  it("用户停止之后拒绝再发送消息", async () => {
+    const harness = await createHarness()
+    // 轮次已经结束（用户 /stop 之后上游那一轮还在跑，但没有活动轮次了）。
+    harness.setActive(false)
+    harness.setStopped(true)
+    await expect(harness.before("qq_send_message", "c1")).rejects.toThrow(STOPPED_SEND_REFUSAL)
+    expect(harness.logger.warn).toHaveBeenCalled()
+  })
+
+  it("停止标记清掉之后恢复发送", async () => {
+    const harness = await createHarness()
+    harness.setActive(false)
+    harness.setStopped(true)
+    await expect(harness.before("qq_send_message", "c1")).rejects.toThrow(STOPPED_SEND_REFUSAL)
+    // 用户又发来新消息，新的一轮开始，停止标记跟着清掉。
+    harness.setStopped(false)
+    await expect(harness.before("qq_send_message", "c2")).resolves.toBeUndefined()
+  })
+
+  it("停止之后不拦非发送工具", async () => {
+    const harness = await createHarness()
+    harness.setActive(false)
+    harness.setStopped(true)
+    await expect(harness.before("qq_favorite_list", "c1")).resolves.toBeUndefined()
   })
 
   it("兼容不带命名空间的发送工具名", async () => {

@@ -1,11 +1,15 @@
 import os from "node:os"
 import path from "node:path"
+import { randomBytes } from "node:crypto"
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import lockfile from "@bybrave/proper-lockfile2"
 
 /** 机器人连接的机器级锁。 */
 export interface BotLock {
   /** 释放锁；必须等待完成，确保底层句柄真正关闭。 */
   release(): Promise<void>
+  /** 锁是不是还在自己手上：被别的进程接管后为 false。 */
+  isHeld(): boolean
 }
 
 /** 机器级锁的可选参数。 */
@@ -35,6 +39,35 @@ export function botLockPath(): string {
 }
 
 /**
+ * 持锁者标识文件：锁目录旁边的独立文件，写着当前持有者的随机标识。
+ *
+ * 锁目录的身份（inode）不能用来判断归属：接管方删掉旧目录再重建时，
+ * 新目录很可能拿到同一个 inode，比对不出来。标识文件由持有者写入，
+ * 接管方拿到锁后会覆盖它，旧持有者一比对就知道自己已经被接管，
+ * 不必等下一个心跳周期才发现。
+ */
+export function botLockHolderPath(): string {
+  return `${botLockPath()}.holder`
+}
+
+/** 读出持锁者标识；读不到按没有持有者算。 */
+function readHolder(): string | undefined {
+  try {
+    return readFileSync(botLockHolderPath(), "utf8").trim()
+  } catch {
+    return undefined
+  }
+}
+
+/** 写入自己的持锁者标识：先写临时文件再改名，避免别人读到半个标识。 */
+function writeHolder(token: string): void {
+  const target = botLockHolderPath()
+  const temp = `${target}.${process.pid}.tmp`
+  writeFileSync(temp, token, "utf8")
+  renameSync(temp, target)
+}
+
+/**
  * 独占一台机器上的插件实例。
  *
  * 同一台机器上可能有多个 OpenCode 实例加载插件（不同进程或不同工作区），
@@ -59,13 +92,27 @@ export async function acquireBotLock(options: BotLockOptions = {}): Promise<BotL
       update: UPDATE_MS,
       onCompromised: (error) => options.onCompromised?.(error),
     })
+    // 记下自己的标识：接管方拿到锁后会覆盖这个文件，
+    // 旧持有者靠它立刻发现自己已经不再独占这台机器。
+    const token = randomBytes(16).toString("hex")
+    try {
+      writeHolder(token)
+    } catch (error) {
+      // 标识写不下去就拿不到归属凭据：宁可把锁还回去，也不能占着锁却写不了共享状态。
+      await release().catch(() => undefined)
+      throw error
+    }
     return {
+      isHeld: () => existsSync(lockPath) && readHolder() === token,
       release: async () => {
         try {
           await release()
         } catch (error) {
           // 锁已经失效时释放会报 ERELEASED，锁目录由接管方清理。
           if ((error as NodeJS.ErrnoException).code !== "ERELEASED") throw error
+        } finally {
+          // 标识只在自己还是持有者时才清：接管方已经写上自己的标识了。
+          if (readHolder() === token) rmSync(botLockHolderPath(), { force: true })
         }
       },
     }

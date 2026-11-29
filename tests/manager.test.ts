@@ -995,6 +995,15 @@ describe("SessionManager", () => {
     expect(synthetics).toHaveLength(1)
   })
 
+  it("keeps the send permission after a reminder", async () => {
+    const { manager } = createHarness({ reminder: { enabled: true, max: 1 } })
+    await manager.enqueue(group(100), { text: "你好", files: [], atMe: false })
+    await manager.handleIdle("session-1")
+    // 提醒是新的一轮：模型还没发过东西，发送许可要留着，
+    // 否则提醒里的发送会被发送守卫当成重复发送拒掉。
+    expect(manager.describeTurn("session-1").awaitingSend).toBe(true)
+  })
+
   it("ignores idle events of unrelated sessions", async () => {
     const { manager, synthetics } = createHarness()
     await manager.handleIdle("unknown")
@@ -1445,7 +1454,11 @@ describe("SessionManager", () => {
     const { manager, prompts, sessionGet } = createHarness({}, undefined, {
       "group:100": "gone",
     })
-    sessionGet.mockRejectedValueOnce(new Error("not found"))
+    // 这个会话已经没了：投递前的状态查询也会失败，重建绑定照旧进行。
+    sessionGet.mockImplementation(async (input: { sessionID: string }) => {
+      if (input.sessionID === "gone") throw new Error("not found")
+      return { id: input.sessionID }
+    })
     await manager.load()
     await manager.enqueue(group(100), { text: "你好", files: [], atMe: false })
     expect(prompts[0]?.sessionID).toBe("session-1")
