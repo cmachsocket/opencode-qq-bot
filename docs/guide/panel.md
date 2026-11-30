@@ -526,6 +526,9 @@ web/                     Svelte 单页应用（独立 package.json）
 - 热更新：`src/config/live.ts` 的 `applyPatch` 只改叶子值并保持中间对象引用，
   `restartRequired` 由注册表的 `hot` 决定；面板保存与文件监听共用同一条解析路径。
 - HTTP：`src/panel/server.ts` 用 `@hono/node-server` 的 `createAdaptorServer` 启动，
+  并传 `overrideGlobalObjects: false`：插件与 OpenCode 宿主同进程，默认行为会用轻量版替换全局
+  `Request`/`Response`，宿主里走 Bun 原生 HTTP 路径的代码会因此报
+  `Expected a Response object, but received 'Response (lightweight)'`。
   `src/panel/auth.ts` 管理令牌与会话，`src/panel/api.ts` 提供接口。令牌比较用定长摘要比较；
   未配置时随机生成、明文写回 `config.json`，启动日志不打印明文（令牌按已知密钥掩码）。
 - 状态：`src/panel/status.ts` 汇总连接、会话、限流、追踪、日记与工具策略；
