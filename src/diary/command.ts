@@ -9,7 +9,7 @@ import type { SensitiveChecker } from "../sensitive"
 import { createPlainSender, sendFileMessage } from "../tools/qq"
 import type { DiaryCollector } from "./collector"
 import { dateKey, chatLabel, isDateKey } from "./format"
-import { diaryScopeChat, isDiaryScopeChat } from "./scope"
+import { diaryEnabled } from "./scope"
 import { readDiaryHead, type DiaryStore } from "./store"
 import type { DiarySummarizer } from "./summary"
 
@@ -287,14 +287,12 @@ export function diaryCommand(runner: DiaryCommandRunner): CommandDefinition {
     description: "写、看、列出聊天日记：write 手写，show 看某天，list 列最近几篇，auto 自动生成。",
     usage: DIARY_USAGE_LINES,
     run: async (context, args) => {
-      // 日记只属于 owner：QQ 侧只认 owner 自己的私聊。
-      const scope = diaryScopeChat(context.config)
-      if (!scope) return "没有配置 ownerQQ，无法使用日记。"
-      if (context.source !== "tui" && !isDiaryScopeChat(context.config, context.target)) {
-        return "日记只在 owner 自己的私聊里可用。"
+      // 日记属于「调用所在的聊天」：它得在会话覆盖里开着日记。
+      const override = await context.overrides.for(context.target)
+      if (!diaryEnabled(override)) {
+        return "这个聊天没有开启日记，先在会话覆盖里打开 diary.enabled。"
       }
-      // TUI 侧同样按 owner 私聊操作：不能在绑到群聊的会话里把日记发进群里。
-      await runner.run(scope, args.join(" "))
+      await runner.run(context.target, args.join(" "))
     },
   }
 }

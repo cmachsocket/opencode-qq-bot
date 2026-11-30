@@ -307,22 +307,6 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     min: 0,
     exclusiveMin: true,
   },
-  {
-    path: "proactive.allowGroups",
-    group: "proactive",
-    type: "numberList",
-    label: "主动说话的群号",
-    description: "留空表示一个都不主动说话",
-    default: [],
-  },
-  {
-    path: "proactive.allowUsers",
-    group: "proactive",
-    type: "numberList",
-    label: "主动说话的私聊 QQ 号",
-    description: "留空表示一个都不主动说话",
-    default: [],
-  },
 
   // 唤醒
   {
@@ -722,14 +706,6 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     default: 3600,
     min: 0,
     exclusiveMin: true,
-  },
-  {
-    path: "diary.summaryTargets",
-    group: "diary",
-    type: "stringList",
-    label: "生成日记的聊天",
-    description: "group:123 / private:456；留空表示按准入名单推导",
-    default: [],
   },
   {
     path: "diary.push",

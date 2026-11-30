@@ -4,15 +4,15 @@ import type { GroupMessageEvent, MessageEvent, NoticeEvent } from "@naplink/napl
 import { Mutex } from "async-mutex"
 import { delay, unrefTimer } from "./async"
 import { acquireBotLock, type BotLock, botLockPath } from "./bot-lock"
-import { type ChatTarget, targetKey, targetLabel } from "./chat"
-import { allowedTargets, isTargetAllowed } from "./access"
+import { type ChatTarget, parseTargetKey, targetKey, targetLabel } from "./chat"
+import { isTargetAllowed } from "./access"
 import type { QQBotConfig } from "./config"
 import { ConfigController } from "./config/live"
 import { ConfigStore, CONFIG_FILE_NAME } from "./config/store"
 import { DiaryCollector, isSelfSpeaker } from "./diary/collector"
 import { createDiaryRunner, diaryCommand } from "./diary/command"
 import { DiaryScheduler } from "./diary/scheduler"
-import { diaryScopeChat, isDiaryScopeChat } from "./diary/scope"
+import { diaryEnabled } from "./diary/scope"
 import { DiaryStore } from "./diary/store"
 import { DiarySummarizer } from "./diary/summary"
 import { resolveHome } from "./home"
@@ -52,6 +52,7 @@ import {
   ChatOverrides,
   ignoredByPrefix,
   proactiveAllowed,
+  proactiveScopeChats,
   resolveChatOverridesPath,
   wakeDecision,
   type WakeReason,
@@ -583,6 +584,7 @@ const initializer = {
           store: diaryStore,
           collector: diaryCollector,
           summarizer: diarySummarizer,
+          overrides,
         })
         cleanup.add("停止日记调度", () => diaryScheduler.dispose(), CleanupOrder.events)
         panelRuntime.diary = diaryScheduler
@@ -607,6 +609,7 @@ const initializer = {
             sensitive,
             workspaces,
             diary: diaryStore,
+            overrides,
             tracer,
             // 没有机器级锁的实例不能发送：那是别的实例的机器人。
             canSend: () => botLock !== undefined,
@@ -696,9 +699,10 @@ const initializer = {
             // 日记生成会话的输入是群友可控的聊天记录，同样不带任何工具；
             // 但它仍是一轮正常对话，先注入角色设定，日记才有人格。
             if (await diarySummarizer.isSummarySession(event.sessionID)) {
-              // 人格取日记范围那条私聊（owner 私聊）上的覆盖，没有覆盖就用默认档。
-              const scope = diaryScopeChat(config)
-              const override = scope ? await overrides.for(scope) : undefined
+              // 人格取这个生成会话所属聊天上的覆盖，没有覆盖就用默认档。
+              const chat = await diarySummarizer.chatForSession(event.sessionID)
+              const scopeTarget = chat ? parseTargetKey(chat) : undefined
+              const override = scopeTarget ? await overrides.for(scopeTarget) : undefined
               const soul = await souls.at(override?.soulPath, override?.soulName)
               // 只注入角色设定正文：`soul.prompt` 还带着「必须调用 qq_send_message」
               // 的 QQ 守则，而生成会话没有任何工具，带上会让模型无所适从。
@@ -971,12 +975,12 @@ const initializer = {
           selfId: string,
         ): void => {
           if (!config.diary.enabled) return
-          // 日记只记 owner 自己的私聊，群聊与别人的私聊都不进素材。
-          if (!isDiaryScopeChat(config, target)) return
           const content = extractDiaryText(event.message)
           if (!content) return
           const userId = String(event.user_id)
           void (async () => {
+            // 只有会话覆盖里开了日记的聊天才采集素材。
+            if (!diaryEnabled(await overrides.for(target))) return
             let name = ""
             try {
               name = await resolveUserName(renderContext(target, selfId), userId)
@@ -1086,19 +1090,14 @@ const initializer = {
           const tick = async () => {
             if (tickMutex.isLocked()) return
             await tickMutex.runExclusive(async () => {
-              for (const target of allowedTargets(config.access, config.ownerQQ)) {
+              for (const target of proactiveScopeChats(await overrides.current())) {
                 // 没有机器人连接就发不出去，不主动发起话题。
                 if (!botLock) continue
+                // 不在准入名单里的聊天不主动说话。
+                if (!isTargetAllowed(config.access, target, config.ownerQQ)) continue
                 const override = await overrides.for(target)
-                // 被覆盖成不主动说话的聊天，或不在主动说话白名单里的聊天，跳过。
-                if (
-                  !proactiveAllowed(override, target, {
-                    allowGroups: config.proactive.allowGroups,
-                    allowUsers: config.proactive.allowUsers,
-                  })
-                ) {
-                  continue
-                }
+                // 被覆盖成不主动说话的聊天跳过。
+                if (!proactiveAllowed(override, target)) continue
                 // 聊天自己写了概率就用它，否则按全局公式随沉默时长增长。
                 const probability = proactiveProbability(
                   override,

@@ -1,27 +1,18 @@
-import { type ChatTarget, targetKey } from "../chat"
-import type { QQBotConfig } from "../config"
+import { type ChatTarget, parseTargetKey } from "../chat"
+import type { ChatOverride, ChatOverridesFile } from "../overrides"
 
-/**
- * 日记的范围：只有 owner 与机器人的那条私聊。
- *
- * 维护者裁定（日记范围收窄到 owner 的会话）：
- * 采集、生成、工具、命令与推送都只认这一条会话，
- * 剩下的会话一旦只有一条，跨聊天串档的前提就不存在了。
- */
-export function diaryScopeChat(config: QQBotConfig): ChatTarget | undefined {
-  if (config.ownerQQ === undefined) return undefined
-  return { kind: "private", id: config.ownerQQ }
+/** 这个聊天是否开着日记：会话覆盖里写了 `diary.enabled: true` 才算开。 */
+export function diaryEnabled(override: ChatOverride | undefined): boolean {
+  return override?.["diary.enabled"] === true
 }
 
-/** 日记范围的会话键；没有配置 owner 时返回 undefined。 */
-export function diaryScopeKey(config: QQBotConfig): string | undefined {
-  const chat = diaryScopeChat(config)
-  return chat ? targetKey(chat) : undefined
-}
-
-/** 某个聊天是否在日记范围内。 */
-export function isDiaryScopeChat(config: QQBotConfig, target: ChatTarget): boolean {
-  const scope = diaryScopeChat(config)
-  if (!scope) return false
-  return scope.kind === target.kind && scope.id === target.id
+/** 日记范围：会话覆盖里开着日记、且聊天键合法的那些聊天。 */
+export function diaryScopeChats(file: ChatOverridesFile): ChatTarget[] {
+  const chats: ChatTarget[] = []
+  for (const [key, override] of Object.entries(file.chats)) {
+    if (!diaryEnabled(override)) continue
+    const target = parseTargetKey(key)
+    if (target) chats.push(target)
+  }
+  return chats
 }

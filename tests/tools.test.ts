@@ -13,6 +13,7 @@ import type { CustomFace } from "../src/emoji/favorites"
 import { FavoriteIndex, type IndexStorage } from "../src/emoji/favorite-index"
 import type { Logger } from "../src/logger"
 import type { QQClient } from "../src/naplink/client"
+import { ChatOverrides } from "../src/overrides"
 import { SendRateLimiter } from "../src/rate-limit"
 import { SensitiveChecker } from "../src/sensitive"
 import type { SessionManager } from "../src/session/manager"
@@ -55,6 +56,8 @@ interface Harness {
   workspaces: ChatWorkspaces
   /** 临时工作目录，媒体文件都放在这里。 */
   workspace: string
+  /** 会话覆盖文件的路径，用例可按需写入。 */
+  overridesPath: string
 }
 
 const group = (id: number): ChatTarget => ({ kind: "group", id })
@@ -174,6 +177,8 @@ async function createHarness(
     await writeFile(join(workspace, name), "media")
   }
   const workspaces = new ChatWorkspaces(workspace, logger as unknown as Logger)
+  const overridesPath = join(workspace, "chat-overrides.json")
+  const overrides = new ChatOverrides(overridesPath, logger as unknown as Logger)
   const diary = new DiaryStore({
     root: join(workspace, "diary"),
     logger: logger as unknown as Logger,
@@ -212,6 +217,7 @@ async function createHarness(
     tracer,
     canSend,
     diary,
+    overrides,
   })
 
   return {
@@ -226,6 +232,7 @@ async function createHarness(
     media,
     workspaces,
     workspace,
+    overridesPath,
   }
 }
 
@@ -1308,14 +1315,18 @@ describe("registerTools", () => {
   })
 
   describe("日记工具", () => {
-    // 日记只服务 owner 自己的私聊：所有用例都从这条会话进。
+    // 日记只服务会话覆盖里开了 diary.enabled 的聊天，且调用者必须是 owner。
     const diaryHarness = async () => {
       const harness = await createHarness(privateChat(200), { ownerQQ: 200 })
+      await writeFile(
+        harness.overridesPath,
+        JSON.stringify({ chats: { "private:200": { "diary.enabled": true } } }),
+      )
       harness.manager.currentRole.mockReturnValue("owner")
       return harness
     }
 
-    it("写入的日记落在 owner 的私聊下", async () => {
+    it("写入的日记落在调用所在的私聊下", async () => {
       const { tools, diary } = await diaryHarness()
       const result = await tools
         .get(`${TOOL_NAMESPACE}_diary_write`)
@@ -1412,7 +1423,7 @@ describe("registerTools", () => {
       expect(result?.content).toContain("还没有日记")
     })
 
-    it("只读写 owner 私聊，不串到别的会话", async () => {
+    it("只写调用所在的聊天，不串到别的会话", async () => {
       const { tools, diary } = await diaryHarness()
       await tools.get(`${TOOL_NAMESPACE}_diary_write`)?.execute({ content: "私聊里的" }, context)
       expect(await diary.read("private:200", dateKey())).toBeTruthy()
@@ -1421,7 +1432,7 @@ describe("registerTools", () => {
     })
 
     it("非 owner 角色拿不到日记工具", async () => {
-      const harness = await createHarness(privateChat(200), { ownerQQ: 200 })
+      const harness = await diaryHarness()
       harness.manager.currentRole.mockReturnValue("admin")
       const result = await harness.tools
         .get(`${TOOL_NAMESPACE}_diary_write`)
@@ -1430,7 +1441,7 @@ describe("registerTools", () => {
       expect(await harness.diary.read("private:200", dateKey())).toBeUndefined()
     })
 
-    it("owner 在群里也用不了日记", async () => {
+    it("没开启日记的群聊用不了日记", async () => {
       const harness = await createHarness(group(100), { ownerQQ: 200 })
       harness.manager.currentRole.mockReturnValue("owner")
       const result = await harness.tools
@@ -1440,14 +1451,18 @@ describe("registerTools", () => {
       expect(await harness.diary.read("group:100", dateKey())).toBeUndefined()
     })
 
-    it("没配 ownerQQ 时日记工具不可用", async () => {
-      const harness = await createHarness(privateChat(200))
+    it("开启日记的群聊里 owner 也能写日记", async () => {
+      const harness = await createHarness(group(100), { ownerQQ: 200 })
+      await writeFile(
+        harness.overridesPath,
+        JSON.stringify({ chats: { "group:100": { "diary.enabled": true } } }),
+      )
       harness.manager.currentRole.mockReturnValue("owner")
       const result = await harness.tools
         .get(`${TOOL_NAMESPACE}_diary_write`)
-        ?.execute({ content: "正文" }, context)
-      expect(result?.content).toContain("error")
-      expect(await harness.diary.read("private:200", dateKey())).toBeUndefined()
+        ?.execute({ content: "群里的" }, context)
+      expect(result?.content).not.toContain("error")
+      expect(await harness.diary.read("group:100", dateKey())).toBeTruthy()
     })
   })
 

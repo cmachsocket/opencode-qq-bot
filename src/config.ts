@@ -127,11 +127,7 @@ export function resolveConfig(
       allowAllWhenEmpty: parsed.access.allowAllWhenEmpty,
     },
     admins: [...parsed.admins],
-    proactive: {
-      ...parsed.proactive,
-      allowGroups: [...parsed.proactive.allowGroups],
-      allowUsers: [...parsed.proactive.allowUsers],
-    },
+    proactive: { ...parsed.proactive },
     wake: {
       ...parsed.wake,
       prefixes: [...parsed.wake.prefixes],
@@ -152,10 +148,7 @@ export function resolveConfig(
     log: { ...parsed.log },
     media: { allowedDirs: [...parsed.media.allowedDirs] },
     soul: { allowedPaths: [...parsed.soul.allowedPaths] },
-    diary: {
-      ...parsed.diary,
-      summaryTargets: [...parsed.diary.summaryTargets],
-    },
+    diary: { ...parsed.diary },
     panel: { ...parsed.panel },
     napcat: { url, token: parsed.napcat.token },
     ...(agent ? { agent } : {}),

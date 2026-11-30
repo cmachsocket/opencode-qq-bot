@@ -5,7 +5,7 @@ import { delay } from "../async"
 import { type ChatTarget, targetKey, targetLabel } from "../chat"
 import type { QQBotConfig } from "../config"
 import { chatLabel, dateKey, isDateKey } from "../diary/format"
-import { isDiaryScopeChat } from "../diary/scope"
+import { diaryEnabled } from "../diary/scope"
 import type { DiaryStore } from "../diary/store"
 import {
   checkDescription,
@@ -25,6 +25,7 @@ import type { Logger } from "../logger"
 import type { OutboundMedia } from "../media-path"
 import { neutralizeStructureTags, sanitizeUntrustedText } from "../model-view"
 import type { QQClient } from "../naplink/client"
+import type { ChatOverrides } from "../overrides"
 import { splitGraphemes, splitMessage, segmentDelayMs, toPlainText } from "../outbound"
 import type { RateLimitVerdict, SendRateLimiter } from "../rate-limit"
 import { modelSendScope, pluginSendScope } from "../rate-limit"
@@ -94,6 +95,8 @@ export interface ToolDeps {
   workspaces: ChatWorkspaces
   /** 日记读写，供 qq_diary_* 使用；不传就不注册日记工具。 */
   diary?: DiaryStore
+  /** 会话覆盖：决定哪些聊天开着日记。 */
+  overrides: ChatOverrides
   /** 调用链追踪器；不传就不记追踪。 */
   tracer?: Tracer
   /**
@@ -406,6 +409,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     sensitive,
     workspaces,
     diary,
+    overrides,
     tracer,
   } = deps
 
@@ -1277,16 +1281,16 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     const diaryStore = diary
     if (diaryStore) {
       /**
-       * 日记工具的目标：必须是 owner 自己的私聊，且在当前放行名单里。
+       * 日记工具的目标：会话所在的聊天必须开着日记，且调用者是 owner。
        *
        * owner 与 admin 共用 admin 配置档，只在配置里收权限不够，
        * 这里按会话实际角色再判一次。
        */
-      const diaryTarget = (sessionID: string): ChatTarget | undefined => {
+      const diaryTarget = async (sessionID: string): Promise<ChatTarget | undefined> => {
         const target = requireTarget(sessionID)
         if (!target) return undefined
-        if (!isDiaryScopeChat(config, target)) {
-          logger.warn(`${targetLabel(target)} 不是日记作用域，拒绝日记工具调用`)
+        if (!diaryEnabled(await overrides.for(target))) {
+          logger.warn(`${targetLabel(target)} 没有开启日记，拒绝日记工具调用`)
           return undefined
         }
         if (manager.currentRole(sessionID) !== "owner") {
@@ -1320,8 +1324,8 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         options: { namespace: TOOL_NAMESPACE, codemode: false },
         execute: async (raw, context) => {
           const input = (raw ?? {}) as DiaryWriteInput
-          const target = diaryTarget(context.sessionID)
-          if (!target) return text("error: 日记只在 owner 自己的私聊里可用")
+          const target = await diaryTarget(context.sessionID)
+          if (!target) return text("error: 这个聊天没有开启日记，或调用者不是 owner")
           const content = (input.content ?? "").trim()
           if (!content) return text("error: 缺少 content")
           const date = input.date?.trim() || dateKey()
@@ -1349,8 +1353,8 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         options: { namespace: TOOL_NAMESPACE, codemode: false },
         execute: async (raw, context) => {
           const input = (raw ?? {}) as DiaryReadInput
-          const target = diaryTarget(context.sessionID)
-          if (!target) return text("error: 日记只在 owner 自己的私聊里可用")
+          const target = await diaryTarget(context.sessionID)
+          if (!target) return text("error: 这个聊天没有开启日记，或调用者不是 owner")
           const chat = targetKey(target)
           const date = input.date?.trim()
           if (!date) {
@@ -1379,8 +1383,8 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         options: { namespace: TOOL_NAMESPACE, codemode: false },
         execute: async (raw, context) => {
           const input = (raw ?? {}) as DiaryListInput
-          const target = diaryTarget(context.sessionID)
-          if (!target) return text("error: 日记只在 owner 自己的私聊里可用")
+          const target = await diaryTarget(context.sessionID)
+          if (!target) return text("error: 这个聊天没有开启日记，或调用者不是 owner")
           const days = Number.isInteger(input.days) && (input.days ?? 0) > 0 ? (input.days ?? 7) : 7
           const chat = targetKey(target)
           const entries = await diaryStore.list(chat, days)

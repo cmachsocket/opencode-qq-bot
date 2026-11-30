@@ -122,6 +122,29 @@ describe("parseChatOverrides", () => {
     expect(warn).toHaveBeenCalledTimes(2)
   })
 
+  it("读取日记开关", () => {
+    const warn = vi.fn()
+    const file = parseChatOverrides(
+      {
+        chats: {
+          "group:100": { "diary.enabled": true },
+          "private:200": { "diary.enabled": false },
+        },
+      },
+      warn,
+    )
+    expect(file.chats["group:100"]).toEqual({ "diary.enabled": true })
+    expect(file.chats["private:200"]).toEqual({ "diary.enabled": false })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("日记开关写错时只忽略这一项", () => {
+    const warn = vi.fn()
+    const file = parseChatOverrides({ chats: { "group:100": { "diary.enabled": "yes" } } }, warn)
+    expect(file.chats["group:100"]).toEqual({})
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
   it("读取消息收集窗口", () => {
     const warn = vi.fn()
     const file = parseChatOverrides(
@@ -467,52 +490,41 @@ describe("wakeDecision", () => {
 })
 
 describe("proactiveAllowed", () => {
-  it("白名单为空时默认拒绝", () => {
-    expect(proactiveAllowed({}, group(100), { allowGroups: [], allowUsers: [] })).toBe(false)
-    expect(proactiveAllowed({}, priv(200), { allowGroups: [100], allowUsers: [] })).toBe(false)
+  it("没写会话覆盖时默认拒绝", () => {
+    expect(proactiveAllowed({}, group(100))).toBe(false)
+    expect(proactiveAllowed({}, priv(200))).toBe(false)
   })
 
   it("显式关掉后不主动说话", () => {
-    const scope = { allowGroups: [100], allowUsers: [] }
-    expect(proactiveAllowed({ "proactive.enabled": false }, group(100), scope)).toBe(false)
+    expect(proactiveAllowed({ "proactive.enabled": false }, group(100))).toBe(false)
   })
 
-  it("静音的群也不主动说话", () => {
-    expect(
-      proactiveAllowed({ wake: "none" }, group(100), { allowGroups: [100], allowUsers: [] }),
-    ).toBe(false)
-    expect(
-      proactiveAllowed({ wake: "none" }, priv(200), { allowGroups: [], allowUsers: [200] }),
-    ).toBe(true)
+  it("显式打开后才参与", () => {
+    expect(proactiveAllowed({ "proactive.enabled": true }, group(100))).toBe(true)
+    expect(proactiveAllowed({ "proactive.enabled": true }, priv(200))).toBe(true)
   })
 
-  it("白名单只放行名单里的聊天", () => {
-    const scope = { allowGroups: [100], allowUsers: [] }
-    expect(proactiveAllowed({}, group(100), scope)).toBe(true)
-    expect(proactiveAllowed({}, group(200), scope)).toBe(false)
-    expect(proactiveAllowed({}, group(200), { allowGroups: [], allowUsers: [] })).toBe(false)
-    expect(proactiveAllowed({}, priv(200), { allowGroups: [], allowUsers: [300] })).toBe(false)
-  })
-
-  it("写死打开的聊天不受白名单限制", () => {
-    const scope = { allowGroups: [100], allowUsers: [] }
-    expect(proactiveAllowed({ "proactive.enabled": true }, group(200), scope)).toBe(true)
-    // 写死关掉的聊天永远不主动说话。
-    expect(proactiveAllowed({ "proactive.enabled": false }, group(100), scope)).toBe(false)
+  it("静音的群即使打开也不主动说话", () => {
+    expect(proactiveAllowed({ "proactive.enabled": true, wake: "none" }, group(100))).toBe(false)
+    expect(proactiveAllowed({ "proactive.enabled": true, wake: "none" }, priv(200))).toBe(true)
   })
 })
 
 describe("describeOverride", () => {
   it("说明唤醒方式与主动说话", () => {
-    expect(describeOverride({})).toBe("唤醒 mention（默认），主动说话跟随白名单")
+    expect(describeOverride({})).toBe("唤醒 mention（默认），不主动说话")
     expect(describeOverride({ wake: "prefix", "wake.prefixes": ["bot,"] })).toBe(
-      "唤醒 prefix，前缀 bot,，主动说话跟随白名单",
+      "唤醒 prefix，前缀 bot,，不主动说话",
     )
+    expect(describeOverride({ "proactive.enabled": true })).toBe("唤醒 mention（默认），主动说话")
     expect(describeOverride({ "proactive.enabled": false })).toBe(
       "唤醒 mention（默认），不主动说话",
     )
     expect(describeOverride({ "wake.ignorePrefixes": ["!", "bot,"] })).toBe(
-      "唤醒 mention（默认），忽略前缀 ! / bot,，主动说话跟随白名单",
+      "唤醒 mention（默认），忽略前缀 ! / bot,，不主动说话",
+    )
+    expect(describeOverride({ "diary.enabled": true })).toBe(
+      "唤醒 mention（默认），不主动说话，日记",
     )
   })
 
@@ -524,31 +536,29 @@ describe("describeOverride", () => {
         soulPath: "souls/reviewer.txt",
       }),
     ).toBe(
-      "唤醒 mention（默认），主动说话跟随白名单，agent reviewer，模型 anthropic/claude-sonnet-4，角色设定 souls/reviewer.txt",
+      "唤醒 mention（默认），不主动说话，agent reviewer，模型 anthropic/claude-sonnet-4，角色设定 souls/reviewer.txt",
     )
   })
 
   it("说明主动说话概率", () => {
     expect(describeOverride({ "proactive.startProbability": 0.2 })).toBe(
-      "唤醒 mention（默认），主动说话跟随白名单，主动概率 0.2",
+      "唤醒 mention（默认），不主动说话，主动概率 0.2",
     )
   })
 
   it("soulPath 优先于 soulName", () => {
     expect(describeOverride({ soulPath: "souls/a.txt", soulName: "b.txt" })).toBe(
-      "唤醒 mention（默认），主动说话跟随白名单，角色设定 souls/a.txt",
+      "唤醒 mention（默认），不主动说话，角色设定 souls/a.txt",
     )
     expect(describeOverride({ soulName: "b.txt" })).toBe(
-      "唤醒 mention（默认），主动说话跟随白名单，角色设定 b.txt",
+      "唤醒 mention（默认），不主动说话，角色设定 b.txt",
     )
   })
 
   it("说明消息收集窗口", () => {
-    expect(describeOverride({}, group(100))).toBe(
-      "唤醒 mention（默认），主动说话跟随白名单，收集 60000ms",
-    )
+    expect(describeOverride({}, group(100))).toBe("唤醒 mention（默认），不主动说话，收集 60000ms")
     expect(describeOverride({ "collect.groupMs": 0 }, group(100))).toBe(
-      "唤醒 mention（默认），主动说话跟随白名单，收集 立即",
+      "唤醒 mention（默认），不主动说话，收集 立即",
     )
   })
 })

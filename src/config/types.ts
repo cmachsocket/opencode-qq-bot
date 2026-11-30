@@ -23,10 +23,6 @@ export interface ProactiveConfig {
   probabilityPerHour: number
   /** 心跳间隔（秒）。 */
   tickSeconds: number
-  /** 只在这些群里主动说话；为空表示不限制。 */
-  allowGroups: number[]
-  /** 只在这些私聊里主动说话；为空表示不限制。 */
-  allowUsers: number[]
 }
 
 /** 唤醒判定配置：全局的触发条件。 */
@@ -157,8 +153,6 @@ export interface DiaryConfig {
   summaryTime: string
   /** 调度轮询间隔（秒）。 */
   tickSeconds: number
-  /** 要生成日记的聊天，`group:123` / `private:456`；空表示按准入名单推导。 */
-  summaryTargets: string[]
   /** 日记生成后往哪儿推：`owner` 推给所有者，`group` 推回聊天，`none` 不推。 */
   push: DiaryPush
   /** 是否回补历史聊天记录。 */

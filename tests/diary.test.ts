@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { MessageSegment } from "@naplink/naplink"
 import type { ChatTarget } from "../src/chat"
+import { targetKey } from "../src/chat"
 import { DEFAULT_CONFIG, type QQBotConfig } from "../src/config"
 import { DiaryCollector, isSelfSpeaker } from "../src/diary/collector"
 import {
@@ -42,6 +43,20 @@ const logger: Logger = {
 
 const group = (id: number): ChatTarget => ({ kind: "group", id })
 const privateChat = (id: number): ChatTarget => ({ kind: "private", id })
+
+/** 伪造会话覆盖：只让名单里的聊天开着日记。 */
+const overridesFor = (enabled: ChatTarget[]) =>
+  ({
+    current: async () => ({
+      chats: Object.fromEntries(
+        enabled.map((chat) => [targetKey(chat), { "diary.enabled": true }]),
+      ),
+    }),
+    for: async (target: ChatTarget) =>
+      enabled.some((chat) => chat.kind === target.kind && chat.id === target.id)
+        ? { "diary.enabled": true }
+        : {},
+  }) as never
 
 /** 建一个临时日记根目录。 */
 async function tempRoot(): Promise<string> {
@@ -581,8 +596,11 @@ describe("日记生成会话", () => {
     const created: string[] = []
     /** 被删掉的会话 id。 */
     const removed: string[] = []
-    /** 插件存储里的当前值。 */
-    const storageState: { value: unknown } = { value: options?.stored }
+    /** 插件存储；按聊天分键。 */
+    const storageState = { values: new Map<string, unknown>() }
+    if (options?.stored !== undefined) {
+      storageState.values.set("diary-summary-session:private:200", options.stored)
+    }
     let createdCount = 0
     const ctx = {
       session: {
@@ -619,9 +637,9 @@ describe("日记生成会话", () => {
         }),
       },
       storage: {
-        get: vi.fn(async () => storageState.value),
-        set: vi.fn(async (_key: string, value: unknown) => {
-          storageState.value = value
+        get: vi.fn(async (key: string) => storageState.values.get(key)),
+        set: vi.fn(async (key: string, value: unknown) => {
+          storageState.values.set(key, value)
         }),
       },
       event: {
@@ -717,14 +735,14 @@ describe("日记生成会话", () => {
     await summarizer.dispose()
   })
 
-  it("旧版本留下的会话记录没有日期，作废并清理", async () => {
+  it("存储记录缺少日期时按没有记录处理", async () => {
     const { summarizer, collector, created, removed } = await makeSummarizer({
-      stored: "ses_legacy",
-      existing: ["ses_legacy"],
+      stored: { sessionID: "ses_incomplete" },
+      existing: ["ses_incomplete"],
     })
     await seedChat(collector)
     expect(await summarizer.summarize("private:200", dateKey())).toBe("标题")
-    expect(removed).toEqual(["ses_legacy"])
+    expect(removed).toEqual([])
     expect(created).toEqual(["ses_summary_1"])
     await summarizer.dispose()
   })
@@ -734,7 +752,37 @@ describe("日记生成会话", () => {
     const { summarizer, collector, storageState } = await makeSummarizer()
     await seedChat(collector)
     await summarizer.summarize("private:200", today)
-    expect(storageState.value).toEqual({ date: today, sessionID: "ses_summary_1" })
+    expect(storageState.values.get("diary-summary-session:private:200")).toEqual({
+      date: today,
+      sessionID: "ses_summary_1",
+    })
+    await summarizer.dispose()
+  })
+
+  it("不同聊天各用各的生成会话，不串上下文", async () => {
+    const { summarizer, collector, created, storageState } = await makeSummarizer()
+    await seedChat(collector)
+    await collector.append("group:100", {
+      id: "2",
+      time: Math.floor(Date.now() / 1000),
+      userId: "300",
+      name: "乙",
+      text: "群里聊了别的事",
+      self: false,
+      backfilled: false,
+    })
+    const today = dateKey()
+    await summarizer.summarize("private:200", today)
+    await summarizer.summarize("group:100", today)
+    expect(created).toHaveLength(2)
+    expect(storageState.values.get("diary-summary-session:private:200")).toEqual({
+      date: today,
+      sessionID: "ses_summary_1",
+    })
+    expect(storageState.values.get("diary-summary-session:group:100")).toEqual({
+      date: today,
+      sessionID: "ses_summary_2",
+    })
     await summarizer.dispose()
   })
 
@@ -934,44 +982,55 @@ describe("日记命令执行", () => {
     expect(await store.read("group:200", dateKey())).toBeUndefined()
   })
 
-  it("命令只在 owner 私聊里执行", async () => {
+  it("命令要求调用所在的聊天已开启日记", async () => {
     const { runner, store, config } = await makeHarness(200)
     const command = diaryCommand(runner)
-    const makeContext = (target: ChatTarget, source?: "qq" | "tui") =>
+    const makeContext = (target: ChatTarget, enabled: ChatTarget[], source?: "qq" | "tui") =>
       ({
         config,
         target,
         source,
         manager: {},
         policy: {},
-        overrides: {},
+        overrides: overridesFor(enabled),
         toolNames: [],
         commands: [],
       }) as never
 
-    const refused = await command.run(makeContext(group(100), "qq"), ["write", "群里的"])
-    expect(refused).toContain("owner 自己的私聊")
+    const refused = await command.run(makeContext(group(100), [privateChat(200)], "qq"), [
+      "write",
+      "群里的",
+    ])
+    expect(refused).toContain("没有开启日记")
     expect(await store.read("group:100", dateKey())).toBeUndefined()
 
-    await command.run(makeContext(privateChat(200), "qq"), ["write", "owner 的"])
+    await command.run(makeContext(privateChat(200), [privateChat(200)], "qq"), [
+      "write",
+      "owner 的",
+    ])
     expect(await store.read("private:200", dateKey())).toBeTruthy()
   })
 
-  it("TUI 里也只操作 owner 私聊的日记", async () => {
+  it("TUI 里也只操作调用所在聊天的日记", async () => {
     const { runner, store, config } = await makeHarness(200)
-    const context = {
-      config,
-      target: group(100),
-      source: "tui",
-      manager: {},
-      policy: {},
-      overrides: {},
-      toolNames: [],
-      commands: [],
-    } as never
-    await diaryCommand(runner).run(context, ["write", "tui 里的"])
+    const makeContext = (target: ChatTarget, enabled: ChatTarget[]) =>
+      ({
+        config,
+        target,
+        source: "tui",
+        manager: {},
+        policy: {},
+        overrides: overridesFor(enabled),
+        toolNames: [],
+        commands: [],
+      }) as never
+    await diaryCommand(runner).run(makeContext(group(100), [privateChat(200)]), [
+      "write",
+      "tui 里的",
+    ])
     expect(await store.read("group:100", dateKey())).toBeUndefined()
-    expect(await store.read("private:200", dateKey())).toBeTruthy()
+    await diaryCommand(runner).run(makeContext(group(100), [group(100)]), ["write", "群里的"])
+    expect(await store.read("group:100", dateKey())).toBeTruthy()
   })
 
   it("日记正文含敏感信息时不发文件", async () => {
@@ -999,7 +1058,10 @@ describe("日记命令执行", () => {
 })
 
 describe("日记调度", () => {
-  async function makeScheduler(overrides: Partial<QQBotConfig["diary"]> = {}) {
+  async function makeScheduler(
+    overrides: Partial<QQBotConfig["diary"]> = {},
+    diaryChats: ChatTarget[] = [privateChat(200)],
+  ) {
     const root = await tempRoot()
     const store = makeStore(root)
     const collector = makeCollector(root)
@@ -1036,6 +1098,7 @@ describe("日记调度", () => {
       sensitive: new SensitiveChecker({ enabled: true }),
       store,
       collector,
+      overrides: overridesFor(diaryChats),
     }
     return { root, store, collector, api, config, deps }
   }
@@ -1052,10 +1115,14 @@ describe("日记调度", () => {
     expect(minutesOfDay("乱写")).toBe(0)
   })
 
-  it("只为 owner 自己的私聊生成", async () => {
-    const { store, collector, deps } = await makeScheduler({ push: "none" })
+  it("只为开启日记的聊天生成", async () => {
+    const { store, collector, deps } = await makeScheduler({ push: "none" }, [
+      privateChat(200),
+      group(100),
+      group(999),
+    ])
     const time = Math.floor(Date.now() / 1000)
-    for (const chat of ["private:200", "group:100"]) {
+    for (const chat of ["private:200", "group:100", "group:999"]) {
       await collector.append(chat, {
         id: "1",
         time,
@@ -1072,8 +1139,19 @@ describe("日记调度", () => {
     })
     const scheduler = new DiaryScheduler({ ...deps, summarizer: { summarize } as never })
     await scheduler.tick(new Date())
-    expect(summarize.mock.calls.map((call) => call[0])).toEqual(["private:200"])
-    expect(await store.hasAuto("group:100", dateKey())).toBe(false)
+    // 只处理会话覆盖里开了日记、且在准入名单内的聊天。
+    expect(summarize.mock.calls.map((call) => call[0]).sort()).toEqual(["group:100", "private:200"])
+    expect(await store.hasAuto("group:999", dateKey())).toBe(false)
+  })
+
+  it("开启日记但不在准入名单里的聊天不生成", async () => {
+    const { store, deps } = await makeScheduler({ push: "none" }, [group(999)])
+    const scheduler = new DiaryScheduler({
+      ...deps,
+      summarizer: { summarize: vi.fn(async () => undefined) } as never,
+    })
+    await scheduler.tick(new Date())
+    expect(await store.hasAuto("group:999", dateKey())).toBe(false)
   })
 
   it("按群推送时也标明聊天", async () => {

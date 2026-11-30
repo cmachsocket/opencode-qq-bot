@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { type ChatTarget, targetKey } from "./chat"
+import { type ChatTarget, parseTargetKey, targetKey } from "./chat"
 import {
   DEFAULT_CONFIG,
   parseModelRef,
@@ -63,14 +63,6 @@ export interface WakeDecision {
   ignored?: boolean
 }
 
-/** 主动说话的白名单。 */
-export interface ProactiveScope {
-  /** 只在这些群里主动说话；为空表示一个都不放行。 */
-  allowGroups: number[]
-  /** 只在这些私聊里主动说话；为空表示一个都不放行。 */
-  allowUsers: number[]
-}
-
 /**
  * 单个聊天的行为覆盖。
  *
@@ -83,10 +75,12 @@ export interface ChatOverride {
   "wake.prefixes"?: string[]
   /** 忽略前缀，命中即整条不理；与全局 `wake.ignorePrefixes` 同名同形。 */
   "wake.ignorePrefixes"?: string[]
-  /** 是否允许主动说话，对应全局 `proactive.enabled`。 */
+  /** 是否允许主动说话，对应全局 `proactive.enabled`；不写表示不参与。 */
   "proactive.enabled"?: boolean
   /** 这个聊天单次心跳的触发概率，对应全局 `proactive.startProbability`。 */
   "proactive.startProbability"?: number
+  /** 是否给这个聊天生成日记；不写表示不生成。 */
+  "diary.enabled"?: boolean
   /** 私聊的消息收集窗口（毫秒），对应全局 `collect.privateMs`。 */
   "collect.privateMs"?: number
   /** 群聊的消息收集窗口（毫秒），对应全局 `collect.groupMs`。 */
@@ -256,6 +250,13 @@ export function parseChatOverrides(
         override["proactive.enabled"] = record["proactive.enabled"]
       } else {
         warn(`会话覆盖 ${key} 的 proactive.enabled 必须是布尔值，已忽略`)
+      }
+    }
+    if (record["diary.enabled"] !== undefined) {
+      if (typeof record["diary.enabled"] === "boolean") {
+        override["diary.enabled"] = record["diary.enabled"]
+      } else {
+        warn(`会话覆盖 ${key} 的 diary.enabled 必须是布尔值，已忽略`)
       }
     }
     if (record["proactive.startProbability"] !== undefined) {
@@ -457,22 +458,22 @@ export function wakeDecision(
 /**
  * 这个聊天允不允许主动说话。
  *
- * 默认拒绝：白名单为空表示一个都不放行，必须显式配置才会主动开口。
- * 聊天自己的覆盖里写了 `proactive.enabled: true` 才算显式打开，那一条不受白名单限制。
+ * 默认拒绝：必须在这个聊天的会话覆盖里显式写 `proactive.enabled: true` 才会主动开口。
  */
-export function proactiveAllowed(
-  override: ChatOverride,
-  target: ChatTarget,
-  scope: ProactiveScope,
-): boolean {
-  if (override["proactive.enabled"] === false) return false
-  if (chatMuted(override, target)) return false
-  // 写死打开的聊天不受白名单限制。
-  if (override["proactive.enabled"] === true) return true
-  const list = target.kind === "group" ? scope.allowGroups : scope.allowUsers
-  // 名单为空表示这一类一个都不放行。
-  if (list.length === 0) return false
-  return list.includes(target.id)
+export function proactiveAllowed(override: ChatOverride, target: ChatTarget): boolean {
+  if (override["proactive.enabled"] !== true) return false
+  return !chatMuted(override, target)
+}
+
+/** 主动说话范围：会话覆盖里打开主动说话、且聊天键合法的那些聊天。 */
+export function proactiveScopeChats(file: ChatOverridesFile): ChatTarget[] {
+  const chats: ChatTarget[] = []
+  for (const [key, override] of Object.entries(file.chats)) {
+    if (override["proactive.enabled"] !== true) continue
+    const target = parseTargetKey(key)
+    if (target) chats.push(target)
+  }
+  return chats
 }
 
 /**
@@ -513,16 +514,11 @@ export function describeOverride(
   if (override["wake.ignorePrefixes"]?.length) {
     parts.push(`忽略前缀 ${override["wake.ignorePrefixes"].join(" / ")}`)
   }
-  parts.push(
-    override["proactive.enabled"] === true
-      ? "主动说话"
-      : override["proactive.enabled"] === false
-        ? "不主动说话"
-        : "主动说话跟随白名单",
-  )
+  parts.push(override["proactive.enabled"] === true ? "主动说话" : "不主动说话")
   if (override["proactive.startProbability"] !== undefined) {
     parts.push(`主动概率 ${override["proactive.startProbability"]}`)
   }
+  if (override["diary.enabled"] === true) parts.push("日记")
   if (override.agent) parts.push(`agent ${override.agent}`)
   if (override.profile) parts.push(`配置档 ${override.profile}`)
   if (override.model) parts.push(`模型 ${override.model.providerID}/${override.model.id}`)

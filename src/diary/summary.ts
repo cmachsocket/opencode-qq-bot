@@ -13,12 +13,14 @@ import type { DiaryCollector, DiaryLine } from "./collector"
 import { chatLabel, dateKey, fallbackTitle } from "./format"
 import type { DiaryStore } from "./store"
 
-/** 插件存储里保存生成会话 ID 的键。 */
+/** 插件存储里保存生成会话 ID 的键前缀：每个聊天一条。 */
 export const DIARY_SUMMARY_SESSION_KEY = "diary-summary-session"
 /** 会话标记：用来认出已经建好的生成会话。 */
 export const DIARY_SUMMARY_MARKER = "qqDiarySummary"
 /** 会话标记里记的日期：这个生成会话是哪一天建的。 */
 export const DIARY_SUMMARY_DATE_MARKER = "qqDiaryDate"
+/** 会话标记里记的聊天：这个生成会话属于哪个聊天。 */
+export const DIARY_SUMMARY_CHAT_MARKER = "qqDiaryChat"
 /** 等待模型生成日记的超时时间。 */
 export const DIARY_SUMMARY_TIMEOUT_MS = 120_000
 /** 标题最长字符数。 */
@@ -30,9 +32,14 @@ const RETRY_DELAY_MS = 10_000
 
 /** 存储里的生成会话记录：会话 ID 与它所属的日期。 */
 interface StoredSummarySession {
-  /** 会话是哪一天建的；旧版本没有这一项，那种记录一律作废。 */
-  date?: string
+  /** 会话是哪一天建的。 */
+  date: string
   sessionID: string
+}
+
+/** 每个聊天在插件存储里的生成会话键。 */
+export function summarySessionKey(chat: string): string {
+  return `${DIARY_SUMMARY_SESSION_KEY}:${chat}`
 }
 
 /**
@@ -125,8 +132,9 @@ export interface DiarySummarizerDeps {
 /**
  * 用模型把当天的聊天素材整理成一篇日记。
  *
- * 走一个专用的会话：这个会话不绑定任何 QQ 目标，
- * 因此不会触发角色设定里“必须调用 qq_send_message”的守则。
+ * 每个聊天走自己的专用生成会话：会话不绑定任何 QQ 目标，
+ * 因此不会触发角色设定里“必须调用 qq_send_message”的守则；
+ * 按聊天拆开会话也保证不同聊天的素材不会串进同一个上下文。
  */
 export class DiarySummarizer {
   private readonly abort = new AbortController()
@@ -135,11 +143,11 @@ export class DiarySummarizer {
   /** 等待本轮回复结束的回调。 */
   private readonly waiters = new Map<string, ((text: string | undefined) => void)[]>()
   private listener: Promise<void> | undefined
-  private sessionID: string | undefined
-  /** 当前生成会话属于哪一天：跨天就换一个会话。 */
-  private sessionDate: string | undefined
-  private creating: Promise<string> | undefined
-  /** 同一时间只跑一个生成：全局生成会话的缓冲区不能同时承载两份素材。 */
+  /** 每个聊天当前使用的生成会话，以及它属于哪一天。 */
+  private readonly sessions = new Map<string, { sessionID: string; date: string }>()
+  /** 每个聊天正在创建的生成会话。 */
+  private readonly creating = new Map<string, Promise<string>>()
+  /** 同一时间只跑一个生成，避免同时占用多份模型上下文。 */
   private readonly mutex = new Mutex()
   /** 同一聊天同一天的生成只跑一次；两个入口同时来的时候共享同一个结果。 */
   private readonly inflight = new Map<string, Promise<string | undefined>>()
@@ -163,7 +171,7 @@ export class DiarySummarizer {
    * 而它的输入是群友可控的聊天记录，所以这个会话必须单独把工具全部摘掉。
    */
   async isSummarySession(sessionID: string): Promise<boolean> {
-    if (this.sessionID === sessionID) return true
+    if (this.activeSession(sessionID)) return true
     try {
       const info = await this.deps.ctx.session.get({ sessionID })
       return info?.metadata?.[DIARY_SUMMARY_MARKER] === true
@@ -171,6 +179,28 @@ export class DiarySummarizer {
       // 查不出来时按生成会话处理：它的输入是群友可控文本，工具必须摘掉。
       return true
     }
+  }
+
+  /** 某个会话属于哪一条聊天；不是生成会话时返回 undefined。 */
+  async chatForSession(sessionID: string): Promise<string | undefined> {
+    for (const [chat, entry] of this.sessions) {
+      if (entry.sessionID === sessionID) return chat
+    }
+    try {
+      const info = await this.deps.ctx.session.get({ sessionID })
+      const chat = info?.metadata?.[DIARY_SUMMARY_CHAT_MARKER]
+      return typeof chat === "string" && chat.length > 0 ? chat : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 这个会话是不是某个聊天正在用的生成会话。 */
+  private activeSession(sessionID: string): boolean {
+    for (const entry of this.sessions.values()) {
+      if (entry.sessionID === sessionID) return true
+    }
+    return false
   }
 
   /** 开始订阅文本事件。 */
@@ -222,7 +252,7 @@ export class DiarySummarizer {
   /** 累加模型输出的一段文本；一轮回复可能拆成多段。 */
   private push(sessionID: string, text: string): void {
     // 全局事件里夹着所有会话的输出，只留生成会话自己的。
-    if (this.sessionID !== sessionID) return
+    if (!this.activeSession(sessionID)) return
     const buffer = `${this.buffers.get(sessionID) ?? ""}${text}`
     this.buffers.set(sessionID, buffer)
   }
@@ -273,37 +303,40 @@ export class DiarySummarizer {
     })
   }
 
-  /** 取得（必要时创建）当天的生成会话。 */
-  private async ensureSession(date: string): Promise<string> {
-    if (this.sessionID && this.sessionDate === date) return this.sessionID
-    this.creating ??= this.resolveSession(date).finally(() => {
-      this.creating = undefined
+  /** 取得（必要时创建）某个聊天当天的生成会话。 */
+  private async ensureSession(chat: string, date: string): Promise<string> {
+    const current = this.sessions.get(chat)
+    if (current?.date === date) return current.sessionID
+    const pending = this.creating.get(chat)
+    if (pending) return pending
+    const created = this.resolveSession(chat, date).finally(() => {
+      this.creating.delete(chat)
     })
-    return this.creating
+    this.creating.set(chat, created)
+    return created
   }
 
   /**
-   * 解析当天的生成会话。
+   * 解析某个聊天当天的生成会话。
    *
-   * 生成会话按天换：同一个会话的上下文只增不减，跑久了会超出模型上下文。
+   * 生成会话按聊天、按天换：不同聊天的素材不能进同一个上下文，
+   * 同一个会话的上下文只增不减，跑久了会超出模型上下文。
    * 换天时新建一个会话，并把前一个删掉，不给上游留只增不减的旧会话。
    */
-  private async resolveSession(date: string): Promise<string> {
-    const stored = await this.readStoredSession()
+  private async resolveSession(chat: string, date: string): Promise<string> {
+    const stored = await this.readStoredSession(chat)
     // 还是今天的会话就接着用：同一天里的几轮生成不用重建上下文。
     if (stored?.date === date && (await this.sessionUsable(stored.sessionID))) {
-      this.sessionID = stored.sessionID
-      this.sessionDate = date
+      this.sessions.set(chat, { sessionID: stored.sessionID, date })
       return stored.sessionID
     }
     // 换天，或者存储里记的会话已经没了：前一个会话删掉，别留在上游。
     if (stored) await this.removeSession(stored.sessionID)
-    const found = await this.findSummarySession(date)
+    const found = await this.findSummarySession(chat, date)
     if (found) {
-      this.sessionID = found
-      this.sessionDate = date
-      await this.writeStoredSession(date, found)
-      this.deps.logger.info(`复用日记生成会话 ${found}`)
+      this.sessions.set(chat, { sessionID: found, date })
+      await this.writeStoredSession(chat, date, found)
+      this.deps.logger.info(`复用日记生成会话 ${found}（${chat}）`)
       return found
     }
     const created = await this.deps.ctx.session.create({
@@ -311,42 +344,37 @@ export class DiarySummarizer {
       location: this.location,
       ...(this.deps.config.agent ? { agent: this.deps.config.agent } : {}),
       ...(this.deps.config.model ? { model: this.deps.config.model } : {}),
-      metadata: { [DIARY_SUMMARY_MARKER]: true, [DIARY_SUMMARY_DATE_MARKER]: date },
+      metadata: {
+        [DIARY_SUMMARY_MARKER]: true,
+        [DIARY_SUMMARY_DATE_MARKER]: date,
+        [DIARY_SUMMARY_CHAT_MARKER]: chat,
+      },
     })
-    this.sessionID = created.id
-    this.sessionDate = date
-    await this.writeStoredSession(date, created.id)
-    this.deps.logger.info(`新建日记生成会话 ${created.id}（${date}）`)
+    this.sessions.set(chat, { sessionID: created.id, date })
+    await this.writeStoredSession(chat, date, created.id)
+    this.deps.logger.info(`新建日记生成会话 ${created.id}（${chat} ${date}）`)
     return created.id
   }
 
-  /**
-   * 读存储里记的生成会话。
-   *
-   * 旧版本记的是一串会话 ID，没有日期：那种记录一律作废，
-   * 换天时连着旧会话一起清掉。
-   */
-  private async readStoredSession(): Promise<StoredSummarySession | undefined> {
+  /** 读存储里记的生成会话；记录必须同时带会话 ID 与日期，缺一项按没有记录处理。 */
+  private async readStoredSession(chat: string): Promise<StoredSummarySession | undefined> {
     try {
-      const stored = await this.deps.ctx.storage.get(DIARY_SUMMARY_SESSION_KEY)
-      if (typeof stored === "string" && stored.length > 0) return { sessionID: stored }
+      const stored = await this.deps.ctx.storage.get(summarySessionKey(chat))
       if (!stored || typeof stored !== "object" || Array.isArray(stored)) return undefined
       const record = stored as Partial<StoredSummarySession>
       if (typeof record.sessionID !== "string" || record.sessionID.length === 0) return undefined
-      return {
-        sessionID: record.sessionID,
-        ...(typeof record.date === "string" && record.date.length > 0 ? { date: record.date } : {}),
-      }
+      if (typeof record.date !== "string" || record.date.length === 0) return undefined
+      return { sessionID: record.sessionID, date: record.date }
     } catch (error) {
       this.deps.logger.debug("读取日记生成会话失败，将新建会话", error)
       return undefined
     }
   }
 
-  /** 记下当天的生成会话。 */
-  private async writeStoredSession(date: string, sessionID: string): Promise<void> {
+  /** 记下某个聊天当天的生成会话。 */
+  private async writeStoredSession(chat: string, date: string, sessionID: string): Promise<void> {
     try {
-      await this.deps.ctx.storage.set(DIARY_SUMMARY_SESSION_KEY, { date, sessionID })
+      await this.deps.ctx.storage.set(summarySessionKey(chat), { date, sessionID })
     } catch (error) {
       this.deps.logger.warn("保存日记生成会话失败", error)
     }
@@ -372,14 +400,15 @@ export class DiarySummarizer {
     }
   }
 
-  /** 查找当天建的生成会话。 */
-  private async findSummarySession(date: string): Promise<string | undefined> {
+  /** 查找某个聊天当天建的生成会话。 */
+  private async findSummarySession(chat: string, date: string): Promise<string | undefined> {
     return await findSession(
       this.deps.ctx,
       this.location.directory,
       (session) =>
         session.metadata?.[DIARY_SUMMARY_MARKER] === true &&
-        session.metadata?.[DIARY_SUMMARY_DATE_MARKER] === date,
+        session.metadata?.[DIARY_SUMMARY_DATE_MARKER] === date &&
+        session.metadata?.[DIARY_SUMMARY_CHAT_MARKER] === chat,
       this.deps.logger,
       "查找日记生成会话失败",
     )
@@ -405,7 +434,7 @@ export class DiarySummarizer {
     }
   }
 
-  /** 真正跑生成；同一时间只允许一个生成占用全局生成会话。 */
+  /** 真正跑生成；同一时间只允许一个生成，避免同时占用多份模型上下文。 */
   private async runSummary(chat: string, date: string): Promise<string | undefined> {
     if (this.abort.signal.aborted) return undefined
     const lines = await this.deps.collector.read(chat, date)
@@ -422,7 +451,7 @@ export class DiarySummarizer {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (this.abort.signal.aborted) return undefined
       if (attempt > 0) await delay(RETRY_DELAY_MS)
-      const summary = await this.runOnce(prompt, timeoutMs, runDate)
+      const summary = await this.runOnce(chat, prompt, timeoutMs, runDate)
       if (!summary) continue
       if (this.abort.signal.aborted) return undefined
       const entry = await this.deps.store.write(chat, date, {
@@ -439,11 +468,12 @@ export class DiarySummarizer {
 
   /** 跑一轮生成；返回 undefined 表示这轮没拿到可用结果。 */
   private async runOnce(
+    chat: string,
     prompt: string,
     timeoutMs: number,
     date: string,
   ): Promise<{ title: string; body: string } | undefined> {
-    const sessionID = await this.ensureSession(date)
+    const sessionID = await this.ensureSession(chat, date)
     // 丢掉上一轮的残留文本，保证拿到的是这次提问的回复。
     this.buffers.delete(sessionID)
     try {

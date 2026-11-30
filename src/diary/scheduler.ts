@@ -5,12 +5,13 @@ import type { QQBotConfig } from "../config"
 import type { Logger } from "../logger"
 import type { OutboundMedia } from "../media-path"
 import type { QQClient } from "../naplink/client"
+import type { ChatOverrides } from "../overrides"
 import type { SendRateLimiter } from "../rate-limit"
 import type { SensitiveChecker } from "../sensitive"
 import { sendFileMessage, sendPlainMessage } from "../tools/qq"
 import type { DiaryCollector } from "./collector"
 import { dateKey } from "./format"
-import { diaryScopeChat } from "./scope"
+import { diaryScopeChats } from "./scope"
 import { readDiaryHead, type DiaryStore } from "./store"
 import type { DiarySummarizer } from "./summary"
 
@@ -30,6 +31,8 @@ export interface DiarySchedulerDeps {
   collector: DiaryCollector
   /** 自动生成。 */
   summarizer: DiarySummarizer
+  /** 会话覆盖：决定哪些聊天生成日记。 */
+  overrides: ChatOverrides
 }
 
 /**
@@ -132,7 +135,7 @@ export class DiaryScheduler {
       }
       const date = dateKey(now)
       let done = 0
-      for (const chat of this.targets()) {
+      for (const chat of await this.targets()) {
         await this.runFor(chat, date)
         done += 1
       }
@@ -141,15 +144,12 @@ export class DiaryScheduler {
     })
   }
 
-  /** 本轮要处理的目标聊天：日记只服务 owner 自己的私聊。 */
-  private targets(): ChatTarget[] {
-    const scope = diaryScopeChat(this.deps.config)
-    if (!scope) {
-      this.deps.logger.warn("没有配置 ownerQQ，日记不生成也不推送")
-      return []
-    }
-    if (!isTargetAllowed(this.deps.config.access, scope, this.deps.config.ownerQQ)) return []
-    return [scope]
+  /** 本轮要处理的目标聊天：会话覆盖里开着日记、且准入名单放行的聊天。 */
+  private async targets(): Promise<ChatTarget[]> {
+    const chats = diaryScopeChats(await this.deps.overrides.current())
+    return chats.filter((chat) =>
+      isTargetAllowed(this.deps.config.access, chat, this.deps.config.ownerQQ),
+    )
   }
 
   /** 为一个聊天生成当天的日记。 */
