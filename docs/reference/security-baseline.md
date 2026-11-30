@@ -41,13 +41,13 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 
 ## 本机落盘
 
-| 内容                   | 默认位置                                   | 说明                                                                |
-| ---------------------- | ------------------------------------------ | ------------------------------------------------------------------- |
-| 工作目录（会话上下文） | `$XDG_DATA_HOME/opencode-qq-bot/workspace` | 未设置时 `~/.local/share/...`；`botLockFile` 等状态也在附近         |
-| 日志                   | `$XDG_STATE_HOME/opencode-qq-bot/logs`     | 未设置时 `~/.local/state/...`；每行脱敏后写入                       |
-| 媒体缓存               | 工作目录下的 `media/`                      | 入站图片、文件与表情打标产物                                        |
-| 日记与素材             | 工作目录 `diary/`（`diary.path` 可改）     | 成品 `diary/<聊天>/<日期>.md`，素材 `diary/raw/<聊天>/<日期>.jsonl` |
-| 机器级锁               | 工作目录旁的锁文件                         | 同一台机器只允许一个实例消费 NapCat                                 |
+| 内容                   | 默认位置                                   | 说明                                                                                           |
+| ---------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| 工作目录（会话上下文） | `$XDG_DATA_HOME/opencode-qq-bot/workspace` | 未设置时 `~/.local/share/...`；每个聊天一个 `chats/<聊天>/` 子目录（`workspace/` 与 `media/`） |
+| 日志                   | `$XDG_STATE_HOME/opencode-qq-bot/logs`     | 未设置时 `~/.local/state/...`；每行脱敏后写入                                                  |
+| 媒体缓存               | 工作目录 `chats/<聊天>/media/`             | 入站图片与文件；全局收藏表情在 `media/`                                                        |
+| 日记与素材             | 工作目录 `diary/`（`diary.path` 可改）     | 成品 `diary/<聊天>/<日期>.md`，素材 `diary/raw/<聊天>/<日期>.jsonl`                            |
+| 机器级锁               | 工作目录旁的锁文件                         | 同一台机器只允许一个实例消费 NapCat                                                            |
 
 这些目录都不要放进仓库、网盘同步目录或公开可读路径。
 
@@ -59,7 +59,7 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 | 2   | 凭证不出 QQ：命中即整条不发，且不把凭证写进错误说明                                                                                                                                | `src/sensitive.ts`、`src/tools/qq.ts`                                                | `tests/sensitive.test.ts`、`tests/tools.test.ts`                               |
 | 3   | 群友文本伪造不出系统结构：换行、零宽字符、结构标签先净化                                                                                                                           | `src/model-view.ts`                                                                  | `tests/model-view.test.ts`                                                     |
 | 4   | 入站图片只从公网拉：连接级 IP 判定 + 端口白名单 + 不跟随跳转                                                                                                                       | `src/safe-fetch.ts`                                                                  | `tests/safe-fetch.test.ts`                                                     |
-| 5   | 出站媒体只发白名单目录（含软链接与目录边界判定）；远端地址只允许公网；member / proactive 只能取媒体目录                                                                            | `src/media-path.ts`、`src/tools/qq.ts`                                               | `tests/media-path.test.ts`、`tests/tools.test.ts`                              |
+| 5   | 出站媒体只发白名单目录（含软链接与目录边界判定）；远端地址只允许公网；member / proactive 只能取自己聊天目录与全局媒体目录                                                          | `src/media-path.ts`、`src/tools/qq.ts`                                               | `tests/media-path.test.ts`、`tests/tools.test.ts`                              |
 | 6   | 出站限流按目标隔离，超限拒绝并说明                                                                                                                                                 | `src/rate-limit.ts`                                                                  | `tests/rate-limit.test.ts`                                                     |
 | 7   | 不允许一轮里连续调用发送工具（一次调用里带多条内容不算连续调用）                                                                                                                   | `src/tools/send-guard.ts`                                                            | `tests/send-guard.test.ts`                                                     |
 | 8   | 内置 `question` 工具被拦下（TUI 弹窗会阻塞）                                                                                                                                       | `src/tools/ask-guard.ts`                                                             | `tests/ask-guard.test.ts`                                                      |
@@ -77,7 +77,7 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 | 20  | 日记与素材只落在 `diary.path` 下：日期必须合法，realpath 越界（含软链接）拒绝读写，目录 `0o700`、文件 `0o600`                                                                      | `src/diary/store.ts`、`src/diary/collector.ts`、`src/diary/paths.ts`                 | `tests/diary.test.ts`                                                          |
 | 21  | 发文件只允许白名单目录里的普通文件，软链接越界一律拒绝                                                                                                                             | `src/media-path.ts`、`src/tools/qq.ts`                                               | `tests/media-path.test.ts`、`tests/tools.test.ts`                              |
 | 22  | 日记推送前扫描文件正文（前 4KB），命中敏感信息时整条推送不发                                                                                                                       | `src/diary/scheduler.ts`、`src/diary/command.ts`                                     | `tests/diary.test.ts`                                                          |
-| 23  | 绑定的会话读不到时不重建：先在机器人工作目录里找回同一个聊天的历史会话（消息最多的那条），确实没有才新建；找回成功时绑定直接换成旧会话，不落空绑定                                 | `src/session/manager.ts`、`src/session/find.ts`                                      | `tests/session-recovery.test.ts`                                               |
+| 23  | 绑定的会话读不到时不重建：只在这个聊天的目录里找回历史会话（消息最多的那条），确实没有才新建；别的目录里的会话不会被接管；找回成功时绑定直接换成旧会话，不落空绑定                 | `src/session/manager.ts`、`src/session/find.ts`                                      | `tests/session-recovery.test.ts`                                               |
 
 已知局限（不是 bug，但改代码时要记住）：
 
