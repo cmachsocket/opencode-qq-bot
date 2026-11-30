@@ -11,6 +11,10 @@ import { PanelRuntime } from "../src/panel/runtime"
 
 const TOKEN = "panel-token-for-tests"
 
+// 模块加载时还没起过面板，这里的全局对象就是宿主的原生实现。
+const hostRequest = globalThis.Request
+const hostResponse = globalThis.Response
+
 const logger: Logger = {
   debug: () => {},
   info: () => {},
@@ -262,6 +266,26 @@ describe("面板服务的生命周期", () => {
     } finally {
       await new Promise<void>((resolve) => blocker.close(() => resolve()))
     }
+  })
+})
+
+describe("宿主全局对象", () => {
+  it("启动面板不会替换宿主的全局 Request/Response", async () => {
+    const port = await freePort()
+    await controller.applyPatch({ "panel.port": port })
+    const server = createServer(port)
+    await server.start()
+
+    // 面板和 OpenCode 宿主同进程，全局对象被换成轻量版会让宿主报
+    // "Expected a Response object, but received 'Response (lightweight)'"。
+    expect(globalThis.Request).toBe(hostRequest)
+    expect(globalThis.Response).toBe(hostResponse)
+
+    // 面板照常服务。
+    const result = await fetch(`http://127.0.0.1:${port}/api/status`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    })
+    expect(result.status).toBe(200)
   })
 })
 

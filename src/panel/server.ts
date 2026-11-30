@@ -200,7 +200,14 @@ export class PanelServer {
    */
   private async bind(app: ReturnType<typeof createPanelApp>, host: string, port: number) {
     for (let attempt = 0; ; attempt++) {
-      const server = createAdaptorServer({ fetch: app.fetch, hostname: host })
+      // 面板和 OpenCode 宿主同进程，不能劫持宿主的全局 Request/Response：
+      // @hono/node-server 默认会用轻量版替换全局对象，宿主里的原生 HTTP 路径
+      // 会因此报 "Expected a Response object, but received 'Response (lightweight)'"。
+      const server = createAdaptorServer({
+        fetch: app.fetch,
+        hostname: host,
+        overrideGlobalObjects: false,
+      })
       try {
         await new Promise<void>((resolve, reject) => {
           const onError = (error: Error) => {
