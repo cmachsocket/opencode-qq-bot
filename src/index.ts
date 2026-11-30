@@ -19,7 +19,7 @@ import { resolveHome } from "./home"
 import { claimInstance, takeHandover } from "./instance"
 import { KeepAlive } from "./keepalive"
 import { createLogger, closeLogger, defaultLogDir, flushLogger, setLogLevel } from "./logger"
-import { defaultMediaDir, OutboundMedia } from "./media-path"
+import { OutboundMedia } from "./media-path"
 import { formatModelMessage } from "./model-view"
 import { QQClient } from "./naplink/client"
 import { createHistoryProvider } from "./naplink/history"
@@ -78,6 +78,7 @@ import { FavoriteStore } from "./emoji/favorites"
 import { FavoriteIndex } from "./emoji/favorite-index"
 import { CollectionStore, RecentImages } from "./emoji/collection"
 import { EmojiLabeler } from "./emoji/label"
+import { ChatWorkspaces } from "./workspace"
 
 const RETRY_DELAY_MS = 1000
 /** 机器人连接被别的实例占用时，多久重试一次接管。 */
@@ -413,17 +414,15 @@ const initializer = {
         const client = new QQClient(config.napcat, logger)
         cleanup.add("断开 NapCat", () => client.dispose(), CleanupOrder.napcat)
         panelRuntime.client = client
-        const mediaDir = defaultMediaDir()
-        const media = await createMediaStore(logger, { root: mediaDir })
-        // 出站媒体把关：只允许工作目录、媒体目录和配置里放开的目录，远端地址只允许公网。
+        // 每个聊天各自的工作目录：会话与入站媒体都按聊天隔离，出站白名单也按角色收窄。
+        const workspaces = new ChatWorkspaces(home.directory, logger, config.media.allowedDirs)
+        await workspaces.cleanup()
+        // 机器人共用媒体目录：收藏表情这类不属于任何聊天的文件。
+        const media = await createMediaStore(logger, { root: workspaces.sharedMediaDir })
+        // 插件自己发的文件（日记等）不经过模型，按工作目录整体放行。
         const outbound = new OutboundMedia({
           workspace: home.directory,
-          allowedDirs: [home.directory, mediaDir, ...config.media.allowedDirs],
-        })
-        // 普通群成员与主动说话只允许媒体目录：模型能调 send_image 不等于能读整台机器。
-        const outboundMember = new OutboundMedia({
-          workspace: home.directory,
-          allowedDirs: [mediaDir],
+          allowedDirs: [home.directory, ...config.media.allowedDirs],
         })
         const nameCache = new Map<string, { name: string; expires: number }>()
         /** 渲染上下文：上游 API、媒体存储与昵称缓存都在这里一次性绑定。 */
@@ -431,14 +430,14 @@ const initializer = {
           api: client.api,
           target,
           logger,
-          media,
+          media: workspaces.mediaFor(target),
           names: nameCache,
           ...(selfId ? { selfId } : {}),
         })
         const history = createHistoryProvider({
           api: client.api,
           logger,
-          media,
+          mediaFor: (target) => workspaces.mediaFor(target),
           names: nameCache,
           timeZone: config.timezone,
           roleOf: (userId) => roleOf(config, userId),
@@ -534,6 +533,7 @@ const initializer = {
         const mediaCleanup = setInterval(
           () => {
             void media.cleanup()
+            void workspaces.cleanup()
           },
           60 * 60 * 1000,
         )
@@ -546,7 +546,7 @@ const initializer = {
         )
         const favoriteIndex = new FavoriteIndex(ctx.storage, logger)
         // 本机收集的表情：QQ 收藏表情写不进 NapCat，收集的动图自己存在媒体目录里。
-        const collection = new CollectionStore(ctx.storage, mediaDir, logger)
+        const collection = new CollectionStore(ctx.storage, workspaces.sharedMediaDir, logger)
         // 各聊天最近收到的图片：收藏表情时从中挑素材。
         const recentImages = new RecentImages()
         const labeler = new EmojiLabeler({ ctx, config, home, logger, media, favorites })
@@ -605,9 +605,7 @@ const initializer = {
             recentImages,
             limiter,
             sensitive,
-            outbound,
-            outboundMember,
-            media,
+            workspaces,
             diary: diaryStore,
             tracer,
             // 没有机器级锁的实例不能发送：那是别的实例的机器人。

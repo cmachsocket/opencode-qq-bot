@@ -42,7 +42,7 @@ function createProvider(api: OneBotApi, roleOf?: (userId: string) => Role) {
   return createHistoryProvider({
     api,
     logger,
-    media: {} as MediaStore,
+    mediaFor: () => ({}) as MediaStore,
     ...(roleOf ? { roleOf } : {}),
   })
 }
@@ -53,7 +53,7 @@ describe("createHistoryProvider", () => {
     const history = createHistoryProvider({
       api,
       logger,
-      media: {} as MediaStore,
+      mediaFor: () => ({}) as MediaStore,
       timeZone: "UTC",
     })
     expect((await history.fetch(group(100), { count: 20 })).text).toContain(

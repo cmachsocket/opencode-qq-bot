@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { defaultMediaDir, OutboundMedia } from "../src/media-path"
+import { OutboundMedia } from "../src/media-path"
 
 /** 建一个临时工作目录，里面放一个图片文件。 */
 async function workspace(): Promise<string> {
@@ -10,29 +10,6 @@ async function workspace(): Promise<string> {
   await writeFile(join(dir, "a.png"), "png")
   return dir
 }
-
-describe("defaultMediaDir", () => {
-  it("在工作目录下建 media", () => {
-    const previous = process.env.XDG_DATA_HOME
-    process.env.XDG_DATA_HOME = "/tmp/data"
-    try {
-      expect(defaultMediaDir()).toBe("/tmp/data/opencode-qq-bot/workspace/media")
-    } finally {
-      if (previous === undefined) delete process.env.XDG_DATA_HOME
-      else process.env.XDG_DATA_HOME = previous
-    }
-  })
-
-  it("未设置 XDG_DATA_HOME 时跟随默认工作目录", () => {
-    const previous = process.env.XDG_DATA_HOME
-    delete process.env.XDG_DATA_HOME
-    try {
-      expect(defaultMediaDir()).toMatch(/\.local\/share\/opencode-qq-bot\/workspace\/media$/)
-    } finally {
-      if (previous !== undefined) process.env.XDG_DATA_HOME = previous
-    }
-  })
-})
 
 describe("OutboundMedia", () => {
   it("allows a file inside the workspace", async () => {

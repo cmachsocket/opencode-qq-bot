@@ -59,7 +59,8 @@ const MAX_HISTORY_PAGES = 10
 export function createHistoryProvider(deps: {
   api: OneBotApi
   logger: Logger
-  media: MediaStore
+  /** 按聊天取媒体存储：每个聊天各自一个媒体目录。 */
+  mediaFor: (target: ChatTarget) => MediaStore
   names?: Map<string, { name: string; expires: number }>
   /** 时间标注使用的 IANA 时区；留空用默认时区。 */
   timeZone?: string
@@ -71,7 +72,13 @@ export function createHistoryProvider(deps: {
       const count = Math.max(0, Math.floor(options.count))
       if (count === 0) return { text: "", files: [] }
 
-      const ctx: RenderContext = { ...deps, target }
+      const ctx: RenderContext = {
+        api: deps.api,
+        logger: deps.logger,
+        target,
+        media: deps.mediaFor(target),
+        ...(deps.names ? { names: deps.names } : {}),
+      }
       const entries = options.since
         ? await fetchGap(ctx, options.since, count, options.exclude)
         : await fetchLatest(ctx, count, options.exclude)

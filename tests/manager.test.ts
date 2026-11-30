@@ -421,7 +421,7 @@ describe("SessionManager", () => {
     expect(sessionCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "QQ 私聊 200",
-        location: { directory: "/tmp" },
+        location: { directory: "/tmp/chats/private-200/workspace" },
         metadata: { qqTargetKind: "private", qqTargetId: 200 },
       }),
     )

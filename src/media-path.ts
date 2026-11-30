@@ -1,19 +1,9 @@
 import { lookup } from "node:dns/promises"
 import { realpath, stat } from "node:fs/promises"
-import { isAbsolute, join, resolve, sep } from "node:path"
+import { isAbsolute, resolve, sep } from "node:path"
 import ipaddr from "ipaddr.js"
-import { defaultHome, expandTilde } from "./home"
+import { expandTilde } from "./home"
 import { ALLOWED_PORTS } from "./safe-fetch"
-
-/**
- * 媒体目录：机器人工作目录下的 `media`。
- *
- * 工作目录由 {@link defaultHome} 固定，媒体和会话在同一棵目录树里，
- * 模型读到的相对路径与出站白名单的口径一致。
- */
-export function defaultMediaDir(): string {
-  return join(defaultHome(), "media")
-}
 
 /** 出站媒体的路径策略。 */
 export interface MediaPolicy {

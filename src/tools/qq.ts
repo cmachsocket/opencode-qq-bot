@@ -25,7 +25,6 @@ import type { Logger } from "../logger"
 import type { OutboundMedia } from "../media-path"
 import { neutralizeStructureTags, sanitizeUntrustedText } from "../model-view"
 import type { QQClient } from "../naplink/client"
-import type { MediaStore } from "../naplink/media"
 import { splitGraphemes, splitMessage, segmentDelayMs, toPlainText } from "../outbound"
 import type { RateLimitVerdict, SendRateLimiter } from "../rate-limit"
 import { modelSendScope, pluginSendScope } from "../rate-limit"
@@ -33,6 +32,7 @@ import type { SensitiveChecker } from "../sensitive"
 import type { SessionManager } from "../session/manager"
 import type { Tracer } from "../trace"
 import { softTruncate } from "../text"
+import type { ChatWorkspaces } from "../workspace"
 
 /** 工具命名空间，最终工具名为 qq_send_message 等。 */
 export const TOOL_NAMESPACE = "qq"
@@ -90,17 +90,8 @@ export interface ToolDeps {
   limiter: SendRateLimiter
   /** 出站敏感信息检查，命中时整条消息不发送。 */
   sensitive: SensitiveChecker
-  /** 出站媒体的路径与地址把关。 */
-  outbound: OutboundMedia
-  /** 入站媒体存储，供 qq_download_file 定位落盘文件。 */
-  media: MediaStore
-  /**
-   * 普通成员可用的出站媒体把关，只放开媒体目录。
-   *
-   * owner/admin 用 `outbound`（工作区 + 媒体目录 + 配置的额外目录），
-   * 其他人只能用这个收窄过的实例，避免读到工作区里的源码与配置。
-   */
-  outboundMember?: OutboundMedia
+  /** 每个聊天各自的工作目录、媒体存储与出站白名单。 */
+  workspaces: ChatWorkspaces
   /** 日记读写，供 qq_diary_* 使用；不传就不注册日记工具。 */
   diary?: DiaryStore
   /** 调用链追踪器；不传就不记追踪。 */
@@ -413,18 +404,14 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     recentImages,
     limiter,
     sensitive,
-    outbound,
-    outboundMember,
-    media,
+    workspaces,
     diary,
     tracer,
   } = deps
 
-  /** 按当前会话角色选媒体目录范围：只有 owner/admin 能碰工作区。 */
-  const mediaFor = (sessionID: string): OutboundMedia =>
-    manager.currentRole(sessionID) === "owner" || manager.currentRole(sessionID) === "admin"
-      ? outbound
-      : (outboundMember ?? outbound)
+  /** 按会话角色取这个聊天的出站媒体范围：只有 owner/admin 能碰整个工作区。 */
+  const outboundFor = (sessionID: string, target: ChatTarget): OutboundMedia =>
+    workspaces.outboundFor(target, manager.currentRole(sessionID))
 
   const requireTarget = (sessionID: string): ChatTarget | undefined => {
     const target = manager.targetForSession(sessionID)
@@ -845,7 +832,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "send_image",
       description:
-        "向当前 QQ 群聊或私聊发送图片。file 是图片来源列表（本地路径或 http(s) 地址），base64 是 base64 数据列表；两个列表合成一批图片，一条一个。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录；http(s) 地址只允许公网地址。",
+        "向当前 QQ 群聊或私聊发送图片。file 是图片来源列表（本地路径或 http(s) 地址），base64 是 base64 数据列表；两个列表合成一批图片，一条一个。本地路径：owner/admin 可取机器人工作目录、本聊天目录和配置放开的目录，普通成员只能取本聊天目录；http(s) 地址只允许公网地址。",
       input: {
         type: "object",
         properties: {
@@ -878,7 +865,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         ]
         if (sources.length === 0) return text("error: 缺少 file 或 base64")
         // 整批先校验：一条不过关就整批不发。
-        const mediaCheck = mediaFor(context.sessionID)
+        const mediaCheck = outboundFor(context.sessionID, target)
         const payloads: unknown[][] = []
         for (const source of sources) {
           const tooLarge = checkInlineSize(source, "图片")
@@ -998,6 +985,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const faces = await favorites.list()
         const rows = await favoriteIndex.sync(faces, await collection.list())
         // 整批先校验：编号有一个对不上就整批不发。
+        const mediaCheck = outboundFor(context.sessionID, target)
         const stickers: { id: number; tag: string; payload: unknown[] }[] = []
         for (const id of ids) {
           const row = rows.find((item) => item.id === id)
@@ -1012,12 +1000,12 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
           // 收藏表情的地址同样来自外部，要走和图片一致的路径与地址白名单。
           let plan
           try {
-            plan = await outbound.check(url)
+            plan = await mediaCheck.check(url)
           } catch (error) {
             return text(`error: ${error instanceof Error ? error.message : String(error)}`)
           }
           // QQ 收藏表情带 sub_type=1（KCUSTOM）；本机收集的表情不在 QQ 收藏里，按普通图片发。
-          const data: { file: string; sub_type?: number } = { file: outbound.materialize(plan) }
+          const data: { file: string; sub_type?: number } = { file: mediaCheck.materialize(plan) }
           if (!row.collected) data.sub_type = CUSTOM_FACE_SUB_TYPE
           stickers.push({ id, tag: row.tag || "未标注", payload: [{ type: "image", data }] })
         }
@@ -1035,7 +1023,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "send_record",
       description:
-        "向当前 QQ 群聊或私聊发送语音。file 是语音来源列表（本地路径、http(s) 音频地址或 base64:// 数据），一条一个。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录；http(s) 地址只允许公网地址。",
+        "向当前 QQ 群聊或私聊发送语音。file 是语音来源列表（本地路径、http(s) 音频地址或 base64:// 数据），一条一个。本地路径：owner/admin 可取机器人工作目录、本聊天目录和配置放开的目录，普通成员只能取本聊天目录；http(s) 地址只允许公网地址。",
       input: {
         type: "object",
         properties: {
@@ -1058,7 +1046,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const sources = toStringList(input.file)
         if (sources.length === 0) return text("error: 缺少 file")
         // 整批先校验：一条不过关就整批不发。
-        const mediaCheck = mediaFor(context.sessionID)
+        const mediaCheck = outboundFor(context.sessionID, target)
         const payloads: unknown[][] = []
         for (const source of sources) {
           const tooLarge = checkInlineSize(source, "语音")
@@ -1260,7 +1248,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         if (prepared.error) return prepared.error
         const id = typeof input.id === "string" ? input.id.trim().toLowerCase() : ""
         if (!/^[0-9a-f]{8,64}$/u.test(id)) return text("error: 文件 id 无效")
-        const found = await media.locate(id)
+        const found = await workspaces.mediaFor(prepared.target).locate(id)
         if (!found) return text(`error: 没有找到文件 id=${id}；可能已过期（文件保留 7 天）`)
         return text(
           `文件已保存到 ${found.path}（${found.ext}，${found.size} 字节），可以直接用 read 工具读取。`,
@@ -1410,7 +1398,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "send_file",
       description:
-        "向当前 QQ 群聊或私聊发送本地文件。file 是文件路径列表，只能是机器人允许发送的目录里的普通文件；name 是对方看到的文件名列表，与 file 一一对应，省略时用原文件名。本地路径：owner/admin 可取工作目录、媒体目录和配置放开的目录，普通成员只能取媒体目录。",
+        "向当前 QQ 群聊或私聊发送本地文件。file 是文件路径列表，只能是机器人允许发送的目录里的普通文件；name 是对方看到的文件名列表，与 file 一一对应，省略时用原文件名。本地路径：owner/admin 可取机器人工作目录、本聊天目录和配置放开的目录，普通成员只能取本聊天目录。",
       input: {
         type: "object",
         properties: {
@@ -1439,7 +1427,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         const files = toStringList(input.file)
         if (files.length === 0) return text("error: 缺少 file")
         const names = toStringSlots(input.name)
-        const mediaCheck = mediaFor(context.sessionID)
+        const mediaCheck = outboundFor(context.sessionID, target)
         // 整批先校验：一条不过关就整批不发。
         const payloads: unknown[][] = []
         for (const [index, file] of files.entries()) {

@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { Location } from "@opencode/schema"
 import { SessionMessage } from "@opencode/schema"
@@ -21,6 +22,7 @@ import { acquireStateLock, type StateLock } from "../state-lock"
 import { limitFiles, type PromptFile } from "../naplink/render"
 import type { WakeReason } from "../overrides"
 import { roleForChat, roleOf, type Role } from "../tools/policy"
+import { chatWorkspace } from "../workspace"
 import { findSessions, type ListedSession } from "./find"
 
 /** 插件存储里保存会话与目标绑定的键。 */
@@ -57,8 +59,6 @@ export const SESSION_RETIRE_COOLDOWN_MS = 10 * 60 * 1000
 const HANDOVER_WAIT_MS = 3_000
 /** 找回历史会话时最多比较几个候选。 */
 const SESSION_CANDIDATES = 5
-/** 全局找历史会话时最多翻几页。 */
-const SESSION_SEARCH_PAGES = 5
 /** 共享状态写锁被占用时最多重试几次。 */
 const PERSIST_RETRY_LIMIT = 5
 /** 第一次重试等待多久（毫秒），之后按倍数退避。 */
@@ -488,10 +488,11 @@ export class SessionManager {
     private readonly canWrite?: () => boolean,
   ) {}
 
-  /** 会话统一落在机器人工作目录，避免接管后上下文散落到别的项目。 */
-  private get location(): Location.PublicRef {
-    // 目录最初就取自 location.directory，这里只是把存储里的字符串还原成品牌类型。
-    return { directory: this.home.directory as Location.PublicRef["directory"] }
+  /** 每个聊天的会话各自落在自己的工作目录里。 */
+  private locationFor(target: ChatTarget): Location.PublicRef {
+    const { directory } = chatWorkspace(this.home.directory, target)
+    // 目录由聊天目标拼出来，这里只是把字符串还原成品牌类型。
+    return { directory: directory as Location.PublicRef["directory"] }
   }
 
   /** 载入上次运行时保存的目标与会话绑定。 */
@@ -1147,7 +1148,7 @@ export class SessionManager {
         )
         continue
       }
-      if (item.sessionID && !(await this.sessionExists(item.sessionID))) {
+      if (item.sessionID && !(await this.sessionExists(item.target, item.sessionID))) {
         this.logger.warn(
           `${targetLabel(item.target)} 交接时会话 ${item.sessionID} 已不存在，丢弃这轮状态`,
         )
@@ -2150,7 +2151,7 @@ export class SessionManager {
     // 已经失效的会话：复用时也不能再选它，否则会绑到一个不存在的会话上。
     let stale: string | undefined
     if (state.sessionID) {
-      if (await this.sessionExists(state.sessionID)) {
+      if (await this.sessionExists(target, state.sessionID)) {
         await this.applyOverride(state.sessionID, label, agent, model)
         return state.sessionID
       }
@@ -2181,7 +2182,7 @@ export class SessionManager {
 
     const created = await this.ctx.session.create({
       title: targetSessionTitle(target),
-      location: this.location,
+      location: this.locationFor(target),
       ...(agent ? { agent } : {}),
       ...(model ? { model } : {}),
       metadata: {
@@ -2249,38 +2250,17 @@ export class SessionManager {
       if (metadata["qqTargetId"] !== target.id) return false
       return session.id !== exclude
     }
-    const title = targetSessionTitle(target)
-    const byTitle = (session: ListedSession) => session.title === title && session.id !== exclude
     const collect = async (
-      directory: string | undefined,
+      directory: string,
       failure: string,
       options: { limit: number; maxPages?: number },
       match: (session: ListedSession) => boolean,
     ): Promise<ListedSession[]> =>
       await findSessions(this.ctx, directory, match, this.logger, failure, options)
-    const inWorkspace = await collect(
-      this.location.directory,
-      `查找历史会话失败 ${targetLabel(target)}`,
-      { limit: SESSION_CANDIDATES },
-      byMetadata,
-    )
-    if (inWorkspace.length > 0) return inWorkspace
-    const titled = await collect(
-      this.location.directory,
-      `查找历史会话失败 ${targetLabel(target)}`,
-      { limit: SESSION_CANDIDATES },
-      byTitle,
-    )
-    if (titled.length > 0) return titled
-    // 工作目录里没有：老版本把会话建在项目目录里，再全局找一次。
-    // 跨目录只认标记：标记带群号与私聊号，不会认错人。
     return await collect(
-      undefined,
-      `全局查找历史会话失败 ${targetLabel(target)}`,
-      {
-        limit: SESSION_CANDIDATES,
-        maxPages: SESSION_SEARCH_PAGES,
-      },
+      this.locationFor(target).directory,
+      `查找历史会话失败 ${targetLabel(target)}`,
+      { limit: SESSION_CANDIDATES },
       byMetadata,
     )
   }
@@ -2344,17 +2324,24 @@ export class SessionManager {
     this.appliedOverrides.set(sessionID, { agent, model })
   }
 
-  /** 确认恢复的会话仍然存在，避免陈旧绑定让每条消息都失败。 */
-  private async sessionExists(sessionID: string): Promise<boolean> {
+  /** 确认绑定仍存在，并且确实属于这个聊天的工作目录。 */
+  private async sessionExists(target: ChatTarget, sessionID: string): Promise<boolean> {
     if (this.verifiedSessions.has(sessionID)) return true
+    const directory = this.locationFor(target).directory
     try {
-      await this.ctx.session.get({ sessionID })
+      const info = await this.ctx.session.get({ sessionID })
+      const actual = (info as { location?: { directory?: unknown } }).location?.directory
+      // 旧布局里的会话不在聊天目录下：不做兼容，按过期绑定处理。
+      if (typeof actual === "string" && resolve(actual) !== resolve(directory)) {
+        this.logger.warn(`会话 ${sessionID} 不在 ${targetLabel(target)} 的工作目录，将重新建立绑定`)
+        return false
+      }
       this.verifiedSessions.add(sessionID)
       return true
     } catch (error) {
       // 直查只认 sessionID，列表查询才按目录过滤：两种口径不一致时，
       // 明明还在的会话会被当成已删除。直查失败后再按目录确认一次。
-      if (await this.sessionInDirectory(sessionID)) {
+      if (await this.sessionInDirectory(target, sessionID)) {
         this.logger.warn(`会话 ${sessionID} 直查失败，但目录列表里仍然存在，继续沿用`)
         this.verifiedSessions.add(sessionID)
         return true
@@ -2364,11 +2351,11 @@ export class SessionManager {
     }
   }
 
-  /** 会话是否还在机器人的工作目录里；直查口径不一致时的兜底判断。 */
-  private async sessionInDirectory(sessionID: string): Promise<boolean> {
+  /** 会话是否还在这个聊天的工作目录里；直查口径不一致时的兜底判断。 */
+  private async sessionInDirectory(target: ChatTarget, sessionID: string): Promise<boolean> {
     const found = await findSessions(
       this.ctx,
-      this.location.directory,
+      this.locationFor(target).directory,
       (session) => session.id === sessionID,
       this.logger,
       `查找会话 ${sessionID} 失败`,

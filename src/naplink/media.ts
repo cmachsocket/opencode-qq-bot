@@ -3,7 +3,6 @@ import { access, mkdir, readdir, stat, unlink, writeFile } from "node:fs/promise
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { Logger } from "../logger"
-import { defaultMediaDir } from "../media-path"
 import { type SafeFetcher, safeFetchBytes } from "../safe-fetch"
 import { truncateForLog } from "../text"
 
@@ -366,13 +365,12 @@ export class MediaStore {
   }
 }
 
-/** 创建默认的临时图片存储，并立即清理一次过期文件。 */
+/** 创建媒体存储，并立即清理一次过期文件。 */
 export async function createMediaStore(
   logger: Logger,
-  options: { root?: string; ttlMs?: number; fetcher?: SafeFetcher } = {},
+  options: { root: string; ttlMs?: number; fetcher?: SafeFetcher },
 ): Promise<MediaStore> {
-  const root = options.root ?? defaultMediaDir()
-  const store = new MediaStore(root, logger, options.ttlMs, options.fetcher)
+  const store = new MediaStore(options.root, logger, options.ttlMs, options.fetcher)
   await store.cleanup()
   return store
 }

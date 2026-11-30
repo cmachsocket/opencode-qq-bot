@@ -12,13 +12,12 @@ import { CollectionStore, type CollectionStorage, RecentImages } from "../src/em
 import type { CustomFace } from "../src/emoji/favorites"
 import { FavoriteIndex, type IndexStorage } from "../src/emoji/favorite-index"
 import type { Logger } from "../src/logger"
-import { OutboundMedia } from "../src/media-path"
 import type { QQClient } from "../src/naplink/client"
-import { createMediaStore } from "../src/naplink/media"
 import { SendRateLimiter } from "../src/rate-limit"
 import { SensitiveChecker } from "../src/sensitive"
 import type { SessionManager } from "../src/session/manager"
 import { Tracer } from "../src/trace"
+import { ChatWorkspaces } from "../src/workspace"
 import { accessConfig } from "./fixtures"
 
 interface ToolDefinition {
@@ -53,6 +52,7 @@ interface Harness {
   recentImages: RecentImages
   /** 入站媒体存储，供文件读取工具使用。 */
   media: import("../src/naplink/media").MediaStore
+  workspaces: ChatWorkspaces
   /** 临时工作目录，媒体文件都放在这里。 */
   workspace: string
 }
@@ -173,12 +173,7 @@ async function createHarness(
   for (const name of ["a.png", "b.png", "a.amr"]) {
     await writeFile(join(workspace, name), "media")
   }
-  const outbound = new OutboundMedia({ workspace, allowedDirs: [workspace] })
-  // 成员档位只能碰媒体目录；测试里给它一个独立目录，方便验证路径收窄。
-  const memberDir = join(workspace, "member-media")
-  await mkdir(memberDir, { recursive: true })
-  await writeFile(join(memberDir, "shared.png"), "media")
-  const outboundMember = new OutboundMedia({ workspace: memberDir, allowedDirs: [memberDir] })
+  const workspaces = new ChatWorkspaces(workspace, logger as unknown as Logger)
   const diary = new DiaryStore({
     root: join(workspace, "diary"),
     logger: logger as unknown as Logger,
@@ -195,9 +190,7 @@ async function createHarness(
     logger as unknown as Logger,
   )
   const recentImages = new RecentImages()
-  const media = await createMediaStore(logger as unknown as Logger, {
-    root: join(workspace, "media"),
-  })
+  const media = workspaces.mediaFor(target ?? group(100))
 
   await registerTools({
     ctx,
@@ -215,9 +208,7 @@ async function createHarness(
     recentImages,
     limiter: new SendRateLimiter(config.rateLimit),
     sensitive: new SensitiveChecker({ enabled: config.sensitive.enabled }),
-    outbound,
-    outboundMember,
-    media,
+    workspaces,
     tracer,
     canSend,
     diary,
@@ -233,6 +224,7 @@ async function createHarness(
     collection,
     recentImages,
     media,
+    workspaces,
     workspace,
   }
 }
@@ -575,7 +567,7 @@ describe("registerTools", () => {
   })
 
   it("lets members send media only from the media directory", async () => {
-    const { tools, api, manager, workspace } = await createHarness()
+    const { tools, api, manager, workspaces, workspace } = await createHarness()
     manager.currentRole.mockReturnValue("member")
     await expect(
       tools
@@ -584,7 +576,9 @@ describe("registerTools", () => {
     ).rejects.toThrow("不在允许的目录内")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
 
-    const media = join(workspace, "member-media", "shared.png")
+    const media = join(workspaces.for(group(100)).mediaDir, "shared.png")
+    await mkdir(join(workspaces.for(group(100)).mediaDir), { recursive: true })
+    await writeFile(media, "media")
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_image`)
       ?.execute({ file: [media] }, context)

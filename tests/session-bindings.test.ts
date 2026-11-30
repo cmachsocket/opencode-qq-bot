@@ -18,6 +18,9 @@ const logger: Logger = {
 
 const group = (id: number): ChatTarget => ({ kind: "group", id })
 
+/** 聊天 100 的独立工作目录。 */
+const CHAT_DIR = "/tmp/chats/group-100/workspace"
+
 /** 存储里的一条绑定：会话与写入版本。 */
 interface StoredBinding {
   sessionID: string
@@ -90,7 +93,7 @@ function createWorld() {
       sessions.add(id)
       listed.unshift({
         id,
-        directory: "/tmp",
+        directory: CHAT_DIR,
         metadata: { qqTargetKind: "group", qqTargetId: 100 },
       })
       return { id }
@@ -296,7 +299,7 @@ describe("绑定表本身", () => {
     const world = createWorld()
     world.addSession({
       id: "ses_previous",
-      directory: "/tmp",
+      directory: CHAT_DIR,
       metadata: { qqTargetKind: "group", qqTargetId: 100 },
     })
 
@@ -305,9 +308,9 @@ describe("绑定表本身", () => {
     expect(one.sessionCreate).not.toHaveBeenCalled()
   })
 
-  it("工作目录里没有时按标记全局找回老会话", async () => {
+  it("别的目录里的会话不会被接管", async () => {
     const world = createWorld()
-    // 老版本把会话建在项目目录里，不在工作目录中。
+    // 每个聊天的会话都在自己的目录里：旧目录里的同名会话不再认。
     world.addSession({
       id: "ses_in_project",
       directory: "/project",
@@ -315,18 +318,18 @@ describe("绑定表本身", () => {
     })
 
     const one = world.createInstance("one")
-    expect(await one.manager.ensureSession(group(100))).toBe("ses_in_project")
-    expect(one.sessionCreate).not.toHaveBeenCalled()
+    expect(await one.manager.ensureSession(group(100))).toBe("one-1")
+    expect(one.sessionCreate).toHaveBeenCalled()
   })
 
-  it("没有标记的老会话按标题找回", async () => {
+  it("聊天目录里没有标记的会话不会被接管", async () => {
     const world = createWorld()
-    // 工作目录里没标记的老会话：按标题认，标题只在本工作目录里算数。
-    world.addSession({ id: "ses_legacy", directory: "/tmp", title: "QQ 群 100" })
+    // 标题是用户能改的，不再用来认会话；只认聊天标记。
+    world.addSession({ id: "ses_legacy", directory: CHAT_DIR, title: "QQ 群 100" })
 
     const one = world.createInstance("one")
-    expect(await one.manager.ensureSession(group(100))).toBe("ses_legacy")
-    expect(one.sessionCreate).not.toHaveBeenCalled()
+    expect(await one.manager.ensureSession(group(100))).toBe("one-1")
+    expect(one.sessionCreate).toHaveBeenCalled()
   })
 
   it("别的目录里只对上标题的会话不会被接管", async () => {
@@ -357,10 +360,10 @@ describe("绑定表本身", () => {
 
   it("有标记的会话优先于只对上标题的会话", async () => {
     const world = createWorld()
-    world.addSession({ id: "ses_legacy", directory: "/tmp", title: "QQ 群 100" })
+    world.addSession({ id: "ses_legacy", directory: CHAT_DIR, title: "QQ 群 100" })
     world.addSession({
       id: "ses_marked",
-      directory: "/tmp",
+      directory: CHAT_DIR,
       metadata: { qqTargetKind: "group", qqTargetId: 100 },
     })
 

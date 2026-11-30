@@ -674,7 +674,7 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     group: "media",
     type: "stringList",
     label: "额外允许的媒体目录",
-    description: "除工作目录与媒体目录外，额外放开可发送媒体的目录",
+    description: "除工作目录与聊天目录外，额外放开可发送媒体的目录",
     default: [],
   },
 
