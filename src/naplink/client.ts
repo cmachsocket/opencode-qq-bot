@@ -25,10 +25,12 @@ interface MediaFileLike {
   url?: unknown
 }
 
-/** 补全直链时的上下文：私聊文件要用对端 QQ 号换链接。 */
+/** 补全直链时的上下文：文件链接要带上会话对端，普通 `get_file` 拿不到。 */
 export interface HydrateOptions {
-  /** 私聊对端 QQ 号；群聊与其它场景不传。 */
+  /** 私聊对端 QQ 号。 */
   privateUserId?: number | string
+  /** 群号。 */
+  groupId?: number | string
 }
 
 function isMediaSegmentType(type: string): type is MediaSegmentType {
@@ -76,7 +78,7 @@ export async function hydrateSegment(
   if (/^(file|base64|data):/i.test(fileId)) return
 
   try {
-    // 私聊文件的直链要拿对端 QQ 号与 file_id 去换，普通 get_file 拿不到。
+    // 文件的直链要拿会话对端与 file_id 去换，普通 get_file 拿不到。
     if (segment.type === "file" && options.privateUserId) {
       try {
         const shared = (await api.raw.get_private_file_url({
@@ -90,6 +92,22 @@ export async function hydrateSegment(
         }
       } catch (error) {
         logger.debug(`换私聊文件链接失败 user=${options.privateUserId} file=${fileId}`, error)
+      }
+    } else if (segment.type === "file" && options.groupId) {
+      try {
+        const busid = (data as { busid?: unknown }).busid
+        const shared = (await api.getGroupFileUrl(
+          options.groupId,
+          fileId,
+          typeof busid === "number" ? busid : undefined,
+        )) as (MediaFileLike & { data?: MediaFileLike }) | undefined
+        const sharedUrl = pickRemoteUrl(shared?.url, shared?.file, shared?.data?.url)
+        if (sharedUrl) {
+          data.url = sharedUrl
+          return
+        }
+      } catch (error) {
+        logger.debug(`换群文件链接失败 group=${options.groupId} file=${fileId}`, error)
       }
     }
     const file = (await api.getFile(fileId)) as MediaFileLike | undefined

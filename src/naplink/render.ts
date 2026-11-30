@@ -363,11 +363,11 @@ function describeSegment(segment: Segment): string | undefined {
   }
 }
 
-/**
- * 补全直链时的上下文：私聊文件要用对端 QQ 号换链接，群聊不需要。
- */
-function hydrateOptions(ctx: RenderContext): { privateUserId: number } | undefined {
-  return ctx.target.kind === "private" ? { privateUserId: ctx.target.id } : undefined
+/** 补全直链时的上下文：按会话类型带上对端号码。 */
+function hydrateOptions(ctx: RenderContext): { privateUserId?: number; groupId?: number } {
+  return ctx.target.kind === "private"
+    ? { privateUserId: ctx.target.id }
+    : { groupId: ctx.target.id }
 }
 
 /**

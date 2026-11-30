@@ -15,6 +15,7 @@ function makeApi(overrides: Record<string, unknown> = {}): OneBotApi {
     getFile: vi.fn(async () => ({ file: LOCAL_PATH, url: CDN_URL })),
     getImage: vi.fn(async () => ({ file: LOCAL_PATH, url: CDN_URL })),
     getRecord: vi.fn(async () => ({ file: LOCAL_PATH, url: "https://cdn.example.com/a.mp3" })),
+    getGroupFileUrl: vi.fn(async () => ({ url: "https://cdn.example.com/group.bin" })),
     raw: {
       get_private_file_url: vi.fn(async () => ({ url: "https://cdn.example.com/private.bin" })),
     },
@@ -147,7 +148,36 @@ describe("hydrateSegment", () => {
     expect(logger.debug).toHaveBeenCalled()
   })
 
-  it("keeps using get_file for group files", async () => {
+  it("swaps a group file link with the group number and file id", async () => {
+    const api = makeApi()
+    const segment = {
+      type: "file",
+      data: { file: "报告.pdf", file_id: "fid-1", busid: 102 },
+    } as unknown as MessageSegment
+    await hydrateSegment(api, segment, makeLogger(), { groupId: 100 })
+    expect(api.getGroupFileUrl).toHaveBeenCalledWith(100, "fid-1", 102)
+    expect(api.getFile).not.toHaveBeenCalled()
+    expect(segmentData(segment).url).toBe("https://cdn.example.com/group.bin")
+  })
+
+  it("falls back to get_file when the group link exchange fails", async () => {
+    const logger = makeLogger()
+    const api = makeApi({
+      getGroupFileUrl: vi.fn(async () => {
+        throw new Error("boom")
+      }),
+    })
+    const segment = {
+      type: "file",
+      data: { file: "报告.pdf", file_id: "fid-1" },
+    } as unknown as MessageSegment
+    await hydrateSegment(api, segment, logger, { groupId: 100 })
+    expect(api.getFile).toHaveBeenCalledWith("fid-1")
+    expect(segmentData(segment).url).toBe(CDN_URL)
+    expect(logger.debug).toHaveBeenCalled()
+  })
+
+  it("keeps using get_file when no chat context is given", async () => {
     const api = makeApi()
     const segment = {
       type: "file",
@@ -155,6 +185,7 @@ describe("hydrateSegment", () => {
     } as unknown as MessageSegment
     await hydrateSegment(api, segment, makeLogger())
     expect(api.raw.get_private_file_url).not.toHaveBeenCalled()
+    expect(api.getGroupFileUrl).not.toHaveBeenCalled()
     expect(api.getFile).toHaveBeenCalledWith("fid-1")
   })
 })
