@@ -110,6 +110,8 @@ export interface ChatOverride {
   "proactive.enabled"?: boolean
   /** 主动说话的触发概率。 */
   "proactive.startProbability"?: number
+  /** 是否给这个聊天生成日记。 */
+  "diary.enabled"?: boolean
   /** 私聊的消息收集窗口（毫秒）。 */
   "collect.privateMs"?: number
   /** 群聊的消息收集窗口（毫秒）。 */

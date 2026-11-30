@@ -30,8 +30,9 @@
     { path: "wake", label: "唤醒方式", hint: "all / mention / prefix / none" },
     { path: "wake.prefixes", label: "唤醒前缀", hint: "wake 为 prefix 时用，留空表示不覆盖" },
     { path: "wake.ignorePrefixes", label: "忽略前缀", hint: "命中即整条不理，留空表示跟随全局" },
-    { path: "proactive.enabled", label: "主动说话", hint: "留空表示跟随全局白名单" },
+    { path: "proactive.enabled", label: "主动说话", hint: "留空表示不参与，选中是才参与" },
     { path: "proactive.startProbability", label: "主动概率", hint: "0 到 1 之间的数字" },
+    { path: "diary.enabled", label: "日记", hint: "留空表示不生成，选中是才生成" },
     { path: "collect.privateMs", label: "私聊收集窗口（毫秒）", hint: "留空表示跟随全局，0 表示立即回复" },
     { path: "collect.groupMs", label: "群聊收集窗口（毫秒）", hint: "留空表示跟随全局，0 表示立即回复" },
     { path: "profile", label: "工具配置档", hint: "该聊天使用的工具配置档名，留空表示跟随默认" },
@@ -128,6 +129,8 @@
         override?.["proactive.startProbability"] === undefined
           ? ""
           : String(override["proactive.startProbability"]),
+      "diary.enabled":
+        override?.["diary.enabled"] === undefined ? "" : String(override["diary.enabled"]),
       "collect.privateMs":
         override?.["collect.privateMs"] === undefined
           ? ""
@@ -160,6 +163,7 @@
       "wake.ignorePrefixes": [],
       "proactive.enabled": "",
       "proactive.startProbability": "",
+      "diary.enabled": "",
       "collect.privateMs": "",
       "collect.groupMs": "",
       profile: "",
@@ -185,7 +189,7 @@
       const list = listValue(value)
       return list.length > 0 ? list : null
     }
-    if (path === "proactive.enabled") {
+    if (path === "proactive.enabled" || path === "diary.enabled") {
       if (value === "true") return true
       if (value === "false") return false
       return null
@@ -369,6 +373,7 @@
               <Table.Head>忽略前缀</Table.Head>
               <Table.Head>主动</Table.Head>
               <Table.Head>概率</Table.Head>
+              <Table.Head>日记</Table.Head>
               <Table.Head>收集</Table.Head>
               <Table.Head>配置档</Table.Head>
               <Table.Head>agent</Table.Head>
@@ -392,6 +397,13 @@
                       : "关"}
                 </Table.Cell>
                 <Table.Cell>{summary(override["proactive.startProbability"])}</Table.Cell>
+                <Table.Cell>
+                  {override["diary.enabled"] === undefined
+                    ? "默认"
+                    : override["diary.enabled"]
+                      ? "开"
+                      : "关"}
+                </Table.Cell>
                 <Table.Cell class="text-xs">{collectSummary(override)}</Table.Cell>
                 <Table.Cell class="text-xs">{summary(override.profile)}</Table.Cell>
                 <Table.Cell class="text-xs">{summary(override.agent)}</Table.Cell>
@@ -472,7 +484,7 @@
                   placeholder="输入前缀后回车"
                   onchange={(next) => (draft[field.path] = next)}
                 />
-              {:else if field.path === "proactive.enabled"}
+              {:else if field.path === "proactive.enabled" || field.path === "diary.enabled"}
                 <Select.Root
                   type="single"
                   value={String(draft[field.path] ?? "") === "" ? EMPTY_CHOICE : String(draft[field.path])}
@@ -480,12 +492,12 @@
                     (draft[field.path] = next === EMPTY_CHOICE ? "" : (next ?? ""))}
                 >
                   <Select.Trigger id={`chat-${field.path}`} class="w-full">
-                    <Select.Value placeholder="跟随默认" />
+                    <Select.Value placeholder="不参与" />
                   </Select.Trigger>
                   <Select.Content>
-                    <Select.Item value={EMPTY_CHOICE}>跟随默认</Select.Item>
-                    <Select.Item value="true">允许</Select.Item>
-                    <Select.Item value="false">不允许</Select.Item>
+                    <Select.Item value={EMPTY_CHOICE}>不参与</Select.Item>
+                    <Select.Item value="true">开</Select.Item>
+                    <Select.Item value="false">关</Select.Item>
                   </Select.Content>
                 </Select.Root>
               {:else if field.path === "profile"}

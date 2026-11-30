@@ -67,6 +67,7 @@ const CHAT_OVERRIDE_FIELDS = [
   "wake.ignorePrefixes",
   "proactive.enabled",
   "proactive.startProbability",
+  "diary.enabled",
   "collect.privateMs",
   "collect.groupMs",
   "agent",
