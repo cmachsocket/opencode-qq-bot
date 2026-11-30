@@ -51,18 +51,18 @@
 AstrBot 自己充当 agent runtime（44 个 provider、工具循环、OS 沙箱、向量库 + BM25、上下文压缩、面板）。
 它的多数能力属于 OpenCode 职责，因此这里只列**落在 QQ 生命周期管理上**的增量。
 
-| #   | 条目                | 状态         | 落点                                           | 备注                                                                            |
-| --- | ------------------- | ------------ | ---------------------------------------------- | ------------------------------------------------------------------------------- |
-| A1  | 限流缺 `stall` 一档 | **已实现**   | `src/rate-limit.ts`                            | `rateLimit.stall` 只让每分钟窗口睡到窗口结束再发，每小时上限仍然直接拒绝        |
-| A2  | 唤醒判定过简        | **已实现**   | `src/overrides.ts`、`src/naplink/render.ts`    | 全局 `wake.*` 策略 + 每会话覆盖；忽略 @all、群内首段 @别人不唤醒、回复自己必回  |
-| A3  | 白名单只有 allow    | **部分实现** | `src/access.ts`                                | 已有 allow / deny 双列表与 owner / 管理员角色；群管理员分级未做                 |
-| B1  | 分段回复节奏固定    | **已实现**   | `src/tools/qq.ts`、`src/outbound.ts`           | `reply.*`：随机段间隔、单段 150 字、超 1500 字自动转合并转发                    |
-| B2  | 群消息历史不落库    | **待商讨**   | `src/naplink/history.ts`                       | 依赖 B2「分对象记忆存储」的结论；落库 = 新增一份数据留存面                      |
-| B3  | 主动回复策略简陋    | **已实现**   | `src/overrides.ts`、`src/session/proactive.ts` | 白名单 `proactive.allowGroups` / `allowUsers` + 每会话 `proactiveProbability`   |
-| B4  | 失败文案不可配      | **待实现**   | `src/session/manager.ts`                       | 兜底已实现，文案硬编码                                                          |
-| C1  | 无调用链追踪        | **已实现**   | `src/trace.ts`                                 | `trace_id` / `span_id` 贯穿事件接收 → 模型起跑 → 模型处理 → 出站回复            |
-| C2  | 配置写入无原子性    | **待实现**   | `src/config.ts`                                | 配置文件只读，没有写入路径；运行状态走 `ctx.storage.set`，未做临时文件 + rename |
-| C3  | 面板 API 无契约真源 | **待实现**   | —                                              | 面板尚未开工，开工时的做法参照                                                  |
+| #   | 条目                | 状态         | 落点                                           | 备注                                                                                    |
+| --- | ------------------- | ------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| A1  | 限流缺 `stall` 一档 | **已实现**   | `src/rate-limit.ts`                            | `rateLimit.stall` 只让每分钟窗口睡到窗口结束再发，每小时上限仍然直接拒绝                |
+| A2  | 唤醒判定过简        | **已实现**   | `src/overrides.ts`、`src/naplink/render.ts`    | 全局 `wake.*` 策略 + 每会话覆盖；忽略 @all、群内首段 @别人不唤醒、回复自己必回          |
+| A3  | 白名单只有 allow    | **部分实现** | `src/access.ts`                                | 已有 allow / deny 双列表与 owner / 管理员角色；群管理员分级未做                         |
+| B1  | 分段回复节奏固定    | **已实现**   | `src/tools/qq.ts`、`src/outbound.ts`           | `reply.*`：随机段间隔、单段 150 字、超 1500 字自动转合并转发                            |
+| B2  | 群消息历史不落库    | **待商讨**   | `src/naplink/history.ts`                       | 依赖 B2「分对象记忆存储」的结论；落库 = 新增一份数据留存面                              |
+| B3  | 主动回复策略简陋    | **已实现**   | `src/overrides.ts`、`src/session/proactive.ts` | 会话覆盖里的 `proactive.enabled` 圈定哪些聊天参与 + 每会话 `proactive.startProbability` |
+| B4  | 失败文案不可配      | **待实现**   | `src/session/manager.ts`                       | 兜底已实现，文案硬编码                                                                  |
+| C1  | 无调用链追踪        | **已实现**   | `src/trace.ts`                                 | `trace_id` / `span_id` 贯穿事件接收 → 模型起跑 → 模型处理 → 出站回复                    |
+| C2  | 配置写入无原子性    | **待实现**   | `src/config.ts`                                | 配置文件只读，没有写入路径；运行状态走 `ctx.storage.set`，未做临时文件 + rename         |
+| C3  | 面板 API 无契约真源 | **待实现**   | —                                              | 面板尚未开工，开工时的做法参照                                                          |
 
 ---
 
@@ -83,8 +83,6 @@ AstrBot 自己充当 agent runtime（44 个 provider、工具循环、OS 沙箱�
 | `reply.maxDelayMs`            | `0`                           | `QQ_REPLY_MAX_DELAY_MS`            | AstrBot B1 |
 | `reply.segmentChars`          | `150`                         | `QQ_REPLY_SEGMENT_CHARS`           | AstrBot B1 |
 | `reply.forwardThresholdChars` | `1500`                        | `QQ_REPLY_FORWARD_THRESHOLD_CHARS` | AstrBot B1 |
-| `proactive.allowGroups`       | `[]`（不限制）                | `QQ_PROACTIVE_ALLOW_GROUPS`        | AstrBot B3 |
-| `proactive.allowUsers`        | `[]`（不限制）                | `QQ_PROACTIVE_ALLOW_USERS`         | AstrBot B3 |
 | `trace.enabled`               | `true`                        | `QQ_TRACE_ENABLED`                 | AstrBot C1 |
 | `trace.dir`                   | `""`（与日志同目录）          | `QQ_TRACE_DIR`                     | AstrBot C1 |
 | `trace.maxSizeMb`             | `80`                          | `QQ_TRACE_MAX_SIZE_MB`             | AstrBot C1 |

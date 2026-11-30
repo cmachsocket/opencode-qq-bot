@@ -135,9 +135,9 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 | `qq_fetch_ptt_text`        | 转写当前聊天最近收到的语音                                                                                     |
 | `qq_get_login_info`        | 机器人自己的 QQ 号与昵称（要求当前会话已绑定 QQ 聊天）                                                         |
 | `qq_send_file`             | 发文件，`file` 传路径列表，只能发白名单目录里的普通文件；member / proactive 只能取媒体目录                     |
-| `qq_diary_write`           | 写日记，`content` 正文，`date` 省略即今天，`title` 标题；仅 owner 私聊                                         |
-| `qq_diary_read`            | 读日记，`date` 省略即最近一篇；仅 owner 私聊                                                                   |
-| `qq_diary_list`            | 列日记，`days` 默认最近 7 篇，只列日期与标题；仅 owner 私聊                                                    |
+| `qq_diary_write`           | 写日记，`content` 正文，`date` 省略即今天，`title` 标题；仅 owner，且该聊天已开启日记                          |
+| `qq_diary_read`            | 读日记，`date` 省略即最近一篇；仅 owner，且该聊天已开启日记                                                    |
+| `qq_diary_list`            | 列日记，`days` 默认最近 7 篇，只列日期与标题；仅 owner，且该聊天已开启日记                                     |
 
 发送类工具（消息、图片、语音、收藏表情、转发、戳一戳）成功后都算本轮已回复，不会再触发补发提醒。
 要分多条发，把多条内容放进同一次调用的列表参数里（`content` / `file` / `id` 都是列表），一次发完。
@@ -166,17 +166,17 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 
 ## 会话覆盖
 
-每个群 / 私聊可以单独改唤醒方式、要不要主动说话、消息收集窗口、用哪个 agent / 模型 / 角色设定，
+每个群 / 私聊可以单独改唤醒方式、要不要主动说话、要不要记日记、消息收集窗口、用哪个 agent / 模型 / 角色设定，
 配置写在机器人工作目录的 `chat-overrides.json`（`chatOverridesPath` 可改路径，文件不存在时启动会把随包示例复制过去）：
 
 ```json
 {
   "chats": {
-    "group:100": { "wake": "mention" },
+    "group:100": { "wake": "mention", "diary.enabled": true },
     "group:200": {
       "wake": "prefix",
       "wake.prefixes": ["bot,"],
-      "proactive.enabled": false,
+      "proactive.enabled": true,
       "collect.groupMs": 30000
     },
     "private:300": {
@@ -193,7 +193,8 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 | `wake`                       | `all` / `mention` / `prefix` / `none` | 群里什么时候必须回复，默认 `mention`         |
 | `wake.prefixes`              | 字符串数组                            | `wake` 为 `prefix` 时的唤醒前缀，命中即必回  |
 | `wake.ignorePrefixes`        | 字符串数组                            | 忽略前缀，命中即整条不理，不回复也不进上下文 |
-| `proactive.enabled`          | 布尔                                  | `false` 表示这个聊天不主动开口               |
+| `proactive.enabled`          | 布尔                                  | `true` 才让这个聊天参与主动说话，不写不参与  |
+| `diary.enabled`              | 布尔                                  | `true` 才为这个聊天生成日记，不写不生成      |
 | `proactive.startProbability` | 0 到 1                                | 这个聊天单次心跳的触发概率，不写时用全局公式 |
 | `collect.privateMs`          | 毫秒（≥ 0）                           | 这个私聊的消息收集窗口，`0` 表示立即回复     |
 | `collect.groupMs`            | 毫秒（≥ 0）                           | 这个群聊的消息收集窗口，`0` 表示立即回复     |
@@ -202,13 +203,14 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 | `soulPath`                   | 文件或目录路径                        | 覆盖这个聊天使用的角色设定文件               |
 | `soulName`                   | 文件名                                | 覆盖这个聊天使用的角色设定文件名             |
 
-- 会话字段与全局配置项同名：`wake.prefixes`、`wake.ignorePrefixes`、`proactive.enabled`、
-  `soulPath` / `soulName` 在两边含义一致，没写的继续用全局值。
+- 会话字段与全局配置项同名：`wake.prefixes`、`wake.ignorePrefixes`、`proactive.startProbability`、
+  `soulPath` / `soulName` 在两边含义一致，没写的继续用全局值；`proactive.enabled` 与 `diary.enabled`
+  是例外，没写就表示该聊天不参与。
 - `wake` 只作用于群聊，私聊永远回复：`all` 每条都必回，`mention` 被 @ 才必回，
   `prefix` 命中前缀才必回（被 @ 同样必回），`none` 这个群完全不理。
 - `wake.ignorePrefixes` 群聊私聊都算：消息以这些前缀开头就整条丢掉，模型看不到它，
   比被 @ 机器人还优先；机器人自己的管理命令不受影响。
-- 必回与不必回都会写进提示词，模型知道这轮该不该说话；`/status` 会列出每个聊天当前的唤醒方式与主动说话开关。
+- 必回与不必回都会写进提示词，模型知道这轮该不该说话；`/status` 会列出每个聊天当前的唤醒方式、主动说话与日记开关。
 - 改完下一轮生效；单个字段写错只忽略这一项并告警，整个文件解析失败会沿用上一份。
 
 详见 [docs/guide/configuration.md](docs/guide/configuration.md#会话覆盖)。也可以在面板的「会话覆盖」页直接改。
@@ -236,19 +238,19 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 QQ 侧只在 owner 与管理员自己的私聊里生效，群里和其他人的私聊不会触发；
 TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 
-| 命令                               | 作用                                                                                          |
-| ---------------------------------- | --------------------------------------------------------------------------------------------- |
-| `/help`                            | 命令说明                                                                                      |
-| `/status`                          | 各聊天的会话、队列与重试状态                                                                  |
-| `/reset`                           | 列出放行名单里的聊天及各自的重置命令                                                          |
-| `/reset group:123`                 | 打断执行中的回合并删除该聊天的会话，下一条消息重新开始；名单外目标拒绝                        |
-| `/stop`                            | 打断所有正在执行的回合并丢掉排队消息，会话与历史保留                                          |
-| `/stop group:123`                  | 只打断指定聊天的回合；名单外目标拒绝                                                          |
-| `/compact`                         | 列出可以压缩上下文的聊天                                                                      |
-| `/compact group:123`               | 让上游压缩该聊天的上下文；聊天正在执行时先 `/stop` 再压缩                                     |
-| `/tools [group:123]`               | 查看各聊天使用的配置档与可用工具                                                              |
-| `/emoji-label [all\|inc\|list]`    | 给收藏表情生成中文标签（TUI 侧是 `/qq-emoji-label`）                                          |
-| `/diary [write\|list\|show\|auto]` | 日记：写一篇、列出最近几篇、看某天的日记、生成当天日记；仅 owner 私聊（TUI 侧是 `/qq-diary`） |
+| 命令                               | 作用                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `/help`                            | 命令说明                                                                                                     |
+| `/status`                          | 各聊天的会话、队列与重试状态                                                                                 |
+| `/reset`                           | 列出放行名单里的聊天及各自的重置命令                                                                         |
+| `/reset group:123`                 | 打断执行中的回合并删除该聊天的会话，下一条消息重新开始；名单外目标拒绝                                       |
+| `/stop`                            | 打断所有正在执行的回合并丢掉排队消息，会话与历史保留                                                         |
+| `/stop group:123`                  | 只打断指定聊天的回合；名单外目标拒绝                                                                         |
+| `/compact`                         | 列出可以压缩上下文的聊天                                                                                     |
+| `/compact group:123`               | 让上游压缩该聊天的上下文；聊天正在执行时先 `/stop` 再压缩                                                    |
+| `/tools [group:123]`               | 查看各聊天使用的配置档与可用工具                                                                             |
+| `/emoji-label [all\|inc\|list]`    | 给收藏表情生成中文标签（TUI 侧是 `/qq-emoji-label`）                                                         |
+| `/diary [write\|list\|show\|auto]` | 日记：写一篇、列出最近几篇、看某天的日记、生成当天日记；仅 owner，且该聊天已开启日记（TUI 侧是 `/qq-diary`） |
 
 ## 收藏表情（表情包）
 
@@ -281,10 +283,10 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 ```
 
 - 日记是文件，不是数据库里的条目：默认放在机器人工作目录的 `diary/` 下，文件名是日期（`private-200/2026-11-10.md`）。
-- 日记范围固定为 **owner 自己的私聊**：群聊与 admin 的私聊都不采集、不生成、不推送。
+- 哪些聊天记日记由会话覆盖里的 `diary.enabled` 决定，`/diary` 与日记工具操作的总是调用所在的那个聊天。
 - 成品不设条数上限，也不会自动清理；只有中间产物（原始素材）按 `diary.retentionDays` 过期清理。
 - `show` 会把日记文件本身作为附件发出来，自动生成的日记也用同样的方式推送。
-- 日记功能默认开启，关掉用 `diary.enabled=false`。
+- 日记功能有全局总开关 `diary.enabled`，默认开启；关掉后所有聊天都不采集、不生成、不推送。
 
 详见 [docs/guide/diary.md](docs/guide/diary.md)。
 
@@ -304,8 +306,8 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 - **异常恢复**：模型失败、中断或长时间无响应时会释放忙碌状态并放行缓存消息。
 - **保活**：默认每 20 分钟写回一次会话元数据，OpenCode 不会因为长时间没有会话活动而卸载插件。
 - **提醒**：模型一轮完全没调用任何发送工具时，插件会补一条合成消息提醒它，最多 `reminder.max` 次。
-- **主动说话**：聊天沉默超过阈值后按每小时概率发起话题；放行名单为空时一个都不主动开口，
-  主动轮次按 `proactive` 角色执行，不会拿到管理档的全工具权限。
+- **主动说话**：聊天沉默超过阈值后按每小时概率发起话题；只有会话覆盖里写了 `proactive.enabled: true`
+  的聊天才参与，主动轮次按 `proactive` 角色执行，不会拿到管理档的全工具权限。
 - **图片**：远端图片下载到受控临时目录后以 `file:` 引用进入提示，单张不超过 5MB、
   单轮最多 8 张、总量不超过 16MB，超出的图片只保留 `[图片]` 占位文本。
 - **出站文本**：模型写的 markdown 会先剥成纯文本再发出去，超长消息按字素簇切分，不会把 emoji 序列切坏。

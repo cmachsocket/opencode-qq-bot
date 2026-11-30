@@ -403,9 +403,9 @@ export type FieldType =
 - 顶栏：连接状态、版本、运行时长、「需重启生效」提示与「重启插件」按钮。
 - Tab：配置 / 会话覆盖 / 工具档案 / 状态 / 日志 / 追踪。
 - 配置页：左侧分组导航（`napcat`、`access`、`proactive`、`wake`、`reply`、`trace`、`reminder`、`keepAlive`、`history`、`rateLimit`、`sensitive`、`events`、`log`、`media`、`diary`、`panel`），右侧渲染当前分组的表单；每字段一行显示「当前值 / 来源（文件或默认）/ 说明」。
-- 会话覆盖页：列出 `chat-overrides.json` 里的每个聊天键（`group:100` / `private:200`）与它的覆盖项，可新增、修改、删除；可编辑字段严格等于后端 `ChatOverride` 的十二个字段（`wake`、`wake.prefixes`、`wake.ignorePrefixes`、`proactive.enabled`、`proactive.startProbability`、`collect.privateMs`、`collect.groupMs`、`profile`、`agent`、`model`、`soulPath`、`soulName`），不多不少。新增与修改分开：新增只提交真正填了的字段，不会把同名已有记录清空。`profile` 是下拉框，候选项取自 `tool-profiles.json` 里的配置档名。
+- 会话覆盖页：列出 `chat-overrides.json` 里的每个聊天键（`group:100` / `private:200`）与它的覆盖项，可新增、修改、删除；可编辑字段严格等于后端 `ChatOverride` 的十三个字段（`wake`、`wake.prefixes`、`wake.ignorePrefixes`、`proactive.enabled`、`diary.enabled`、`proactive.startProbability`、`collect.privateMs`、`collect.groupMs`、`profile`、`agent`、`model`、`soulPath`、`soulName`），不多不少。新增与修改分开：新增只提交真正填了的字段，不会把同名已有记录清空。`profile` 是下拉框，候选项取自 `tool-profiles.json` 里的配置档名。
 - 工具档案页：编辑 `tool-profiles.json` 的默认配置档与各档的 `allow` / `deny` 工具模式列表；内置档（`chat`、`readonly`、`proactive`、`admin`）标出来且不可删。删除一个档时会顺带解掉默认档；会话覆盖里引用了这个档的聊天需要自行调整。
-- 两个新页的下拉框都有「跟随默认」一项，可以选回全局默认（唤醒方式、主动说话开关、默认工具档）。
+- 两个新页的下拉框都有「跟随默认」一项，可以选回全局默认（唤醒方式、默认工具档）；主动说话与日记是开关，留空即不参与、不生成。
 - 状态页：连接概览卡片、会话表、限流用量条、追踪时间线、日记卡片、当前 agent（只读，来自 `opencode.json`）。
 - 日志页：级别过滤、关键字过滤、自动滚动与暂停。
 
@@ -563,7 +563,7 @@ web/                     Svelte 单页应用（独立 package.json）
 - 数据层只用原生 `fetch` 与 `EventSource`（`web/src/lib/api.ts`），不引入请求库。
 - 表单由 `/api/config/schema` 驱动：字段名、分组、控件类型、枚举候选、数值范围与
   敏感字段全部来自注册表，前端不写死字段名；提交后由后端校验，逐字段原因回给前端标红。
-- 页面：配置（分组表单、搜索、待保存标记、需重启提示）、会话覆盖（聊天键列表与八个可编辑字段、
+- 页面：配置（分组表单、搜索、待保存标记、需重启提示）、会话覆盖（聊天键列表与十三个可编辑字段、
   新增/修改/删除）、工具档案（默认档、档的增删、聊天映射的增删改）、
   状态（连接、会话、限流、日记、策略）、
   日志（环形缓冲、级别过滤、搜索、暂停与自动滚动）、追踪（最近节点与属性）。

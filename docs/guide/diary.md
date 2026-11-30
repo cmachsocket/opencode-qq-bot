@@ -6,7 +6,7 @@
 
 **目标**：把「某个聊天当天聊了什么」沉淀成一篇按天的纪要，可以写、可以查、可以回看。
 
-- 一篇日记 = 一个聊天（**仅限 owner 自己的私聊**）的一天。
+- 一篇日记 = 一个聊天（**在会话覆盖里开启日记的那个聊天**）的一天。
 - 主键是 `聊天 + 日期`，同一天同一聊天只有一篇，重复写就是覆盖。
 - 日记内容由模型根据当天聊天素材生成，也可以由 owner 手写。
 - 日记**以文件形式存放，也以文件形式发送**：磁盘上是 Markdown，QQ 里发出去的也是那个 Markdown 文件。
@@ -21,7 +21,7 @@
 
 ### 2.1 命令
 
-QQ 里只在 **owner 自己的私聊**里用 `/diary`，TUI 里用 `/qq-diary`。其它聊天发 `/diary` 会收到「日记只在 owner 自己的私聊里可用」，不会读写任何文件。
+QQ 侧 `/diary` 与其他管理命令一样只在 owner / 管理员各自的私聊里生效，操作的就是那个私聊的日记；TUI 侧 `/qq-diary` 操作该会话绑定的聊天（没有绑定就用第一个放行目标）。两种情况都要求目标聊天在会话覆盖里写了 `diary.enabled: true`，否则只回一句「这个聊天没有开启日记」，不读写任何文件。
 
 ```
 /diary write <内容>      写一篇日记（默认今天）
@@ -51,11 +51,11 @@ QQ 里只在 **owner 自己的私聊**里用 `/diary`，TUI 里用 `/qq-diary`�
 
 - `auto` 在后台跑，边跑边发进度（开始 / 完成 / 失败），与 `/emoji-label` 的节奏一致；进度里带上聊天标识，例如「开始生成 私聊 200 2026-11-10 的日记…」。
 - 同一时间只跑一个自动生成任务，重复触发会收到提示。
-- 命令只读写 **owner 私聊**的日记；其他聊天不会成为日记目标。TUI 侧同样按 owner 私聊操作（结果也发到 owner 私聊），不会把日记发进绑定的群聊。
+- 命令只读写调用所在聊天的日记；TUI 侧同样操作会话绑定的那个聊天，不会固定落在 owner 私聊。
 
 ### 2.2 工具
 
-模型通过三个工具读写日记，作用范围固定是 **owner 自己的私聊**；只有 owner 角色、且当前会话确实绑定在这个私聊时才可用：
+模型通过三个工具读写日记，作用范围是**当前会话绑定的聊天**，且该聊天必须在会话覆盖里开启日记；只有 owner 角色、且当前会话确实绑定在一个已开启日记的聊天时才可用：
 
 | 工具             | 参数                                 | 行为                                                              |
 | ---------------- | ------------------------------------ | ----------------------------------------------------------------- |
@@ -69,14 +69,14 @@ QQ 里只在 **owner 自己的私聊**里用 `/diary`，TUI 里用 `/qq-diary`�
 | -------------- | ----------------------- | -------------------------------------------------------------------------------------- |
 | `qq_send_file` | `file`（必填）、`name?` | 把本地文件发到当前聊天。`file` 是路径列表，`name` 与之一一对应。路径按角色收窄，见下。 |
 
-- `qq_diary_*` 只对 **owner** 放行：`ToolPolicy` 在 `admin` 配置档之上再做一次角色判断，admin 也拿不到。工具内部还会同时校验「当前会话就是 owner 私聊」。
+- `qq_diary_*` 只对 **owner** 放行：`ToolPolicy` 在 `admin` 配置档之上再做一次角色判断，admin 也拿不到。工具内部还会同时校验「当前会话所在的聊天已开启日记」。
 - `qq_send_file` 只对 owner / 管理员放行（见第 3 节）：工作目录里可能有 agent 的工作文件，不能让群成员随手捞走。
 - `qq_send_file` / `qq_send_image` / `qq_send_record` 的本地路径按角色收窄：owner / 管理员可取工作目录、媒体目录与 `media.allowedDirs`；member / proactive 只能取媒体目录。远程 URL 不受这条限制。
 - 四个工具都必须落在 `qq` 命名空间下，否则默认 `chat` 档放行不到。
 
 ### 2.3 自动生成与推送
 
-到点自动为 **owner 私聊**生成当天日记，产物**以文件形式私发 owner**：
+到点自动为**每个开启日记的聊天**生成当天日记，产物**以文件形式**按 `diary.push` 推送：
 
 ```
 2026-11-10 的日记已生成
@@ -84,12 +84,12 @@ QQ 里只在 **owner 自己的私聊**里用 `/diary`，TUI 里用 `/qq-diary`�
 ```
 
 - 推送走插件自己的发送通道（`sendFileMessage` + `sendPlainMessage`），不消耗模型额度，也不受「必须调用 `qq_send_message`」的角色守则约束。
-- 推送对象固定是 owner 私聊。`diary.push` 仍保留 `owner`（默认，私发 owner）/ `none`（只存档）/ `group`（发回目标聊天），但目标聊天本身就是 owner 私聊，所以 `group` 等价于 `owner`。
+- 推送对象由 `diary.push` 决定：`owner`（默认，私发 owner）/ `group`（发回目标聊天）/ `none`（只存档）。
 - 推送前先扫说明文本，再读日记正文开头 4KB 过出站敏感信息拦截；正文命中时整条推送都不发。
 
 ## 3. 权限矩阵
 
-日记是 owner 的私密纪要，**只对 owner 开放，范围只限 owner 自己的私聊**：
+日记是 owner 的私密纪要，**只对 owner 开放**，并且只对开启日记的聊天生效：
 
 | 角色      | `qq_diary_write` | `qq_diary_read` | `qq_diary_list` | `qq_send_file` | `/diary` 命令 |
 | --------- | ---------------- | --------------- | --------------- | -------------- | ------------- |
@@ -101,11 +101,11 @@ QQ 里只在 **owner 自己的私聊**里用 `/diary`，TUI 里用 `/qq-diary`�
 角色与聊天范围是两道独立闸门，必须同时通过：
 
 - **角色**：`src/tools/policy.ts` 的 `defaultToolPolicy()` 给 `chat` / `readonly` / `proactive` 三档都加 `deny: ["qq_diary_*", "qq_send_file"]`；owner 与 admin 共用 `admin` 配置档（`allow: ["*"]`），所以 `ToolPolicy.allow()` 额外用 `OWNER_ONLY = ["qq_diary_*"]` 对非 owner 角色再删一次。admin 因此拿不到日记工具，但仍保留 `qq_send_file`。
-- **聊天范围**：`src/diary/scope.ts` 把日记范围定死为 `private:<ownerQQ>`。三个日记工具在 `requireTarget()` 之后还会校验 `isDiaryScopeChat(config, target)` 与 `manager.currentRole(sessionID) === "owner"`；`/diary` 在命令层做同样的范围判断（TUI 来源除外）。
+- **聊天范围**：`src/diary/scope.ts` 把日记范围定为会话覆盖里写了 `diary.enabled: true` 的聊天。三个日记工具在 `requireTarget()` 之后还会校验该聊天的日记开关与 `manager.currentRole(sessionID) === "owner"`；`/diary` 在命令层查同一个开关。
 - `tool-profiles.json` 是用户文件，用户自己的配置会覆盖内置默认值，因此 `tool-profiles.example.json` 也要写上同样的 `deny`，并注明「删掉这行等于放开给群成员」；即便配置放开了，代码里的 owner 角色闸门仍然生效。
 - `allowedTools` 里 deny 优先于 allow，所以 `allow` 里的 `qq_*` 不会把日记工具放回来。
 - `proactive` 档必须 deny：无人值守轮次的上下文完全来自聊天内容，不能让它读到日记，更不能让它发工作目录里的文件。
-- 日记工具与命令不再使用「命令所在聊天」，只认 owner 私聊；admin 的私聊即使被准入放行，也不会成为日记范围。
+- 日记目标就是调用所在的聊天，不再固定指向 owner 私聊；没开日记的聊天（包括 admin 的私聊）不会成为日记范围。
 
 ## 4. 存储
 
@@ -162,10 +162,10 @@ updated: 2026-11-10T15:30:00.000Z
 
 ### 4.4 其它存储
 
-| 内容     | 位置                                       | 说明                                                    |
-| -------- | ------------------------------------------ | ------------------------------------------------------- |
-| 生成会话 | `ctx.storage`，键 `diary-summary-session`  | 存 `{ date, sessionID }`：`date` 是这个会话是哪一天建的 |
-| 素材行   | `<diary_path>/raw/<聊天slug>/<日期>.jsonl` | 每行一个 JSON 对象，按 `time` 升序追加                  |
+| 内容     | 位置                                               | 说明                                                    |
+| -------- | -------------------------------------------------- | ------------------------------------------------------- |
+| 生成会话 | `ctx.storage`，键 `diary-summary-session:<聊天键>` | 存 `{ date, sessionID }`：`date` 是这个会话是哪一天建的 |
+| 素材行   | `<diary_path>/raw/<聊天slug>/<日期>.jsonl`         | 每行一个 JSON 对象，按 `time` 升序追加                  |
 
 素材行结构：
 
@@ -218,7 +218,7 @@ export interface DiaryLine {
 - 发送者显示名用现有的 `nameCache` + `resolveUserName` 解析，取不到退到 QQ 号。
 - 落盘是异步的，不能挡住消息处理；写文件失败只记日志，不影响聊天。
 - 机器人自己的发言也进素材：入站链路先采集，再判断是否 self 并跳过后续处理；`DiaryLine.self = true`。渲染生成提示词时 self 行不带 `@QQ号`，避免与「输出不要出现 QQ 号」的约束打架。
-- 采集范围与日记范围一致：只采 owner 私聊，其它聊天不落盘。
+- 采集范围与日记范围一致：只采会话覆盖里开了 `diary.enabled` 的聊天，其它聊天不落盘。
 
 ### 5.2 NapCat 历史回补
 
@@ -257,14 +257,14 @@ export interface DiaryLine {
 照 `src/emoji/label.ts` 的做法建一个专用会话：
 
 - 会话落在机器人工作目录（`location.directory = home.directory`），不跟随加载插件的项目目录。
-- 会话标题「日记生成」，带 `metadata: { qqDiarySummary: true, qqDiaryDate: "<YYYY-MM-DD>" }` 标记。
-- 生成会话**按天换**：同一天里的几轮生成复用同一个会话；跨天时新建一个会话，并把前一个用
-  `ctx.session.remove()` 删掉，上下文每天重置，不会越攒越多。
-- 当前会话记在 `ctx.storage` 的 `diary-summary-session`（值是 `{ date, sessionID }`）：重启后先读这份记录，
-  日期是今天、且 `session.get` 确认会话还在机器人工作目录里才复用，否则删掉旧会话再新建。
-  旧版本留下的是一串会话 ID、没有日期，那种记录一律作废并清理。
-- 这个会话**不绑定任何 QQ 目标**，所以它拿不到按聊天的工具限制。
-- 摘工具之前先注入角色设定：人格取日记范围那条私聊（owner 私聊）上的会话覆盖（`soulPath` / `soulName`），没有覆盖就用默认档（`souls.at(undefined)`）。生成会话本身没有聊天键，所以拿不到别的聊天的人格。注入的只有角色设定正文，没有 `soul.prompt` 里那段「必须调用 `qq_send_message`」的 QQ 守则——生成会话本来就没有发送类工具。
+- 会话标题「日记生成」，带 `metadata: { qqDiarySummary: true, qqDiaryDate: "<YYYY-MM-DD>", qqDiaryChat: "<聊天键>" }` 标记。
+- 生成会话**按聊天、按天各用一个**：同一个聊天同一天的几轮生成复用同一个会话；跨天时新建一个会话，并把前一个用
+  `ctx.session.remove()` 删掉，上下文每天重置，不会越攒越多。不同聊天之间绝不共用会话，否则会把别的聊天的素材串进来。
+- 当前会话按聊天分别记在 `ctx.storage` 的 `diary-summary-session:<聊天键>`（值是 `{ date, sessionID }`）：重启后先读这份记录，
+  日期是今天、且 `session.get` 确认会话还在机器人工作目录里才复用，否则新建。
+  记录必须同时带会话 ID 与日期，缺一项按没有记录处理。
+- 这个会话**不绑定任何 QQ 目标**，所以它拿不到按聊天的工具限制；它服务的聊天键写在 metadata 里。
+- 摘工具之前先注入角色设定：人格取这个生成会话所属聊天上的会话覆盖（`soulPath` / `soulName`），没有覆盖就用默认档（`souls.at(undefined)`）。会话按聊天拆开，所以每个生成会话拿到的就是自己那个聊天的人格。注入的只有角色设定正文，没有 `soul.prompt` 里那段「必须调用 `qq_send_message`」的 QQ 守则——生成会话本来就没有发送类工具。
 
 ### 6.2 提示词
 
@@ -314,8 +314,8 @@ export interface DiaryLine {
 新增 `src/diary/scheduler.ts`：
 
 - `setInterval` 轮询，`diary.tickSeconds`（默认 3600）秒一次；`unref?.()`；`dispose()` 里 `clearInterval`。
-- 每次 tick：本地时间已过 `diary.summaryTime`（默认 `23:30`）且 owner 私聊今天还没有 `auto` 日记 → 生成今天这一篇。
-- 目标聊天固定为 `private:<ownerQQ>`（`src/diary/scope.ts`）。`diary.summaryTargets` 仍可配置，但只会被范围过滤掉；没有 `ownerQQ` 时调度器不跑并记一条告警。
+- 每次 tick：本地时间已过 `diary.summaryTime`（默认 `23:30`），对每个开启日记的聊天，若今天还没有 `auto` 日记 → 生成今天这一篇。
+- 目标聊天 = 会话覆盖里写了 `diary.enabled: true`、且在准入名单里的聊天（`src/diary/scope.ts`）。没有开启日记的聊天不会被生成，也不会被推送。
 - 并发控制：一把全局 `Mutex` 让生成串行执行；同一聊天同一天的 `summarize()` 再用 in-flight 表去重，两个入口同时触发时共享同一个 Promise，只写一次文件。
 - 目标聊天当天没有素材时跳过，不调用模型，也不发推送。
 - 推送前先扫说明文本，再读日记正文开头 4KB 过出站敏感信息拦截；正文命中时整条推送都不发。
@@ -369,22 +369,22 @@ export async function sendFileMessage(
 日记是 `config.json` 里的 `diary` 配置节。配置只有一个来源：`config.json`；
 环境变量与插件选项都不再读取。
 
-| 字段                   | 默认     | 取值                        | 生效 | 说明                                                |
-| ---------------------- | -------- | --------------------------- | ---- | --------------------------------------------------- |
-| `diary.path`           | 空       | 路径                        | 重启 | 日记目录，空表示机器人工作目录下的 `diary` 子目录。 |
-| `diary.enabled`        | `true`   | 布尔                        | 重启 | 日记总开关，关掉后不采集、不生成、不推送。          |
-| `diary.retentionDays`  | `30`     | 正整数                      | 重启 | **素材**文件保留天数，不影响已生成的日记。          |
-| `diary.summaryTime`    | `23:30`  | `HH:mm`                     | 重启 | 自动生成日记时刻（本地时间）。                      |
-| `diary.tickSeconds`    | `3600`   | 正整数                      | 重启 | 调度轮询间隔。                                      |
-| `diary.summaryTargets` | 空       | `group:123` / `private:456` | 重启 | 自动生成日记的目标聊天，空表示准入放行的全部聊天。  |
-| `diary.push`           | `owner`  | `owner` / `none` / `group`  | 重启 | 自动生成日记的推送方式。                            |
-| `diary.backfill`       | `false`  | 布尔                        | 重启 | 是否用 NapCat 历史接口回补素材缺口。                |
-| `diary.backfillMax`    | `1000`   | 正整数                      | 重启 | 单天单聊天最多回补多少条。                          |
-| `diary.maxLineChars`   | `200`    | 正整数                      | 重启 | 单行素材的最大字符数。                              |
-| `diary.maxLinesPerDay` | `2000`   | 正整数                      | 重启 | 单天单聊天的素材行数上限。                          |
-| `diary.timeoutMs`      | `120000` | 正整数                      | 重启 | 等待模型生成日记的超时时间。                        |
+| 字段                   | 默认     | 取值                       | 生效 | 说明                                                |
+| ---------------------- | -------- | -------------------------- | ---- | --------------------------------------------------- |
+| `diary.path`           | 空       | 路径                       | 重启 | 日记目录，空表示机器人工作目录下的 `diary` 子目录。 |
+| `diary.enabled`        | `true`   | 布尔                       | 重启 | 日记总开关，关掉后不采集、不生成、不推送。          |
+| `diary.retentionDays`  | `30`     | 正整数                     | 重启 | **素材**文件保留天数，不影响已生成的日记。          |
+| `diary.summaryTime`    | `23:30`  | `HH:mm`                    | 重启 | 自动生成日记时刻（本地时间）。                      |
+| `diary.tickSeconds`    | `3600`   | 正整数                     | 重启 | 调度轮询间隔。                                      |
+| `diary.push`           | `owner`  | `owner` / `none` / `group` | 重启 | 自动生成日记的推送方式。                            |
+| `diary.backfill`       | `false`  | 布尔                       | 重启 | 是否用 NapCat 历史接口回补素材缺口。                |
+| `diary.backfillMax`    | `1000`   | 正整数                     | 重启 | 单天单聊天最多回补多少条。                          |
+| `diary.maxLineChars`   | `200`    | 正整数                     | 重启 | 单行素材的最大字符数。                              |
+| `diary.maxLinesPerDay` | `2000`   | 正整数                     | 重启 | 单天单聊天的素材行数上限。                          |
+| `diary.timeoutMs`      | `120000` | 正整数                     | 重启 | 等待模型生成日记的超时时间。                        |
 
 - 字段定义在 `src/config/fields.ts` 的注册表里，完整字段表见 [configuration.md](configuration.md)。
+- 这个配置节里**没有**「哪些聊天记日记」的名单：哪个聊天生成日记由会话覆盖里的 `diary.enabled` 决定（见 [configuration.md](configuration.md) 的「会话覆盖」一章）。`diary.enabled` 是总开关，关掉后所有聊天都不采集、不生成、不推送。
 - `diary.path` 为空时取工作目录下的 `diary`（工作目录固定在 `$XDG_DATA_HOME/opencode-qq-bot/workspace`）。路径类字段与 `toolProfilesPath` / `chatOverridesPath` 同属一类「路径」配置。
 - 日记成品**没有条数上限配置**，也不再需要：条目就是文件。
 - 改这些字段要重载插件；面板保存后会提示「需重启」。
@@ -399,7 +399,7 @@ export async function sendFileMessage(
 | 输出被清洗成空     | 视为无内容，不写文件。                                                        |
 | 日记目录不存在     | 首次写入时按需创建（含聊天子目录），目录权限 `0o700`。                        |
 | 工具找不到会话绑定 | 返回 `error: 当前会话没有绑定 QQ 群聊或私聊`。                                |
-| 不在 owner 私聊    | 返回 `error: 日记只在 owner 自己的私聊里可用`，不读不写。                     |
+| 聊天没开日记       | 返回 `error: 这个聊天没有开启日记，或调用者不是 owner`，不读不写。            |
 | 日期不合法         | 读返回空、写直接抛错，不把日期拼进路径。                                      |
 | 路径指向目录外     | realpath 判定失败，读当作没有日记，写拒绝并记日志。                           |
 | 推送正文命中敏感词 | 不发送文件，只记日志；命令侧回一条「日记正文包含敏感信息，已拦截。」。        |
@@ -412,14 +412,14 @@ export async function sendFileMessage(
 
 新增到 `docs/reference/security-baseline.md` 的不变量表：
 
-| #   | 不变量                                                                                           | 实现                                                                                      | 测试                                              |
-| --- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| 17  | 日记只对 owner 开放：admin / member / proactive 角色都拿不到 `qq_diary_*`，且必须落在 owner 私聊 | `src/tools/policy.ts`、`src/diary/scope.ts`                                               | `tests/policy.test.ts`、`tests/tools.test.ts`     |
-| 18  | 日记素材是群友可控文本：`<chat>` 开闭标签都会被净化，且生成会话不带任何工具                      | `src/model-view.ts`、`src/diary/summary.ts`、`src/index.ts`                               | `tests/diary.test.ts`                             |
-| 19  | 日记只能读写 owner 私聊这一个聊天，不跨聊天                                                      | `src/diary/scope.ts`、`src/tools/qq.ts`、`src/diary/scheduler.ts`、`src/diary/command.ts` | `tests/tools.test.ts`、`tests/diary.test.ts`      |
-| 20  | 日记与素材只落在 `diary.path` 指定的目录里；日期必须合法，realpath 越界（含软链接）拒绝          | `src/diary/store.ts`、`src/diary/collector.ts`、`src/diary/paths.ts`                      | `tests/diary.test.ts`                             |
-| 21  | 发送文件只允许白名单目录内的普通文件，软链接越界同样拒绝；member 只能取媒体目录                  | `src/media-path.ts`、`src/tools/qq.ts`                                                    | `tests/media-path.test.ts`、`tests/tools.test.ts` |
-| 22  | 日记推送前必须扫描文件正文，命中敏感信息时整条推送都不发                                         | `src/diary/scheduler.ts`、`src/diary/command.ts`                                          | `tests/diary.test.ts`                             |
+| #   | 不变量                                                                                            | 实现                                                                                                              | 测试                                              |
+| --- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| 17  | 日记只对 owner 开放：admin / member / proactive 角色都拿不到 `qq_diary_*`，且目标聊天必须开启日记 | `src/tools/policy.ts`、`src/diary/scope.ts`                                                                       | `tests/policy.test.ts`、`tests/tools.test.ts`     |
+| 18  | 日记素材是群友可控文本：`<chat>` 开闭标签都会被净化，且生成会话不带任何工具                       | `src/model-view.ts`、`src/diary/summary.ts`、`src/index.ts`                                                       | `tests/diary.test.ts`                             |
+| 19  | 日记只读写调用所在的那个聊天；不同聊天各有各的生成会话与存储键，不串上下文                        | `src/diary/scope.ts`、`src/diary/summary.ts`、`src/tools/qq.ts`、`src/diary/scheduler.ts`、`src/diary/command.ts` | `tests/tools.test.ts`、`tests/diary.test.ts`      |
+| 20  | 日记与素材只落在 `diary.path` 指定的目录里；日期必须合法，realpath 越界（含软链接）拒绝           | `src/diary/store.ts`、`src/diary/collector.ts`、`src/diary/paths.ts`                                              | `tests/diary.test.ts`                             |
+| 21  | 发送文件只允许白名单目录内的普通文件，软链接越界同样拒绝；member 只能取媒体目录                   | `src/media-path.ts`、`src/tools/qq.ts`                                                                            | `tests/media-path.test.ts`、`tests/tools.test.ts` |
+| 22  | 日记推送前必须扫描文件正文，命中敏感信息时整条推送都不发                                          | `src/diary/scheduler.ts`、`src/diary/command.ts`                                                                  | `tests/diary.test.ts`                             |
 
 配套约束：
 
@@ -430,7 +430,7 @@ export async function sendFileMessage(
 
 ## 12. 已知限制
 
-- 日记只覆盖 owner 自己的私聊；群聊与 admin 的私聊都不采集、不生成、不推送。
+- 日记只覆盖会话覆盖里开了 `diary.enabled` 的聊天；没开的群聊与私聊都不采集、不生成、不推送。
 - 机器人自己的回复也会进素材，生成时按「机器人」署名并隐去 `@QQ号`。
 - 一天内聊得极多的群，素材会被 `maxLinesPerDay` 截断，生成只能覆盖前面的部分。
 - 回补默认关闭；打开后每天每聊天最多回补 `backfillMax` 条，超出部分不会补。
@@ -450,7 +450,7 @@ src/diary/summary.ts     自动生成（专用会话 + 提示词 + 清洗）
 src/diary/command.ts     /diary 命令（参数解析 + 执行器 + 命令定义）
 src/diary/scheduler.ts   定时调度与推送
 src/diary/format.ts      日期键、slug、front matter 解析与序列化
-src/diary/scope.ts       日记范围（owner 私聊）与判定
+src/diary/scope.ts       日记开关与范围的判定（基于会话覆盖）
 src/diary/paths.ts       realpath 解析与目录边界判定
 ```
 

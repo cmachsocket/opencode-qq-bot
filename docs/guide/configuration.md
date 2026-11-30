@@ -105,15 +105,15 @@
 
 ### 主动说话
 
-| 字段                                | 类型     | 默认值  | 生效 | 说明                                    |
-| ----------------------------------- | -------- | ------- | ---- | --------------------------------------- |
-| `proactive.enabled`                 | 布尔     | `true`  | 重启 | 沉默达到阈值后由机器人主动发起话题      |
-| `proactive.silenceThresholdSeconds` | 数值     | `10800` | 重启 | 群沉默多久后才开始计算主动说话概率；≥ 0 |
-| `proactive.startProbability`        | 数值     | `0.01`  | 重启 | 刚跨过阈值时的单次触发概率；≥ 0；≤ 1    |
-| `proactive.probabilityPerHour`      | 数值     | `0.05`  | 重启 | 每多沉默一小时概率增加多少；≥ 0；≤ 1    |
-| `proactive.tickSeconds`             | 数值     | `3600`  | 重启 | 主动说话心跳的轮询间隔，必须大于 0；≥ 0 |
-| `proactive.allowGroups`             | 数字列表 | `[]`    | 重启 | 留空表示一个都不主动说话                |
-| `proactive.allowUsers`              | 数字列表 | `[]`    | 重启 | 留空表示一个都不主动说话                |
+| 字段                                | 类型 | 默认值  | 生效 | 说明                                    |
+| ----------------------------------- | ---- | ------- | ---- | --------------------------------------- |
+| `proactive.enabled`                 | 布尔 | `true`  | 重启 | 沉默达到阈值后由机器人主动发起话题      |
+| `proactive.silenceThresholdSeconds` | 数值 | `10800` | 重启 | 群沉默多久后才开始计算主动说话概率；≥ 0 |
+| `proactive.startProbability`        | 数值 | `0.01`  | 重启 | 刚跨过阈值时的单次触发概率；≥ 0；≤ 1    |
+| `proactive.probabilityPerHour`      | 数值 | `0.05`  | 重启 | 每多沉默一小时概率增加多少；≥ 0；≤ 1    |
+| `proactive.tickSeconds`             | 数值 | `3600`  | 重启 | 主动说话心跳的轮询间隔，必须大于 0；≥ 0 |
+
+哪些聊天参与主动说话由会话覆盖决定，见「会话覆盖」一章。
 
 ### 唤醒
 
@@ -212,20 +212,19 @@
 
 ### 日记
 
-| 字段                   | 类型       | 默认值   | 生效 | 说明                                                                    |
-| ---------------------- | ---------- | -------- | ---- | ----------------------------------------------------------------------- |
-| `diary.path`           | 路径       | 空       | 重启 | 留空表示工作目录下的 diary/；相对路径按工作目录解析                     |
-| `diary.enabled`        | 布尔       | `true`   | 重启 | 把聊天流水记成 Markdown 文件                                            |
-| `diary.retentionDays`  | 数值       | `30`     | 重启 | 只清素材，不清日记成品；≥ 1                                             |
-| `diary.summaryTime`    | 时间       | `23:30`  | 重启 | 本地时间 HH:mm                                                          |
-| `diary.tickSeconds`    | 数值       | `3600`   | 重启 | 日记调度的轮询间隔；≥ 0                                                 |
-| `diary.summaryTargets` | 字符串列表 | `[]`     | 重启 | group:123 / private:456；留空表示按准入名单推导                         |
-| `diary.push`           | 枚举       | `owner`  | 重启 | owner 推给所有者，group 推回聊天，none 不推；`owner` / `group` / `none` |
-| `diary.backfill`       | 布尔       | `false`  | 重启 | 用 NapCat 的历史消息回补素材                                            |
-| `diary.backfillMax`    | 数值       | `1000`   | 重启 | 回补时最多取多少条历史消息；≥ 0                                         |
-| `diary.maxLineChars`   | 数值       | `200`    | 重启 | 单条素材的最大字符数；≥ 0                                               |
-| `diary.maxLinesPerDay` | 数值       | `2000`   | 重启 | 单个聊天单天的素材条数上限；≥ 0                                         |
-| `diary.timeoutMs`      | 数值       | `120000` | 重启 | 等待模型生成日记的超时时间；≥ 0                                         |
+| 字段                   | 类型 | 默认值   | 生效 | 说明                                                                    |
+| ---------------------- | ---- | -------- | ---- | ----------------------------------------------------------------------- |
+| `diary.path`           | 路径 | 空       | 重启 | 留空表示工作目录下的 diary/；相对路径按工作目录解析                     |
+| `diary.enabled`        | 布尔 | `true`   | 重启 | 把聊天流水记成 Markdown 文件                                            |
+| `diary.retentionDays`  | 数值 | `30`     | 重启 | 只清素材，不清日记成品；≥ 1                                             |
+| `diary.summaryTime`    | 时间 | `23:30`  | 重启 | 本地时间 HH:mm                                                          |
+| `diary.tickSeconds`    | 数值 | `3600`   | 重启 | 日记调度的轮询间隔；≥ 0                                                 |
+| `diary.push`           | 枚举 | `owner`  | 重启 | owner 推给所有者，group 推回聊天，none 不推；`owner` / `group` / `none` |
+| `diary.backfill`       | 布尔 | `false`  | 重启 | 用 NapCat 的历史消息回补素材                                            |
+| `diary.backfillMax`    | 数值 | `1000`   | 重启 | 回补时最多取多少条历史消息；≥ 0                                         |
+| `diary.maxLineChars`   | 数值 | `200`    | 重启 | 单条素材的最大字符数；≥ 0                                               |
+| `diary.maxLinesPerDay` | 数值 | `2000`   | 重启 | 单个聊天单天的素材条数上限；≥ 0                                         |
+| `diary.timeoutMs`      | 数值 | `120000` | 重启 | 等待模型生成日记的超时时间；≥ 0                                         |
 
 ### 状态面板
 
@@ -397,21 +396,19 @@ NapCat 连接断开后机器人就不再响应。
 
 ## 主动说话
 
-| 配置项                              | 默认值  | 含义                                                   |
-| ----------------------------------- | ------- | ------------------------------------------------------ |
-| `proactive.enabled`                 | `true`  | 是否启用主动说话心跳                                   |
-| `proactive.silenceThresholdSeconds` | `10800` | 沉默多久后才开始计算主动说话概率                       |
-| `proactive.startProbability`        | `0.01`  | 刚跨过阈值时的概率                                     |
-| `proactive.probabilityPerHour`      | `0.05`  | 每多沉默一小时概率的增量                               |
-| `proactive.tickSeconds`             | `3600`  | 心跳间隔（秒）                                         |
-| `proactive.allowGroups`             | `[]`    | 只在这些群里主动说话，逗号分隔；留空表示都不主动说话   |
-| `proactive.allowUsers`              | `[]`    | 只在这些私聊里主动说话，逗号分隔；留空表示都不主动说话 |
+| 配置项                              | 默认值  | 含义                             |
+| ----------------------------------- | ------- | -------------------------------- |
+| `proactive.enabled`                 | `true`  | 是否启用主动说话心跳             |
+| `proactive.silenceThresholdSeconds` | `10800` | 沉默多久后才开始计算主动说话概率 |
+| `proactive.startProbability`        | `0.01`  | 刚跨过阈值时的概率               |
+| `proactive.probabilityPerHour`      | `0.05`  | 每多沉默一小时概率的增量         |
+| `proactive.tickSeconds`             | `3600`  | 心跳间隔（秒）                   |
 
-- 白名单按聊天的类型分别生效：群看 `allowGroups`，私聊看 `allowUsers`；**两者默认都为空，表示不主动说话**。
-- 会话覆盖里写死 `proactive.enabled: true` 的聊天不受白名单限制，写死 `false` 的一律不主动开口。
+- 哪些聊天参与主动说话由会话覆盖决定：只有写了 `proactive.enabled: true` 的聊天才会主动开口，
+  不写等同于不参与。
 - 会话覆盖里的 `proactive.startProbability` 是这个聊天单次心跳的触发概率，写了就用它，
   不再随沉默时长增长；沉默阈值对所有聊天一视同仁。
-- 主动说话由配置放行的聊天自动触发，轮次按最低权限的 `proactive` 角色执行（工具档与普通聊天一致，
+- 主动说话由会话覆盖放行、且被准入名单允许的聊天自动触发，轮次按最低权限的 `proactive` 角色执行（工具档与普通聊天一致，
   不会拿到 `admin` 档的全工具）；因模型未发送而补的提醒沿用被提醒那一轮的角色。
 
 ## 出站限流
@@ -554,12 +551,13 @@ NapCat 连接断开后机器人就不再响应。
 
 ## 会话覆盖
 
-每个群 / 私聊可以单独改唤醒方式、是否主动说话、消息收集窗口、用哪个 agent、模型、
-角色设定，以及用哪个工具配置档。
+每个群 / 私聊可以单独改唤醒方式、是否主动说话、是否记日记、消息收集窗口、用哪个 agent、
+模型、角色设定，以及用哪个工具配置档。
 配置默认读机器人工作目录下的 `chat-overrides.json`
 （`chatOverridesPath` 可改路径；文件不存在时启动把随包示例复制过去，
 里面的聊天号是占位）。
-这是全局配置之外的另一层：文件里写出的字段覆盖对应的全局项，没写的继续用全局值。
+这是全局配置之外的另一层：文件里写出的字段覆盖对应的全局项，没写的继续用全局值；
+例外是 `proactive.enabled` 与 `diary.enabled` —— 这两项没写就表示该聊天不参与。
 
 | 配置项              | 说明                                                                           |
 | ------------------- | ------------------------------------------------------------------------------ |
@@ -572,7 +570,8 @@ NapCat 连接断开后机器人就不再响应。
 | `wake`                       | 无（会话专有）                                                | `all` / `mention` / `prefix` / `none` | 群聊的唤醒条件；`prefix` 用下面的前缀                  |
 | `wake.prefixes`              | `wake.prefixes`                                               | 字符串数组                            | `wake` 为 `prefix` 时使用，命中任意一个前缀即必回      |
 | `wake.ignorePrefixes`        | `wake.ignorePrefixes`                                         | 字符串数组                            | 命中即整条不理；写了就完全替换全局的                   |
-| `proactive.enabled`          | `proactive.enabled`                                           | 布尔                                  | `false` 关闭该聊天的主动说话；不写时跟随全局           |
+| `proactive.enabled`          | `proactive.enabled`（总开关）                                 | 布尔                                  | `true` 才让该聊天参与主动说话；不写表示不参与          |
+| `diary.enabled`              | `diary.enabled`（总开关）                                     | 布尔                                  | `true` 才为该聊天生成日记；不写表示不生成              |
 | `proactive.startProbability` | `proactive.startProbability` / `proactive.probabilityPerHour` | 0 到 1                                | 该聊天单次心跳的触发概率，不写时用全局公式             |
 | `collect.privateMs`          | `collect.privateMs`                                           | 毫秒（≥ 0）                           | 该私聊的消息收集窗口，`0` 表示立即回复                 |
 | `collect.groupMs`            | `collect.groupMs`                                             | 毫秒（≥ 0）                           | 该群聊的消息收集窗口，`0` 表示立即回复                 |
@@ -592,9 +591,12 @@ NapCat 连接断开后机器人就不再响应。
 - `wake.ignorePrefixes` 群聊私聊都算：命中就整条丢掉，不回复也不进模型上下文，
   比被 @ 机器人还优先；机器人自己的管理命令不受影响。
   会话里写了它就完全替换全局的忽略前缀，不写则用全局的。
-- `proactive.enabled` 只能把该聊天的主动说话关小：`false` 一定不主动开口；不写时跟随
-  全局 `proactive.enabled`；全局 `proactive.enabled` 为 `false` 时心跳不运行，会话写 `true`
-  也不会重新开启。`wake: none` 同样会关掉主动说话。
+- `proactive.enabled`：只有写 `true` 的聊天才会主动开口；不写和写 `false` 都不参与。
+  全局 `proactive.enabled` 为 `false` 时心跳不运行，会话写 `true` 也不会重新开启。
+  `wake: none` 同样会关掉主动说话。
+- `diary.enabled`：只有写 `true` 的聊天才会记录聊天流水并生成日记；不写和写 `false` 都不生成。
+  全局 `diary.enabled` 为 `false` 时整个日记功能停摆，会话写 `true` 也不会重新开启。
+  归到某个聊天的日记（工具、`/diary` 命令、定时生成、推送）都以该聊天为目标，不再固定指向 owner 私聊。
 - `proactive.startProbability` 是这个聊天单次心跳的触发概率（0 到 1），写了就用它，
   不再随沉默时长增长；没写就按全局公式算。沉默阈值两边一视同仁。
 - `collect.privateMs` / `collect.groupMs` 只作用于对应类型：私聊覆盖里写 `collect.groupMs`、
@@ -609,7 +611,7 @@ NapCat 连接断开后机器人就不再响应。
 - 必回与否写进提示词：命中时明确要求模型回复，没命中时允许它不回复；
   群里第一条 @ 的是别人时，提示词会明确说「这条消息不是在跟你说话，不要回复」。
 - 文件缺失按默认走；单个字段写错只忽略这一项并告警；整份文件解析失败沿用上一份配置。
-- `/status` 会列出每个聊天的唤醒方式与主动说话开关。
+- `/status` 会列出每个聊天的唤醒方式、主动说话与日记开关。
 - 可在面板编辑：管理面板的「会话覆盖」页可以直接增删改每个聊天键的覆盖项（含工具配置档），
   校验用的是同一份解析规则（字段写错只忽略这一项并告警），保存后下一条消息即生效
   （详见 `docs/guide/panel.md`）。
@@ -727,7 +729,6 @@ OpenCode 的附件只接受 `file:` 与 `data:`。远端图片与文件会先下
 | `diary.retentionDays`  | `30`     | 原始素材保留天数，只清素材，不动日记成品                                      |
 | `diary.summaryTime`    | `23:30`  | 每天几点生成日记（本地时间 `HH:mm`）                                          |
 | `diary.tickSeconds`    | `3600`   | 调度心跳间隔（秒）                                                            |
-| `diary.summaryTargets` | `[]`     | 只给这些聊天生成日记；留空表示放行名单内全部                                  |
 | `diary.push`           | `owner`  | 日记推给谁：`owner` / `group` / `none`                                        |
 | `diary.backfill`       | `false`  | 是否用 NapCat 历史消息回补素材                                                |
 | `diary.backfillMax`    | `1000`   | 回补时最多取多少条历史消息                                                    |
@@ -738,8 +739,8 @@ OpenCode 的附件只接受 `file:` 与 `data:`。远端图片与文件会先下
 - `diary.path` 为空时用工作目录下的 `diary/`；填相对路径也按工作目录解析。
 - `diary.summaryTime` 必须是 `HH:mm`，写错会告警并回退到 `23:30`。
 - `diary.push` 只能是 `owner`、`group`、`none`，写错会告警并回退到 `owner`。
-- `diary.summaryTargets` 里的目标写法是 `group:123` / `private:456`；
-  填了就只处理这些目标（还要通过准入判定），留空则处理放行名单里的全部目标。
+- `diary.summaryTargets` 已移除：哪些聊天生成日记改由会话覆盖里的 `diary.enabled` 决定，
+  还要通过准入判定；`diary.enabled` 只是全局总开关。
 - 日记成品不设条数上限，也不会自动清理；`diary.retentionDays` 只作用于 `diary/raw/` 下的素材。
 - 自动生成依赖调度器，OpenCode 的 location 空闲超时会卸载插件、定时器随之消失；
   需要它长期运行就按「保活」一节关掉 `experimental.location_idle_timeout`。

@@ -2,6 +2,18 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [Unreleased]
+
+### 破坏性变更
+
+- 「哪些聊天参与」不再写在 `config.json`：`proactive.allowGroups`、`proactive.allowUsers`、
+  `diary.summaryTargets` 三项被移除，不提供迁移：旧键留在文件里只会收到未知配置告警，需要手动删掉。
+  参与名单改由会话覆盖（`chat-overrides.json`）表达：`proactive.enabled: true` 的聊天才参与主动说话，
+  `diary.enabled: true` 的聊天才记日记；两项都不写表示不参与（`proactive.enabled` 原先「不写跟随全局白名单」的语义一并取消）。
+- 日记不再固定指向 owner 私聊：日记工具、`/diary`、定时生成与推送都以调用所在的聊天为目标，
+  范围是会话覆盖里开启日记、且在准入名单里的聊天。`diary.enabled` 只作为全局总开关保留在 `config.json`。
+- 日记生成会话改为按聊天拆分，各自的存储键、日期与聊天标记独立，不同聊天不再共用一份模型上下文。
+
 ## [1.0.1] - 2026-11-30
 
 ### Fixed
