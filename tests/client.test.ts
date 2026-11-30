@@ -15,6 +15,9 @@ function makeApi(overrides: Record<string, unknown> = {}): OneBotApi {
     getFile: vi.fn(async () => ({ file: LOCAL_PATH, url: CDN_URL })),
     getImage: vi.fn(async () => ({ file: LOCAL_PATH, url: CDN_URL })),
     getRecord: vi.fn(async () => ({ file: LOCAL_PATH, url: "https://cdn.example.com/a.mp3" })),
+    raw: {
+      get_private_file_url: vi.fn(async () => ({ url: "https://cdn.example.com/private.bin" })),
+    },
     ...overrides,
   } as unknown as OneBotApi
 }
@@ -108,5 +111,50 @@ describe("hydrateSegment", () => {
     const segment = { type: "text", data: { text: "hi" } } as MessageSegment
     await hydrateSegment(api, segment, makeLogger())
     expect(api.getFile).not.toHaveBeenCalled()
+  })
+
+  it("swaps a private file link with the sender QQ number and file id", async () => {
+    const api = makeApi()
+    const segment = {
+      type: "file",
+      data: { file: "报告.pdf", file_id: "fid-1" },
+    } as unknown as MessageSegment
+    await hydrateSegment(api, segment, makeLogger(), { privateUserId: "12345" })
+    expect(api.raw.get_private_file_url).toHaveBeenCalledWith({
+      user_id: "12345",
+      file_id: "fid-1",
+    })
+    expect(api.getFile).not.toHaveBeenCalled()
+    expect(segmentData(segment).url).toBe("https://cdn.example.com/private.bin")
+  })
+
+  it("falls back to get_file when the private link exchange fails", async () => {
+    const logger = makeLogger()
+    const api = makeApi({
+      raw: {
+        get_private_file_url: vi.fn(async () => {
+          throw new Error("boom")
+        }),
+      },
+    })
+    const segment = {
+      type: "file",
+      data: { file: "报告.pdf", file_id: "fid-1" },
+    } as unknown as MessageSegment
+    await hydrateSegment(api, segment, logger, { privateUserId: "12345" })
+    expect(api.getFile).toHaveBeenCalledWith("fid-1")
+    expect(segmentData(segment).url).toBe(CDN_URL)
+    expect(logger.debug).toHaveBeenCalled()
+  })
+
+  it("keeps using get_file for group files", async () => {
+    const api = makeApi()
+    const segment = {
+      type: "file",
+      data: { file: "报告.pdf", file_id: "fid-1" },
+    } as unknown as MessageSegment
+    await hydrateSegment(api, segment, makeLogger())
+    expect(api.raw.get_private_file_url).not.toHaveBeenCalled()
+    expect(api.getFile).toHaveBeenCalledWith("fid-1")
   })
 })

@@ -25,6 +25,12 @@ interface MediaFileLike {
   url?: unknown
 }
 
+/** 补全直链时的上下文：私聊文件要用对端 QQ 号换链接。 */
+export interface HydrateOptions {
+  /** 私聊对端 QQ 号；群聊与其它场景不传。 */
+  privateUserId?: number | string
+}
+
 function isMediaSegmentType(type: string): type is MediaSegmentType {
   return (MEDIA_SEGMENT_TYPES as readonly string[]).includes(type)
 }
@@ -58,6 +64,7 @@ export async function hydrateSegment(
   api: OneBotApi,
   segment: MessageSegment,
   logger: Logger,
+  options: HydrateOptions = {},
 ): Promise<void> {
   if (!isMediaSegmentType(segment.type)) return
   const data = segment.data as MediaSegmentData
@@ -69,6 +76,22 @@ export async function hydrateSegment(
   if (/^(file|base64|data):/i.test(fileId)) return
 
   try {
+    // 私聊文件的直链要拿对端 QQ 号与 file_id 去换，普通 get_file 拿不到。
+    if (segment.type === "file" && options.privateUserId) {
+      try {
+        const shared = (await api.raw.get_private_file_url({
+          user_id: options.privateUserId,
+          file_id: fileId,
+        })) as (MediaFileLike & { data?: MediaFileLike }) | undefined
+        const sharedUrl = pickRemoteUrl(shared?.url, shared?.file, shared?.data?.url)
+        if (sharedUrl) {
+          data.url = sharedUrl
+          return
+        }
+      } catch (error) {
+        logger.debug(`换私聊文件链接失败 user=${options.privateUserId} file=${fileId}`, error)
+      }
+    }
     const file = (await api.getFile(fileId)) as MediaFileLike | undefined
     const direct = pickRemoteUrl(file?.url, file?.file)
     if (direct) {

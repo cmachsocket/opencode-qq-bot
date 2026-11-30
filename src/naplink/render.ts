@@ -364,6 +364,13 @@ function describeSegment(segment: Segment): string | undefined {
 }
 
 /**
+ * 补全直链时的上下文：私聊文件要用对端 QQ 号换链接，群聊不需要。
+ */
+function hydrateOptions(ctx: RenderContext): { privateUserId: number } | undefined {
+  return ctx.target.kind === "private" ? { privateUserId: ctx.target.id } : undefined
+}
+
+/**
  * 渲染一条文件消息：文本内联进提示词，其余作为附件交出。
  *
  * 文件名始终保留占位文本；额度用尽时连下载都不做，下载失败时只剩下文件名。
@@ -377,7 +384,7 @@ async function renderDocument(
   const data = segment.data as { file?: string; name?: string; url?: string }
   const name = safeDocumentName(data.name || data.file || "文件")
   const label = `[文件]${sanitizeUntrustedText(name)}`
-  await hydrateSegment(ctx.api, segment, ctx.logger)
+  await hydrateSegment(ctx.api, segment, ctx.logger, hydrateOptions(ctx))
   const url = data.url || data.file
   // `file` 字段常常只是文件名或 NapCat 本地路径，拿不到直链时只留占位文本。
   if (!url || !/^(https?:|data:|base64:\/\/)/i.test(url)) return { text: label }
@@ -447,7 +454,7 @@ async function renderForwardSegments(
           parts.push(imagePlaceholder(segment))
           // 额度在下载前扣掉：额度用尽就不再下载。
           if (!reserveImage(budget)) break
-          await hydrateSegment(ctx.api, segment, ctx.logger)
+          await hydrateSegment(ctx.api, segment, ctx.logger, hydrateOptions(ctx))
           const url = segment.data.url || segment.data.file
           if (!url) break
           const stored = await ctx.media.storeImage(url)
@@ -670,7 +677,7 @@ export async function renderMessage(
           textBuffer.push(`${imagePlaceholder(segment)} `)
           // 额度在下载前扣掉：额度用尽就不再下载。
           if (!reserveImage(budget)) break
-          await hydrateSegment(ctx.api, segment, ctx.logger)
+          await hydrateSegment(ctx.api, segment, ctx.logger, hydrateOptions(ctx))
           const url = segment.data.url || segment.data.file
           if (!url) break
           const stored = await ctx.media.storeImage(url)
