@@ -104,6 +104,8 @@ export interface ChatOverride {
   "wake.prefixes"?: string[]
   /** 忽略前缀：命中即整条不理。 */
   "wake.ignorePrefixes"?: string[]
+  /** 该聊天使用的工具配置档名，留空跟随默认档。 */
+  profile?: string
   /** 是否允许主动说话。 */
   "proactive.enabled"?: boolean
   /** 主动说话的触发概率。 */
@@ -142,8 +144,6 @@ export interface ToolPolicyFile {
   defaultProfile: string
   /** 配置档：名字 → 允许 / 禁止的工具。 */
   profiles: Record<string, ToolProfile>
-  /** 聊天键 → 配置档。 */
-  chats: Record<string, string>
 }
 
 /** 两个独立配置文件的接口返回。 */

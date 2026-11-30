@@ -15,6 +15,7 @@
     ChatOverridesFile,
     DocumentResponse,
     DocumentSaveResponse,
+    ToolPolicyFile,
   } from "$lib/types"
 
   interface Props {
@@ -33,6 +34,7 @@
     { path: "proactive.startProbability", label: "主动概率", hint: "0 到 1 之间的数字" },
     { path: "collect.privateMs", label: "私聊收集窗口（毫秒）", hint: "留空表示跟随全局，0 表示立即回复" },
     { path: "collect.groupMs", label: "群聊收集窗口（毫秒）", hint: "留空表示跟随全局，0 表示立即回复" },
+    { path: "profile", label: "工具配置档", hint: "该聊天使用的工具配置档名，留空表示跟随默认" },
     { path: "agent", label: "agent", hint: "覆盖这个聊天用的 agent" },
     { path: "model", label: "模型", hint: "provider/model[/variant]" },
     { path: "soulPath", label: "角色设定路径", hint: "覆盖 soulPath" },
@@ -52,6 +54,8 @@
   let tone = $state<"ok" | "error">("ok")
   let warnings = $state<string[]>([])
   let errors = $state<Record<string, string>>({})
+  /** 可选的工具配置档名，来自 tool-profiles.json。 */
+  let profileNames = $state<string[]>([])
 
   /** 正在编辑的聊天键；空串表示新增。 */
   let editing = $state<string | undefined>(undefined)
@@ -71,12 +75,23 @@
     try {
       doc = await api.chatOverrides()
       warnings = doc.warnings ?? []
+      await loadProfileNames()
       message = ""
       tone = "ok"
     } catch (cause) {
       fail(cause)
     } finally {
       loading = false
+    }
+  }
+
+  /** 读取可用的工具配置档名：档位选单里要给候选项。 */
+  async function loadProfileNames(): Promise<void> {
+    try {
+      const policy = await api.toolProfiles()
+      profileNames = Object.keys((policy.value as ToolPolicyFile | undefined)?.profiles ?? {})
+    } catch {
+      profileNames = []
     }
   }
 
@@ -121,6 +136,7 @@
         override?.["collect.groupMs"] === undefined
           ? ""
           : String(override["collect.groupMs"]),
+      profile: override?.profile ?? "",
       agent: override?.agent ?? "",
       model: modelText(override?.model),
       soulPath: override?.soulPath ?? "",
@@ -146,6 +162,7 @@
       "proactive.startProbability": "",
       "collect.privateMs": "",
       "collect.groupMs": "",
+      profile: "",
       agent: "",
       model: "",
       soulPath: "",
@@ -353,6 +370,7 @@
               <Table.Head>主动</Table.Head>
               <Table.Head>概率</Table.Head>
               <Table.Head>收集</Table.Head>
+              <Table.Head>配置档</Table.Head>
               <Table.Head>agent</Table.Head>
               <Table.Head>模型</Table.Head>
               <Table.Head>角色设定</Table.Head>
@@ -375,6 +393,7 @@
                 </Table.Cell>
                 <Table.Cell>{summary(override["proactive.startProbability"])}</Table.Cell>
                 <Table.Cell class="text-xs">{collectSummary(override)}</Table.Cell>
+                <Table.Cell class="text-xs">{summary(override.profile)}</Table.Cell>
                 <Table.Cell class="text-xs">{summary(override.agent)}</Table.Cell>
                 <Table.Cell class="text-xs">{summary(modelText(override.model))}</Table.Cell>
                 <Table.Cell class="text-xs">
@@ -467,6 +486,23 @@
                     <Select.Item value={EMPTY_CHOICE}>跟随默认</Select.Item>
                     <Select.Item value="true">允许</Select.Item>
                     <Select.Item value="false">不允许</Select.Item>
+                  </Select.Content>
+                </Select.Root>
+              {:else if field.path === "profile"}
+                <Select.Root
+                  type="single"
+                  value={String(draft[field.path] ?? "") === "" ? EMPTY_CHOICE : String(draft[field.path])}
+                  onValueChange={(next) =>
+                    (draft[field.path] = next === EMPTY_CHOICE ? "" : (next ?? ""))}
+                >
+                  <Select.Trigger id={`chat-${field.path}`} class="w-full">
+                    <Select.Value placeholder="跟随默认" />
+                  </Select.Trigger>
+                  <Select.Content>
+                    <Select.Item value={EMPTY_CHOICE}>跟随默认</Select.Item>
+                    {#each profileNames as name (name)}
+                      <Select.Item value={name}>{name}</Select.Item>
+                    {/each}
                   </Select.Content>
                 </Select.Root>
               {:else if field.path === "proactive.startProbability"}

@@ -33,11 +33,6 @@
   let allowInput = $state<string[]>([])
   let denyInput = $state<string[]>([])
 
-  /** 正在编辑的聊天映射；空串表示新增。 */
-  let mapping = $state<string | undefined>(undefined)
-  let mappingKey = $state("")
-  let mappingProfile = $state("")
-
   /** 生效的工具配置。 */
   let policy = $derived((doc?.value as ToolPolicyFile | undefined) ?? undefined)
   /** 文件里写着的配置档：不在这里的都是内置档。 */
@@ -163,20 +158,9 @@
     }
   }
 
-  /** 删掉一个配置档：还在被引用的地方一并解掉。 */
+  /** 删掉一个配置档：默认档被引用时一并改回内置默认。 */
   async function removeProfile(name: string): Promise<void> {
-    // 被引用的档直接删会留下一地悬空引用：这里把引用一起清掉，
-    // 用户只需要知道「哪些地方不再指向它了」。
     const patch: Record<string, unknown> = { profiles: { [name]: null } }
-    const chats: Record<string, null> = {}
-    const unlinked: string[] = []
-    for (const [key, profile] of Object.entries(policy?.chats ?? {})) {
-      if (profile === name) {
-        chats[key] = null
-        unlinked.push(key)
-      }
-    }
-    if (Object.keys(chats).length > 0) patch.chats = chats
     let defaultUnlinked = false
     if (fileDefault === name) {
       patch.defaultProfile = null
@@ -189,8 +173,7 @@
       warnings = result.warnings ?? []
       errors = {}
       tone = "ok"
-      const notes: string[] = []
-      if (unlinked.length > 0) notes.push(`已解掉聊天映射 ${unlinked.join("、")}`)
+      const notes: string[] = ["会话覆盖里可能还有引用，需要自行调整。"]
       if (defaultUnlinked) notes.push("已把默认配置档改回内置默认")
       message = [`已删除配置档 ${name}。`, ...notes, result.note].join(" ")
       if (editing === name) editing = undefined
@@ -212,80 +195,6 @@
       tone = "ok"
       message = result.restartRequired ? result.note : `已保存。${result.note}`
       if (result.restartRequired) onrestart?.(["tool-profiles:defaultProfile"])
-    } catch (cause) {
-      fail(cause)
-    } finally {
-      busy = false
-    }
-  }
-
-  /** 编辑一个聊天映射。 */
-  function editMapping(key: string): void {
-    mapping = key
-    mappingKey = key
-    mappingProfile = policy?.chats?.[key] ?? ""
-    errors = {}
-    message = ""
-  }
-
-  /** 新增一个聊天映射。 */
-  function createMapping(): void {
-    mapping = ""
-    mappingKey = ""
-    mappingProfile = profileNames[0] ?? ""
-    errors = {}
-    message = ""
-  }
-
-  /** 关闭映射表单。 */
-  function cancelMapping(): void {
-    mapping = undefined
-    errors = {}
-  }
-
-  /** 保存聊天映射。 */
-  async function saveMapping(): Promise<void> {
-    const key = mappingKey.trim()
-    if (key === "") {
-      errors = { mappingKey: "请填写聊天键" }
-      tone = "error"
-      message = "聊天键不能为空"
-      return
-    }
-    if (mappingProfile === "") {
-      errors = { mappingProfile: "请选择配置档" }
-      tone = "error"
-      message = "聊天映射要指向一个配置档"
-      return
-    }
-    busy = true
-    try {
-      const result = await api.saveToolProfiles({ chats: { [key]: mappingProfile } })
-      doc = result.document
-      warnings = result.warnings ?? []
-      mapping = undefined
-      errors = {}
-      tone = "ok"
-      message = result.restartRequired ? result.note : `已保存。${result.note}`
-      if (result.restartRequired) onrestart?.([`tool-profiles:chats.${key}`])
-    } catch (cause) {
-      fail(cause)
-    } finally {
-      busy = false
-    }
-  }
-
-  /** 删掉一个聊天映射。 */
-  async function removeMapping(key: string): Promise<void> {
-    busy = true
-    try {
-      const result = await api.saveToolProfiles({ chats: { [key]: null } })
-      doc = result.document
-      warnings = result.warnings ?? []
-      errors = {}
-      tone = "ok"
-      message = `已删除 ${key} 的映射。${result.note}`
-      if (mapping === key) mapping = undefined
     } catch (cause) {
       fail(cause)
     } finally {
@@ -498,107 +407,5 @@
       </section>
     {/if}
 
-    <section class="space-y-3 rounded-lg border p-4">
-      <div class="flex items-center gap-2">
-        <h2 class="text-sm font-semibold">聊天映射</h2>
-        <Button variant="ghost" size="sm" class="ml-auto" onclick={createMapping}>
-          <Plus class="size-4" />
-          新增映射
-        </Button>
-      </div>
-      {#if Object.keys(policy?.chats ?? {}).length === 0}
-        <p class="text-muted-foreground text-sm">没有按聊天的映射，全部用默认配置档。</p>
-      {:else}
-        <Table.Root>
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>聊天键</Table.Head>
-              <Table.Head>配置档</Table.Head>
-              <Table.Head></Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {#each Object.entries(policy?.chats ?? {}) as [key, name] (key)}
-              <Table.Row>
-                <Table.Cell class="font-mono text-xs">{key}</Table.Cell>
-                <Table.Cell>
-                  <Badge variant="outline">{name}</Badge>
-                </Table.Cell>
-                <Table.Cell>
-                  <div class="flex items-center gap-1">
-                    <Button variant="ghost" size="sm" onclick={() => editMapping(key)}>
-                      <Pencil class="size-4" />
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onclick={() => void removeMapping(key)}
-                    >
-                      <Trash2 class="size-4" />
-                      删除
-                    </Button>
-                  </div>
-                </Table.Cell>
-              </Table.Row>
-            {/each}
-          </Table.Body>
-        </Table.Root>
-      {/if}
-    </section>
-
-    {#if mapping !== undefined}
-      <section class="space-y-3 rounded-lg border p-4">
-        <h2 class="text-sm font-semibold">
-          {mapping === "" ? "新增聊天映射" : `编辑映射 ${mapping}`}
-        </h2>
-        <div class="grid gap-4 md:grid-cols-2">
-          <div class="space-y-1.5">
-            <Label for="mapping-key" class="text-sm">聊天键</Label>
-            <Input
-              id="mapping-key"
-              value={mappingKey}
-              disabled={mapping !== ""}
-              placeholder="group:100 或 private:200"
-              oninput={(event) => (mappingKey = event.currentTarget.value)}
-            />
-            <p class="text-muted-foreground text-xs">只能是 group:群号 或 private:账号。</p>
-            {#if errorFor("chats") || errorFor(`chats.${mappingKey.trim()}`)}
-              <p class="text-destructive text-xs">
-                {errorFor("chats") || errorFor(`chats.${mappingKey.trim()}`)}
-              </p>
-            {/if}
-          </div>
-          <div class="space-y-1.5">
-            <Label for="mapping-profile" class="text-sm">配置档</Label>
-            <Select.Root
-              type="single"
-              value={mappingProfile}
-              onValueChange={(next) => (mappingProfile = next ?? "")}
-            >
-              <Select.Trigger id="mapping-profile" class="w-full">
-                <Select.Value placeholder="选择配置档" />
-              </Select.Trigger>
-              <Select.Content>
-                {#each profileNames as name (name)}
-                  <Select.Item value={name}>{name}</Select.Item>
-                {/each}
-              </Select.Content>
-            </Select.Root>
-            {#if errorFor(`chats.${mappingKey.trim()}`)}
-              <p class="text-destructive text-xs">{errorFor(`chats.${mappingKey.trim()}`)}</p>
-            {/if}
-          </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <Button size="sm" disabled={busy} onclick={() => void saveMapping()}>
-            <Save class="size-4" />
-            保存
-          </Button>
-          <Button variant="ghost" size="sm" onclick={cancelMapping}>取消</Button>
-        </div>
-      </section>
-    {/if}
   {/if}
 </div>

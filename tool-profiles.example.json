@@ -17,9 +17,5 @@
       "allow": ["*"],
       "deny": []
     }
-  },
-  "chats": {
-    "group:100": "readonly",
-    "private:200": "chat"
   }
 }
