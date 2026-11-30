@@ -24,7 +24,7 @@
 ## 版本现状
 
 - npm 最新：`0.11.0`（`@cmach_socket/opencode-qq-bot`）；`1.0.0` 已暂存，等 2FA 批准。
-- 仓库当前：`1.0.0`。
+- 仓库当前：`1.0.1`（面板服务不再劫持宿主的全局 `Request`/`Response`；打 tag 后由 CI 暂存）。
 - `0.9.0` 起 npm 包里带上面板前端产物（`web/dist`）：发布工作流会在 `npm stage publish`
   之前构建前端，`web/dist` 与 `web/node_modules` 都在 `.gitignore` 里，打包不会带上多余文件。
 - `0.7.1` 曾打过 tag，但版本号不合上表的策略（工具入参与日记范围属于不兼容变更），

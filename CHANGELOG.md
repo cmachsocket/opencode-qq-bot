@@ -2,6 +2,15 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [1.0.1] - 2026-11-30
+
+### Fixed
+
+- 面板服务不再劫持宿主进程的全局 `Request`/`Response`：`@hono/node-server` 默认会用轻量版替换全局对象，
+  宿主里走 Bun 原生 HTTP 路径的代码会因此报
+  `Expected a Response object, but received 'Response (lightweight)'`。面板启动时显式传
+  `overrideGlobalObjects: false`，宿主全局对象保持原生实现。
+
 ## [1.0.0] - 2026-11-30
 
 首个稳定版：从 1.0 起对外接口与配置按语义化版本演进，破坏性变更走 major 版本号。
