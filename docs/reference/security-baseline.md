@@ -35,19 +35,21 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 | 远端媒体 URL                         | NapCat → 目标站点            | `qq_send_image` / `qq_send_record` | 插件只预检地址，下载由 NapCat 完成               |
 | 入站图片与文件 URL                   | 目标站点（第三方图床 / CDN） | 收到图片或文件消息                 | 由插件下载，只允许公网地址                       |
 | 日记素材（聊天文本）                 | 模型供应商 API               | 自动生成日记时                     | 素材是群友可控文本，进提示词前先净化             |
+| 用户档案与用户画像正文               | 模型供应商 API               | 会话开始注入、模型调用读取工具时   | 用户自己写的 `USER.md` 与模型记的画像都进提示词  |
 
-不会离机的：`napcat.token`、模型密钥、日志文件、工作目录里的其它文件（除非模型显式
-通过发送工具发出去，而发送工具只认白名单目录）。
+不会离机的：`napcat.token`、模型密钥、日志文件、工作目录里的其它文件（`USER.md` 与用户画像除外，见上表；
+除非模型显式通过发送工具发出去，而发送工具只认白名单目录）。
 
 ## 本机落盘
 
-| 内容                   | 默认位置                               | 说明                                                                                           |
-| ---------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| 工作目录（会话上下文） | `$XDG_DATA_HOME/opencode-qq-bot`       | 未设置时 `~/.local/share/...`；每个聊天一个 `chats/<聊天>/` 子目录（`workspace/` 与 `media/`） |
-| 日志                   | `$XDG_STATE_HOME/opencode-qq-bot/logs` | 未设置时 `~/.local/state/...`；每行脱敏后写入                                                  |
-| 媒体缓存               | 工作目录 `chats/<聊天>/media/`         | 入站图片与文件；全局收藏表情在 `media/`                                                        |
-| 日记与素材             | 工作目录 `diary/`（`diary.path` 可改） | 成品 `diary/<聊天>/<日期>.md`，素材 `diary/raw/<聊天>/<日期>.jsonl`                            |
-| 机器级锁               | 工作目录旁的锁文件                     | 同一台机器只允许一个实例消费 NapCat                                                            |
+| 内容                   | 默认位置                                                               | 说明                                                                                           |
+| ---------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 工作目录（会话上下文） | `$XDG_DATA_HOME/opencode-qq-bot`                                       | 未设置时 `~/.local/share/...`；每个聊天一个 `chats/<聊天>/` 子目录（`workspace/` 与 `media/`） |
+| 日志                   | `$XDG_STATE_HOME/opencode-qq-bot/logs`                                 | 未设置时 `~/.local/state/...`；每行脱敏后写入                                                  |
+| 媒体缓存               | 工作目录 `chats/<聊天>/media/`                                         | 入站图片与文件；全局收藏表情在 `media/`                                                        |
+| 用户档案与用户画像     | 工作目录 `chats/<聊天>/USER.md` 与 `chats/<聊天>/workspace/PROFILE.md` | 前者由用户自己写、插件只读；后者由模型维护，插件落盘                                           |
+| 日记与素材             | 工作目录 `diary/`（`diary.path` 可改）                                 | 成品 `diary/<聊天>/<日期>.md`，素材 `diary/raw/<聊天>/<日期>.jsonl`                            |
+| 机器级锁               | 工作目录旁的锁文件                                                     | 同一台机器只允许一个实例消费 NapCat                                                            |
 
 这些目录都不要放进仓库、网盘同步目录或公开可读路径。
 
@@ -78,6 +80,8 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 | 21  | 发文件只允许白名单目录里的普通文件，软链接越界一律拒绝                                                                                                                             | `src/media-path.ts`、`src/tools/qq.ts`                                                    | `tests/media-path.test.ts`、`tests/tools.test.ts`                              |
 | 22  | 日记推送前扫描文件正文（前 4KB），命中敏感信息时整条推送不发                                                                                                                       | `src/diary/scheduler.ts`、`src/diary/command.ts`                                          | `tests/diary.test.ts`                                                          |
 | 23  | 绑定的会话读不到时不重建：只在这个聊天的目录里找回历史会话（消息最多的那条），确实没有才新建；别的目录里的会话不会被接管；找回成功时绑定直接换成旧会话，不落空绑定                 | `src/session/manager.ts`、`src/session/find.ts`                                           | `tests/session-recovery.test.ts`                                               |
+| 24  | 用户档案只读不改：`USER.md` 由用户自己写，插件与模型都不写它；模型只写当前聊天自己的画像 `PROFILE.md`，两者互不覆盖                                                                | `src/user/store.ts`、`src/tools/qq.ts`、`src/fs/atomic.ts`                                | `tests/user-md.test.ts`、`tests/tools.test.ts`                                 |
+| 25  | 档案与画像按聊天隔离：注入与工具都只作用于会话绑定的那个聊天；正文先做结构净化再温和截断，每个会话只注入一次                                                                       | `src/user/inject.ts`、`src/user/store.ts`、`src/index.ts`                                 | `tests/user-md.test.ts`                                                        |
 
 已知局限（不是 bug，但改代码时要记住）：
 

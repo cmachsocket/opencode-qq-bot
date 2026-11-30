@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- 用户档案与用户画像：每个聊天目录下有一份用户自己写的 `USER.md`（`chats/<kind>-<id>/USER.md`，插件只读不改），
+  和一份模型自己维护的用户画像（`chats/<kind>-<id>/workspace/PROFILE.md`）。会话开始时注入一次，之后不再重复注入，
+  模型改用 `qq_read_user_md`、`qq_user_profile` 按需取用；两个工具都只作用于当前聊天。
+  详见 [docs/guide/user-md.md](docs/guide/user-md.md)。
+
 ### 破坏性变更
 
 - 「哪些聊天参与」不再写在 `config.json`：`proactive.allowGroups`、`proactive.allowUsers`、

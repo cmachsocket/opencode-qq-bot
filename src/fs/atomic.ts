@@ -7,7 +7,8 @@ import writeFileAtomic from "write-file-atomic"
  *
  * 临时文件 + fsync + rename：中途失败不会留下半截文件；
  * 写之前把旧内容存成 `.bak`，写坏了还能翻回去。
- * `config/config.json`、`config/chat-overrides.json` 与 `config/tool-profiles.json` 共用这一份实现。
+ * `config/config.json`、`config/chat-overrides.json`、`config/tool-profiles.json`
+ * 与每个聊天的用户画像共用这一份实现。
  *
  * 目标必须是普通文件：符号链接一律拒绝写。`write-file-atomic` 会把临时文件
  * rename 到链接指向的真实文件上，链接本身还在，但替换的是别人的 inode；
@@ -45,6 +46,23 @@ async function fsyncDirectory(path: string): Promise<void> {
 }
 
 /**
+ * 原子写文本文件。
+ *
+ * 目录按 `0700` 创建，文件按 `0600` 写；临时文件 + fsync + rename，
+ * 中途失败不会留下半截文件。
+ *
+ * @throws 目标是符号链接时抛错，避免写穿到别处。
+ */
+export async function writeTextAtomic(path: string, text: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: DIR_MODE })
+  if (await isSymlink(path)) {
+    throw new Error(`拒绝写入符号链接：${path}（请把它换成普通文件再试）`)
+  }
+  await writeFileAtomic(path, text, { mode: FILE_MODE, fsync: true })
+  await fsyncDirectory(dirname(path))
+}
+
+/**
  * 原子写 JSON 文件。
  *
  * 目录按 `0700` 创建，文件按 `0600` 写；备份由调用方单独做。
@@ -52,13 +70,7 @@ async function fsyncDirectory(path: string): Promise<void> {
  * @throws 目标是符号链接时抛错，避免写穿到别处。
  */
 export async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true, mode: DIR_MODE })
-  if (await isSymlink(path)) {
-    throw new Error(`拒绝写入符号链接：${path}（请把它换成普通文件再试）`)
-  }
-  const text = `${JSON.stringify(value, null, 2)}\n`
-  await writeFileAtomic(path, text, { mode: FILE_MODE, fsync: true })
-  await fsyncDirectory(dirname(path))
+  await writeTextAtomic(path, `${JSON.stringify(value, null, 2)}\n`)
 }
 
 /**

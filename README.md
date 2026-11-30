@@ -138,6 +138,8 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 | `qq_diary_write`           | 写日记，`content` 正文，`date` 省略即今天，`title` 标题；仅 owner，且该聊天已开启日记                          |
 | `qq_diary_read`            | 读日记，`date` 省略即最近一篇；仅 owner，且该聊天已开启日记                                                    |
 | `qq_diary_list`            | 列日记，`days` 默认最近 7 篇，只列日期与标题；仅 owner，且该聊天已开启日记                                     |
+| `qq_read_user_md`          | 读当前聊天的 `USER.md`（用户自己写的档案），没有文件时只回一句，不会替用户创建                                 |
+| `qq_user_profile`          | 读写当前聊天的用户画像：带 `content` 写入，`mode` 取 `replace`（默认）或 `append`；不带只读                    |
 
 发送类工具（消息、图片、语音、收藏表情、转发、戳一戳）成功后都算本轮已回复，不会再触发补发提醒。
 要分多条发，把多条内容放进同一次调用的列表参数里（`content` / `file` / `id` 都是列表），一次发完。
@@ -289,6 +291,17 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 - 日记功能有全局总开关 `diary.enabled`，默认开启；关掉后所有聊天都不采集、不生成、不推送。
 
 详见 [docs/guide/diary.md](docs/guide/diary.md)。
+
+## 用户档案与用户画像
+
+每个聊天各有一份**用户自己写**的 `USER.md`，和一份**模型自己维护**的用户画像；两者分开存放，谁也覆盖不了谁。
+
+- `USER.md` 放在机器人工作目录的 `chats/<kind>-<id>/USER.md`（群聊 `chats/group-100/`、私聊 `chats/private-200/`）：主人自己写，插件只读不改。
+- 用户画像放在同一聊天的 `chats/<kind>-<id>/workspace/PROFILE.md`，由模型用 `qq_user_profile` 维护：带 `content` 写入（`mode=append` 只追加一条），不带就是读。
+- 会话开始时把这两份注入模型一次，之后不再重复注入；模型按需调用 `qq_read_user_md`、`qq_user_profile` 取用。
+- 两个工具都只作用于当前聊天；名字都在 `qq_*` 下，配置档的 `deny` 里写 `qq_user_*` 就能收掉。
+
+详见 [docs/guide/user-md.md](docs/guide/user-md.md)。
 
 ## 行为
 

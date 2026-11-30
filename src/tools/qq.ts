@@ -23,7 +23,7 @@ import {
 import type { FavoriteIndex } from "../emoji/favorite-index"
 import type { Logger } from "../logger"
 import type { OutboundMedia } from "../media-path"
-import { neutralizeStructureTags, sanitizeUntrustedText } from "../model-view"
+import { neutralizeStructureTags, sanitizeDocumentText, sanitizeUntrustedText } from "../model-view"
 import type { QQClient } from "../naplink/client"
 import type { ChatOverrides } from "../overrides"
 import { splitGraphemes, splitMessage, segmentDelayMs, toPlainText } from "../outbound"
@@ -33,6 +33,8 @@ import type { SensitiveChecker } from "../sensitive"
 import type { SessionManager } from "../session/manager"
 import type { Tracer } from "../trace"
 import { softTruncate } from "../text"
+import { READ_USER_MD_TOOL, USER_PROFILE_TOOL } from "../user/inject"
+import type { UserStore } from "../user/store"
 import type { ChatWorkspaces } from "../workspace"
 
 /** 工具命名空间，最终工具名为 qq_send_message 等。 */
@@ -71,6 +73,8 @@ export const QQ_TOOL_NAMES = [
   "qq_diary_write",
   "qq_diary_read",
   "qq_diary_list",
+  READ_USER_MD_TOOL,
+  USER_PROFILE_TOOL,
 ] as const
 
 export interface ToolDeps {
@@ -95,6 +99,8 @@ export interface ToolDeps {
   workspaces: ChatWorkspaces
   /** 日记读写，供 qq_diary_* 使用；不传就不注册日记工具。 */
   diary?: DiaryStore
+  /** 用户档案与用户画像的存取，供 qq_read_user_md / qq_user_profile 使用。 */
+  users: UserStore
   /** 会话覆盖：决定哪些聊天开着日记。 */
   overrides: ChatOverrides
   /** 调用链追踪器；不传就不记追踪。 */
@@ -165,6 +171,12 @@ interface DownloadFileInput {
 interface FileInput {
   file?: string[]
   name?: string[]
+}
+
+/** 用户画像工具的入参：带 content 表示写入，省略表示只读取。 */
+interface UserProfileInput {
+  content?: string
+  mode?: string
 }
 
 /** 合并转发里的一个节点：发送者固定为机器人自己，正文是纯文本。 */
@@ -409,6 +421,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     sensitive,
     workspaces,
     diary,
+    users,
     overrides,
     tracer,
   } = deps
@@ -1398,6 +1411,70 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
         },
       })
     }
+
+    // 用户档案与用户画像：作用域是当前聊天，模型不能跨聊天读写。
+    editor.add({
+      name: "read_user_md",
+      description:
+        "读取当前 QQ 群聊或私聊的 USER.md：用户自己写的档案（称呼、偏好、约定等）。需要按用户写下的资料回答、或回看这份资料时使用；USER.md 由用户维护，插件与模型都不会改它。文件还没有时只回报一句，不会替用户创建。",
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      options: { namespace: TOOL_NAMESPACE, codemode: false },
+      execute: async (_raw, context) => {
+        const prepared = prepareQuery(context.sessionID)
+        if (prepared.error) return prepared.error
+        const content = await users.readUserMd(prepared.target)
+        if (!content?.trim()) return text("当前聊天还没有 USER.md，用户还没写过档案。")
+        // 文件正文进模型前先净化：结构标签、零宽字符都不能带进去。
+        return text(sanitizeDocumentText(content))
+      },
+    })
+
+    editor.add({
+      name: "user_profile",
+      description:
+        "读写当前 QQ 群聊或私聊的用户画像：你自己维护的长期记忆（用户的偏好、习惯、正在做的事）。要记住新信息时带 content 写入；要回看或修正之前的判断时省略 content 读取。写入默认整份覆盖（mode=replace），只想追加一条用 mode=append。画像与 USER.md 是两回事，这个工具不会碰 USER.md。",
+      input: {
+        type: "object",
+        properties: {
+          content: { type: "string", description: "要写入画像的内容；省略表示只读取当前画像" },
+          mode: {
+            type: "string",
+            description: "写入方式：replace 整份覆盖（默认），append 追加到末尾",
+          },
+        },
+        additionalProperties: false,
+      },
+      options: { namespace: TOOL_NAMESPACE, codemode: false },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as UserProfileInput
+        const prepared = prepareQuery(context.sessionID)
+        if (prepared.error) return prepared.error
+        const target = prepared.target
+        const content = typeof input.content === "string" ? input.content : ""
+        // 不带 content 就是读：把当前画像原样回给模型。
+        if (!content.trim()) {
+          const profile = await users.readProfile(target)
+          if (!profile?.trim()) return text("当前聊天还没有用户画像。")
+          // 画像里可能有群友可控的原文，回给模型前先净化。
+          return text(sanitizeDocumentText(profile))
+        }
+        const mode = input.mode === "append" ? "append" : "replace"
+        try {
+          await users.writeProfile(target, content, mode)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          logger.warn(`${targetLabel(target)} 写用户画像失败`, { reason })
+          return text(`error: 写用户画像失败：${reason}`)
+        }
+        return text(
+          mode === "append" ? "已把内容追加到当前聊天的用户画像。" : "已更新当前聊天的用户画像。",
+        )
+      },
+    })
 
     editor.add({
       name: "send_file",

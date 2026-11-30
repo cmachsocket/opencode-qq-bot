@@ -79,6 +79,8 @@ import { FavoriteStore } from "./emoji/favorites"
 import { FavoriteIndex } from "./emoji/favorite-index"
 import { CollectionStore, RecentImages } from "./emoji/collection"
 import { EmojiLabeler } from "./emoji/label"
+import { UserInjector } from "./user/inject"
+import { UserStore } from "./user/store"
 import { ChatWorkspaces } from "./workspace"
 
 const RETRY_DELAY_MS = 1000
@@ -420,6 +422,9 @@ const initializer = {
         // 每个聊天各自的工作目录：会话与入站媒体都按聊天隔离，出站白名单也按角色收窄。
         const workspaces = new ChatWorkspaces(home.directory, logger, config.media.allowedDirs)
         await workspaces.cleanup()
+        // 用户档案（USER.md，用户自己写）与用户画像（模型自己维护）：都按聊天隔离。
+        const users = new UserStore(home.directory, logger)
+        const userInjector = new UserInjector(users)
         // 机器人共用媒体目录：收藏表情这类不属于任何聊天的文件。
         const media = await createMediaStore(logger, { root: workspaces.sharedMediaDir })
         // 插件自己发的文件（日记等）不经过模型，按工作目录整体放行。
@@ -611,6 +616,7 @@ const initializer = {
             sensitive,
             workspaces,
             diary: diaryStore,
+            users,
             overrides,
             tracer,
             // 没有机器级锁的实例不能发送：那是别的实例的机器人。
@@ -722,6 +728,11 @@ const initializer = {
             type: "text",
             text: `当前时间：${currentTimeText(config.timezone)}`,
           })
+          // 用户档案与画像：每个会话只在开头注入一次，之后模型自己按需用工具取。
+          const userContext = await userInjector.injectOnce(event.sessionID, target)
+          if (userContext) {
+            event.system.push({ type: "text", text: userContext })
+          }
           const active = manager.activeTurn(event.sessionID)
           const turn = active?.turn
           const role = active?.role ?? manager.currentRole(event.sessionID)

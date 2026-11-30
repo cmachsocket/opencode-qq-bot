@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { QQ_TOOL_NAMES, registerTools, TOOL_NAMESPACE } from "../src/tools/qq"
 import { DEFAULT_CONFIG, type QQBotConfig } from "../src/config"
@@ -18,6 +18,7 @@ import { SendRateLimiter } from "../src/rate-limit"
 import { SensitiveChecker } from "../src/sensitive"
 import type { SessionManager } from "../src/session/manager"
 import { Tracer } from "../src/trace"
+import { UserStore } from "../src/user/store"
 import { ChatWorkspaces } from "../src/workspace"
 import { accessConfig } from "./fixtures"
 
@@ -54,6 +55,8 @@ interface Harness {
   /** 入站媒体存储，供文件读取工具使用。 */
   media: import("../src/naplink/media").MediaStore
   workspaces: ChatWorkspaces
+  /** 用户档案与用户画像的存取。 */
+  users: UserStore
   /** 临时工作目录，媒体文件都放在这里。 */
   workspace: string
   /** 会话覆盖文件的路径，用例可按需写入。 */
@@ -177,6 +180,7 @@ async function createHarness(
     await writeFile(join(workspace, name), "media")
   }
   const workspaces = new ChatWorkspaces(workspace, logger as unknown as Logger)
+  const users = new UserStore(workspace, logger as unknown as Logger)
   const overridesPath = join(workspace, "chat-overrides.json")
   const overrides = new ChatOverrides(overridesPath, logger as unknown as Logger)
   const diary = new DiaryStore({
@@ -217,6 +221,7 @@ async function createHarness(
     tracer,
     canSend,
     diary,
+    users,
     overrides,
   })
 
@@ -231,6 +236,7 @@ async function createHarness(
     recentImages,
     media,
     workspaces,
+    users,
     workspace,
     overridesPath,
   }
@@ -252,6 +258,7 @@ describe("registerTools", () => {
       "qq_fetch_ptt_text",
       "qq_get_group_member_info",
       "qq_get_login_info",
+      "qq_read_user_md",
       "qq_request_reply",
       "qq_send_file",
       "qq_send_forward",
@@ -260,6 +267,7 @@ describe("registerTools", () => {
       "qq_send_poke",
       "qq_send_record",
       "qq_send_sticker",
+      "qq_user_profile",
     ])
   })
 
@@ -1463,6 +1471,77 @@ describe("registerTools", () => {
         ?.execute({ content: "群里的" }, context)
       expect(result?.content).not.toContain("error")
       expect(await harness.diary.read("group:100", dateKey())).toBeTruthy()
+    })
+  })
+
+  describe("用户档案与用户画像", () => {
+    it("读取当前聊天的 USER.md", async () => {
+      const { tools, users } = await createHarness(group(100))
+      await mkdir(dirname(users.userMdPath(group(100))), { recursive: true })
+      await writeFile(users.userMdPath(group(100)), "称呼：老王")
+      const result = await tools.get(`${TOOL_NAMESPACE}_read_user_md`)?.execute({}, context)
+      expect(result?.content).toContain("称呼：老王")
+    })
+
+    it("没有 USER.md 时只回报一句，不替用户创建文件", async () => {
+      const { tools, users } = await createHarness(group(100))
+      const result = await tools.get(`${TOOL_NAMESPACE}_read_user_md`)?.execute({}, context)
+      expect(result?.content).toContain("还没有 USER.md")
+      await expect(readFile(users.userMdPath(group(100)), "utf8")).rejects.toThrow()
+    })
+
+    it("写入用户画像后能再读出来", async () => {
+      const { tools } = await createHarness(group(100))
+      const written = await tools
+        .get(`${TOOL_NAMESPACE}_user_profile`)
+        ?.execute({ content: "喜欢简短回答" }, context)
+      expect(written?.content).toContain("已更新")
+      const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
+      expect(read?.content).toContain("喜欢简短回答")
+    })
+
+    it("追加画像时保留原有内容", async () => {
+      const { tools } = await createHarness(group(100))
+      await tools
+        .get(`${TOOL_NAMESPACE}_user_profile`)
+        ?.execute({ content: "喜欢简短回答" }, context)
+      await tools
+        .get(`${TOOL_NAMESPACE}_user_profile`)
+        ?.execute({ content: "在写一个开源项目", mode: "append" }, context)
+      const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
+      expect(read?.content).toContain("喜欢简短回答")
+      expect(read?.content).toContain("在写一个开源项目")
+    })
+
+    it("没有画像时读取只回报一句", async () => {
+      const { tools } = await createHarness(group(100))
+      const result = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
+      expect(result?.content).toContain("还没有用户画像")
+    })
+
+    it("写画像不会动用户的 USER.md", async () => {
+      const { tools, users } = await createHarness(group(100))
+      const path = users.userMdPath(group(100))
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, "称呼：老王")
+      await tools
+        .get(`${TOOL_NAMESPACE}_user_profile`)
+        ?.execute({ content: "模型自己记的东西" }, context)
+      expect(await readFile(path, "utf8")).toBe("称呼：老王")
+    })
+
+    it("读写的都是当前聊天，换个聊天就是另一份", async () => {
+      const { tools, manager } = await createHarness(group(100))
+      await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({ content: "群里的记忆" }, context)
+      manager.targetForSession.mockReturnValue(privateChat(200))
+      const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
+      expect(read?.content).toContain("还没有用户画像")
+    })
+
+    it("会话没有绑定聊天时拒绝调用", async () => {
+      const { tools } = await createHarness(null)
+      const result = await tools.get(`${TOOL_NAMESPACE}_read_user_md`)?.execute({}, context)
+      expect(result?.content).toContain("没有绑定")
     })
   })
 
