@@ -38,8 +38,6 @@ export interface ToolPolicyFile {
   defaultProfile: string
   /** 配置档：名字 → 允许 / 禁止的工具。 */
   profiles: Record<string, ToolProfile>
-  /** 按聊天指定的配置档：`group:100` / `private:200` → 档名。 */
-  chats: Record<string, string>
 }
 
 /**
@@ -78,7 +76,6 @@ export function defaultToolPolicy(): ToolPolicyFile {
   return {
     defaultProfile: "chat",
     profiles,
-    chats: safeMap<string>(),
   }
 }
 
@@ -177,42 +174,31 @@ export function parseToolPolicy(value: unknown, warn: (message: string) => void)
   if (!hasKey(profiles, defaultProfile)) {
     warn(`defaultProfile 指向不存在的配置档 ${defaultProfile}，已回退到 ${fallback.defaultProfile}`)
   }
-  const chats = safeMap<string>()
   if (raw.chats !== undefined) {
-    if (!raw.chats || typeof raw.chats !== "object" || Array.isArray(raw.chats)) {
-      warn("chats 必须是对象，已忽略")
-    } else {
-      for (const [key, name] of Object.entries(raw.chats as Record<string, unknown>)) {
-        if (typeof name !== "string" || !name.trim()) {
-          warn(`chats.${key} 必须是配置档名字，已忽略`)
-          continue
-        }
-        chats[key] = name.trim()
-      }
-    }
+    warn("chats 段已迁移到 chat-overrides.json 的 chats.<聊天>.profile，已忽略")
   }
   return {
     defaultProfile: hasKey(profiles, defaultProfile) ? defaultProfile : fallback.defaultProfile,
     profiles,
-    chats,
   }
 }
 
 /**
- * 角色对应的配置档名字：owner 与 admin 用管理档，其他按聊天配置。
+ * 角色对应的配置档名字：owner 与 admin 用管理档，其他按聊天指定的档位。
  *
  * 主动说话（`proactive`）固定用主动说话档：它没有人参与，
  * 不能因为聊天里有 owner 或管理员说过话就借到管理档的全开权限。
+ *
+ * @param profile 聊天在 `chat-overrides.json` 里指定的配置档名。
  */
-export function profileNameFor(file: ToolPolicyFile, role: Role, chatKey: string): string {
+export function profileNameFor(file: ToolPolicyFile, role: Role, profile?: string): string {
   if (role === "owner" || role === "admin") {
     return hasKey(file.profiles, "admin") ? "admin" : file.defaultProfile
   }
   if (role === "proactive") {
     return hasKey(file.profiles, "proactive") ? "proactive" : file.defaultProfile
   }
-  const named = file.chats[chatKey]
-  if (named && hasKey(file.profiles, named)) return named
+  if (profile && hasKey(file.profiles, profile)) return profile
   return file.defaultProfile
 }
 
@@ -259,35 +245,47 @@ export class ToolPolicy {
     }
   }
 
-  /** 某个角色在某个聊天里能用的工具子集。 */
-  async allow(role: Role, chatKey: string, names: readonly string[]): Promise<Set<string>> {
+  /**
+   * 某个角色在某个聊天里能用的工具子集。
+   *
+   * @param profile 聊天在 `chat-overrides.json` 里指定的配置档名。
+   */
+  async allow(
+    role: Role,
+    profile: string | undefined,
+    names: readonly string[],
+  ): Promise<Set<string>> {
     const file = await this.current()
-    const name = profileNameFor(file, role, chatKey)
-    const profile = hasKey(file.profiles, name) ? file.profiles[name] : undefined
-    if (!profile) {
+    const name = profileNameFor(file, role, profile)
+    const definition = hasKey(file.profiles, name) ? file.profiles[name] : undefined
+    if (!definition) {
       // 找不到配置档时一律不放行：让配置坏了就等于机器人失去工具，比崩掉好。
       this.logger.warn(`工具配置 ${this.path}：找不到配置档 ${name}，本轮不放行任何工具`)
       return new Set<string>()
     }
-    const allowed = new Set(allowedTools(profile, names))
+    const allowed = new Set(allowedTools(definition, names))
     // 配置档只按工具名分配，日记这类只给 owner 的工具要在这里再按角色收一次。
     if (role !== "owner") {
-      for (const name of allowed) {
-        if (OWNER_ONLY.some((pattern) => globMatch(pattern, name))) allowed.delete(name)
+      for (const tool of allowed) {
+        if (OWNER_ONLY.some((pattern) => globMatch(pattern, tool))) allowed.delete(tool)
       }
     }
     // 收藏表情会往本机写文件：只有管理角色能用，配置档放开也不行。
     if (role !== "owner" && role !== "admin") {
-      for (const name of allowed) {
-        if (ADMIN_ONLY.some((pattern) => globMatch(pattern, name))) allowed.delete(name)
+      for (const tool of allowed) {
+        if (ADMIN_ONLY.some((pattern) => globMatch(pattern, tool))) allowed.delete(tool)
       }
     }
     return allowed
   }
 
-  /** 某个角色在某个聊天里生效的配置档名字，用于管理命令展示。 */
-  async profileOf(role: Role, chatKey: string): Promise<string> {
+  /**
+   * 某个角色在某个聊天里生效的配置档名字，用于管理命令展示。
+   *
+   * @param profile 聊天在 `chat-overrides.json` 里指定的配置档名。
+   */
+  async profileOf(role: Role, profile: string | undefined): Promise<string> {
     const file = await this.current()
-    return profileNameFor(file, role, chatKey)
+    return profileNameFor(file, role, profile)
   }
 }

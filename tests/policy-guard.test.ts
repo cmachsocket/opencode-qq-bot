@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { Plugin } from "@opencode/plugin"
 import type { Logger } from "../src/logger"
 import type { SessionManager } from "../src/session/manager"
+import type { ChatOverrides } from "../src/overrides"
 import type { ToolPolicy } from "../src/tools/policy"
 import { registerToolPolicy } from "../src/tools/policy-guard"
 
@@ -15,7 +16,9 @@ interface Harness {
   setBound(bound: boolean): void
 }
 
-async function createHarness(options: { allow?: string[]; role?: "member" | "admin" } = {}) {
+async function createHarness(
+  options: { allow?: string[]; role?: "member" | "admin"; profile?: string } = {},
+) {
   let bound = true
   const manager = {
     targetForSession: vi.fn(() => (bound ? { kind: "group", id: 100 } : undefined)),
@@ -26,6 +29,9 @@ async function createHarness(options: { allow?: string[]; role?: "member" | "adm
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
+  }
+  const overrides = {
+    for: vi.fn(async () => (options.profile ? { profile: options.profile } : {})),
   }
   const policy = {
     allow: vi.fn(
@@ -49,6 +55,7 @@ async function createHarness(options: { allow?: string[]; role?: "member" | "adm
     logger: logger as unknown as Logger,
     manager: manager as unknown as SessionManager,
     policy: policy as unknown as ToolPolicy,
+    overrides: overrides as unknown as ChatOverrides,
   })
 
   const harness: Harness = {
@@ -59,7 +66,7 @@ async function createHarness(options: { allow?: string[]; role?: "member" | "adm
       bound = next
     },
   }
-  return { harness, logger, policy }
+  return { harness, logger, policy, overrides }
 }
 
 describe("registerToolPolicy", () => {
@@ -79,7 +86,16 @@ describe("registerToolPolicy", () => {
   it("没有在途轮次时仍按会话角色收窄", async () => {
     const { harness, policy } = await createHarness({ allow: ["websearch"], role: "member" })
     await expect(harness.before("shell")).rejects.toThrow(/tool-profiles/)
-    expect(policy.allow).toHaveBeenCalledWith("member", "group:100", ["shell"])
+    expect(policy.allow).toHaveBeenCalledWith("member", undefined, ["shell"])
+  })
+
+  it("按会话覆盖里指定的配置档放行", async () => {
+    const { harness, policy } = await createHarness({
+      allow: ["websearch"],
+      profile: "readonly",
+    })
+    await expect(harness.before("websearch")).resolves.toBeUndefined()
+    expect(policy.allow).toHaveBeenCalledWith("member", "readonly", ["websearch"])
   })
 
   it("按配置档拒绝其它工具", async () => {

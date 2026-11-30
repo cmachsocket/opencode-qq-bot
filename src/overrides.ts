@@ -99,6 +99,8 @@ export interface ChatOverride {
   soulPath?: string
   /** 覆盖该聊天使用的角色设定文件名，对应全局 `soulName`。 */
   soulName?: string
+  /** 覆盖该聊天使用的工具配置档名，取自 `tool-profiles.json` 的配置档。 */
+  profile?: string
 }
 
 /** `chat-overrides.json` 的结构。 */
@@ -300,6 +302,14 @@ export function parseChatOverrides(
         warn(`会话覆盖 ${key} 的 soulName 超出允许的目录，已忽略`)
       } else {
         override.soulName = value
+      }
+    }
+    if (record.profile !== undefined) {
+      const value = typeof record.profile === "string" ? record.profile.trim() : ""
+      if (!value) {
+        warn(`会话覆盖 ${key} 的 profile 必须是非空字符串，已忽略`)
+      } else {
+        override.profile = value
       }
     }
     if (record["collect.privateMs"] !== undefined) {
@@ -514,6 +524,7 @@ export function describeOverride(
     parts.push(`主动概率 ${override["proactive.startProbability"]}`)
   }
   if (override.agent) parts.push(`agent ${override.agent}`)
+  if (override.profile) parts.push(`配置档 ${override.profile}`)
   if (override.model) parts.push(`模型 ${override.model.providerID}/${override.model.id}`)
   if (override.soulPath) parts.push(`角色设定 ${override.soulPath}`)
   else if (override.soulName) parts.push(`角色设定 ${override.soulName}`)

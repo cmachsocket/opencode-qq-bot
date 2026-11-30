@@ -70,6 +70,13 @@ describe("parseToolPolicy", () => {
     expect(warn).toHaveBeenCalled()
   })
 
+  it("ignores the chats section that moved to chat overrides", () => {
+    const warn = vi.fn()
+    const file = parseToolPolicy({ chats: { "group:1": "readonly" } }, warn)
+    expect(file).toEqual(defaultToolPolicy())
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("chat-overrides.json"))
+  })
+
   it("ignores profile names taken from the prototype", () => {
     const warn = vi.fn()
     // JSON.parse 会把 __proto__ 变成自有属性，正好复现「配置档名是原型属性名」这条路。
@@ -159,26 +166,25 @@ describe("profileNameFor", () => {
   const file = parseToolPolicy(
     {
       defaultProfile: "chat",
-      profiles: { chat: { allow: ["*"], deny: [] } },
-      chats: { "group:100": "readonly", "private:200": "admin" },
+      profiles: { chat: { allow: ["*"], deny: [] }, readonly: { allow: ["read"], deny: [] } },
     },
     () => {},
   )
 
   it("gives owner and admin the admin profile", () => {
-    expect(profileNameFor(file, "owner", "group:999")).toBe("admin")
-    expect(profileNameFor(file, "admin", "group:999")).toBe("admin")
+    expect(profileNameFor(file, "owner", undefined)).toBe("admin")
+    expect(profileNameFor(file, "admin", undefined)).toBe("admin")
   })
 
-  it("uses the per-chat profile for members", () => {
-    expect(profileNameFor(file, "member", "group:100")).toBe("readonly")
-    expect(profileNameFor(file, "member", "group:999")).toBe("chat")
+  it("uses the profile the chat points at", () => {
+    expect(profileNameFor(file, "member", "readonly")).toBe("readonly")
+    expect(profileNameFor(file, "member", undefined)).toBe("chat")
   })
 
-  it("never gives proactive turns the admin or per-chat profile", () => {
-    // 内置默认值里有 proactive 档：主动说话固定用它，而不是 chats 里映射的 readonly。
-    expect(profileNameFor(file, "proactive", "group:100")).toBe("proactive")
-    expect(profileNameFor(file, "proactive", "private:200")).toBe("proactive")
+  it("never gives proactive turns the admin or the chat profile", () => {
+    // 内置默认值里有 proactive 档：主动说话固定用它，而不是聊天指定的 readonly。
+    expect(profileNameFor(file, "proactive", "readonly")).toBe("proactive")
+    expect(profileNameFor(file, "proactive", undefined)).toBe("proactive")
     const withProactive = parseToolPolicy(
       {
         profiles: {
@@ -188,12 +194,11 @@ describe("profileNameFor", () => {
       },
       () => {},
     )
-    expect(profileNameFor(withProactive, "proactive", "group:100")).toBe("proactive")
+    expect(profileNameFor(withProactive, "proactive", "readonly")).toBe("proactive")
   })
 
   it("falls back when the chat points at an unknown profile", () => {
-    const broken = parseToolPolicy({ chats: { "group:1": "nope" } }, () => {})
-    expect(profileNameFor(broken, "member", "group:1")).toBe("chat")
+    expect(profileNameFor(file, "member", "nope")).toBe("chat")
   })
 })
 
@@ -218,29 +223,27 @@ describe("ToolPolicy", () => {
     const path = join(dir, "tool-profiles.json")
     await writeFile(
       path,
-      JSON.stringify({ chats: { "group:100": "readonly" }, profiles: {} }),
+      JSON.stringify({
+        profiles: { readonly: { allow: ["read", "qq_send_message"], deny: [] } },
+      }),
       "utf8",
     )
     const policy = new ToolPolicy(path, logger)
     const names = ["read", "bash", "qq_send_message"]
-    expect([...(await policy.allow("member", "group:100", names))].sort()).toEqual([
+    expect([...(await policy.allow("member", "readonly", names))].sort()).toEqual([
       "qq_send_message",
       "read",
     ])
-    expect((await policy.allow("owner", "group:100", names)).size).toBe(3)
-    expect(await policy.profileOf("member", "group:100")).toBe("readonly")
+    expect((await policy.allow("owner", "readonly", names)).size).toBe(3)
+    expect(await policy.profileOf("member", "readonly")).toBe("readonly")
   })
 
   it("keeps owner-only diary tools away from admins", async () => {
     const policy = new ToolPolicy(join(tmpdir(), "qq-policy-missing", "none.json"), logger)
     const names = ["qq_diary_write", "qq_diary_read", "qq_diary_list", "qq_send_message"]
     // admin 档位本身允许日记工具，但角色不是 owner，运行时必须再收一次。
-    expect([...(await policy.allow("admin", "private:200", names))].sort()).toEqual([
-      "qq_send_message",
-    ])
-    expect([...(await policy.allow("owner", "private:200", names))].sort()).toEqual(
-      [...names].sort(),
-    )
+    expect([...(await policy.allow("admin", undefined, names))].sort()).toEqual(["qq_send_message"])
+    expect([...(await policy.allow("owner", undefined, names))].sort()).toEqual([...names].sort())
   })
 
   it("keeps the file locator away from members even with a wide profile", async () => {
@@ -254,8 +257,8 @@ describe("ToolPolicy", () => {
     const policy = new ToolPolicy(path, logger)
     const names = ["qq_download_file", "qq_send_message"]
     // 配置档放开也要按角色再收一次：普通成员拿不到取文件工具。
-    expect([...(await policy.allow("member", "group:100", names))]).toEqual(["qq_send_message"])
-    expect([...(await policy.allow("admin", "group:100", names))].sort()).toEqual([
+    expect([...(await policy.allow("member", undefined, names))]).toEqual(["qq_send_message"])
+    expect([...(await policy.allow("admin", undefined, names))].sort()).toEqual([
       "qq_download_file",
       "qq_send_message",
     ])

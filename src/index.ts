@@ -666,7 +666,13 @@ const initializer = {
         // 禁止连续调用发送工具，避免同一条消息被重复发送。
         const sendGuardRegistration = await registerSendGuard({ ctx, logger, manager })
         // 按聊天与角色收窄工具：上下文里先删，执行前再挡一次。
-        const toolPolicyRegistration = await registerToolPolicy({ ctx, logger, manager, policy })
+        const toolPolicyRegistration = await registerToolPolicy({
+          ctx,
+          logger,
+          manager,
+          policy,
+          overrides,
+        })
         cleanup.add(
           "注销工具守卫",
           async () => {
@@ -760,7 +766,7 @@ const initializer = {
           // 本轮发送者的角色决定工具档：owner / admin 全开，其他按聊天配置。
           // 角色按会话保留，没有在途轮次（重启、TUI 驱动）时也照样收窄。
           {
-            const allowed = await policy.allow(role, targetKey(target), Object.keys(event.tools))
+            const allowed = await policy.allow(role, override.profile, Object.keys(event.tools))
             const removed: string[] = []
             for (const name of Object.keys(event.tools)) {
               // 申请回复权限的工具必须一直留着：不然模型永远拿不到发送权限。
@@ -770,7 +776,7 @@ const initializer = {
                 delete event.tools[name]
               }
             }
-            const profile = await policy.profileOf(role, targetKey(target))
+            const profile = await policy.profileOf(role, override.profile)
             // 模型这一轮实际能用的 QQ 工具：模型只认这些名字，缺一个就发不出消息。
             const qqTools = Object.keys(event.tools).filter((name) =>
               name.startsWith(`${TOOL_NAMESPACE}_`),

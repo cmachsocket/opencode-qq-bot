@@ -73,6 +73,7 @@ const CHAT_OVERRIDE_FIELDS = [
   "model",
   "soulPath",
   "soulName",
+  "profile",
 ] as const
 
 /** 配置档名字的约束：不为空、不含空格与控制字符、最长 64 个字符。 */
@@ -85,7 +86,7 @@ const BUILTIN_PROFILES = Object.keys(defaultToolPolicy().profiles)
 const CHAT_OVERRIDE_KEYS = ["chats"] as const
 
 /** 工具配置文件里允许出现的顶层字段。 */
-const TOOL_POLICY_KEYS = ["defaultProfile", "profiles", "chats"] as const
+const TOOL_POLICY_KEYS = ["defaultProfile", "profiles"] as const
 
 /** 保存文档时的锁重试参数。 */
 const LOCK_RETRIES = { retries: 10, factor: 1.5, minTimeout: 20, maxTimeout: 200 }
@@ -315,6 +316,9 @@ export async function saveChatOverrides(
     const base = isPlainObject(source.chats) ? copyToSafeMap(source.chats) : safeMap()
     const chats = isPlainObject(patch) ? patch : {}
     const warnings: string[] = []
+    // 配置档名字来自 tool-profiles.json：写进去的档位必须真的存在。
+    const policyFile = await runtime.policy?.current()
+    const profileNames = policyFile ? Object.keys(policyFile.profiles) : []
     for (const key of Object.keys(body)) {
       if (!(CHAT_OVERRIDE_KEYS as readonly string[]).includes(key)) {
         warnings.push(`未知字段 ${key}，已忽略`)
@@ -398,6 +402,17 @@ export async function saveChatOverrides(
       if (typeof current.soulName === "string" && normalized.soulName === undefined) {
         normalized.soulName = current.soulName
       }
+      if (
+        normalized.profile &&
+        profileNames.length > 0 &&
+        !profileNames.includes(normalized.profile)
+      ) {
+        problems.push({
+          path: `${field}.profile`,
+          message: `配置档 ${normalized.profile} 不存在`,
+        })
+        continue
+      }
       base[key] = normalized
     }
     if (problems.length > 0) return { status: "invalid" }
@@ -447,12 +462,8 @@ export async function saveToolProfiles(
     return { problems: [{ path: "", message: "请求体必须是一个 JSON 对象" }] }
   }
   const profilePatch = body.profiles
-  const chatPatch = body.chats
   if (profilePatch !== undefined && !isPlainObject(profilePatch)) {
     problems.push({ path: "profiles", message: "profiles 必须是对象" })
-  }
-  if (chatPatch !== undefined && !isPlainObject(chatPatch)) {
-    problems.push({ path: "chats", message: "chats 必须是对象" })
   }
   if (problems.length > 0) return { problems }
 
@@ -462,9 +473,6 @@ export async function saveToolProfiles(
     const source = isPlainObject(raw) ? raw : {}
     const baseProfiles: Record<string, unknown> = isPlainObject(source.profiles)
       ? copyToSafeMap(source.profiles)
-      : safeMap()
-    const baseChats: Record<string, unknown> = isPlainObject(source.chats)
-      ? copyToSafeMap(source.chats)
       : safeMap()
     let defaultProfile = typeof source.defaultProfile === "string" ? source.defaultProfile : ""
     // 置空表示回到内置默认档：文件里干脆不写这个键，界面也就能显示「跟随默认」。
@@ -537,25 +545,8 @@ export async function saveToolProfiles(
       baseProfiles[name] = parsed.profiles[name] ?? { allow: [], deny: [] }
     }
 
-    for (const [key, value] of Object.entries(isPlainObject(chatPatch) ? chatPatch : {})) {
-      const field = `chats.${key}`
-      if (!parseTargetKey(key)) {
-        problems.push({ path: field, message: "聊天键必须是 group:<群号> 或 private:<账号>" })
-        continue
-      }
-      if (value === null) {
-        if (!hasKey(baseChats, key)) {
-          problems.push({ path: field, message: `聊天映射 ${key} 不存在` })
-          continue
-        }
-        delete baseChats[key]
-        continue
-      }
-      if (typeof value !== "string" || !value.trim()) {
-        problems.push({ path: field, message: "聊天映射必须是一个配置档名字" })
-        continue
-      }
-      baseChats[key] = value.trim()
+    for (const key of Object.keys(isPlainObject(body.chats) ? body.chats : {})) {
+      warnings.push(`chats 段已迁移到 chat-overrides.json 的 chats.<聊天>.profile，已忽略 ${key}`)
     }
 
     if (body.defaultProfile !== undefined) {
@@ -573,9 +564,8 @@ export async function saveToolProfiles(
     if (problems.length > 0) return { status: "invalid" }
 
     // 引用检查：档名必须存在，否则运行时会落到默认档，页面上写的意图等于白写。
-    const effective = parseToolPolicy(
-      { defaultProfile, profiles: baseProfiles, chats: baseChats },
-      (message) => warnings.push(message),
+    const effective = parseToolPolicy({ defaultProfile, profiles: baseProfiles }, (message) =>
+      warnings.push(message),
     )
     if (defaultProfile && !hasKey(effective.profiles, defaultProfile)) {
       problems.push({
@@ -585,29 +575,22 @@ export async function saveToolProfiles(
           : `defaultProfile 指向不存在的配置档 ${defaultProfile}`,
       })
     }
-    for (const [key, name] of Object.entries(effective.chats)) {
-      if (!hasKey(effective.profiles, name)) {
-        problems.push({
-          path: `chats.${key}`,
-          message: deletedProfiles.has(name)
-            ? `配置档 ${name} 已被删除，但 chats.${key} 还在引用它`
-            : `chats.${key} 指向不存在的配置档 ${name}`,
-        })
-      }
-    }
     if (problems.length > 0) return { status: "invalid" }
 
     // 文件里的其它顶层键原样保留：面板只管自己那几个字段，不该把别的抹掉。
     const next = copyToSafeMap(source)
     delete next.defaultProfile
     delete next.profiles
-    delete next.chats
+    // 旧的 chats 段不再有效：按聊天的配置档写在 chat-overrides.json 里。
+    if (hasKey(source, "chats")) {
+      warnings.push("tool-profiles.json 的 chats 段已迁移到 chat-overrides.json，已删除")
+      delete next.chats
+    }
     // 默认档没被指定过就不写进文件：写死了就分不清「用户选的」与「内置的」。
     if (!omitDefault && (defaultProfile || hasKey(source, "defaultProfile"))) {
       next.defaultProfile = defaultProfile || effective.defaultProfile
     }
     next.profiles = baseProfiles
-    next.chats = baseChats
     await writeDocument(path, next)
 
     const document = await readToolProfiles(runtime)

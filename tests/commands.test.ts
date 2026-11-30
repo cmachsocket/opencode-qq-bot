@@ -254,6 +254,24 @@ describe("handleCommand", () => {
     expect(sent[0]?.text).not.toContain("bash")
   })
 
+  it("shows the profile configured in the chat overrides", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-overrides-profile-"))
+    const path = join(dir, "chat-overrides.json")
+    await writeFile(
+      path,
+      JSON.stringify({ chats: { "group:100": { profile: "readonly" } } }),
+      "utf8",
+    )
+    const { deps, sent } = createDeps()
+    deps.overrides = new ChatOverrides(path, logger)
+    expect(await handleCommand("/tools", deps)).toBe(true)
+    expect(sent[0]?.text).toContain("群 100：readonly")
+
+    sent.length = 0
+    expect(await handleCommand("/tools group:100", deps)).toBe(true)
+    expect(sent[0]?.text).toContain("配置档 readonly")
+  })
+
   it("stops a named chat and reports the dropped messages", async () => {
     const { deps, sent, stopTarget } = createDeps()
     expect(await handleCommand("/stop group:100", deps)).toBe(true)

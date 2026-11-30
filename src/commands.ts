@@ -242,16 +242,16 @@ async function runCompact(context: CommandContext, args: string[]): Promise<stri
 }
 
 async function runTools(context: CommandContext, args: string[]): Promise<string> {
-  const { config, policy, toolNames } = context
+  const { config, policy, overrides, toolNames } = context
   const requested = args[0]
   if (requested) {
     const target = parseChatArg(requested)
     if (!target) return `无法识别聊天：${requested}（示例：/tools group:123）`
-    const key = targetKey(target)
     const role = roleForChat(config, target)
     const names = await toolNames()
-    const allowed = [...(await policy.allow(role, key, names))].sort()
-    const profile = await policy.profileOf(role, key)
+    const override = await overrides.for(target)
+    const profile = await policy.profileOf(role, override.profile)
+    const allowed = [...(await policy.allow(role, override.profile, names))].sort()
     return [
       `${targetLabel(target)} 使用配置档 ${profile}`,
       allowed.length > 0 ? allowed.join("、") : "没有可用工具",
@@ -261,9 +261,9 @@ async function runTools(context: CommandContext, args: string[]): Promise<string
   const lines = [`默认配置档：${(await policy.current()).defaultProfile}`]
   for (const target of allowedTargets(config.access, config.ownerQQ)) {
     const role = roleForChat(config, target)
-    const key = targetKey(target)
-    const profile = await policy.profileOf(role, key)
-    const count = (await policy.allow(role, key, names)).size
+    const override = await overrides.for(target)
+    const profile = await policy.profileOf(role, override.profile)
+    const count = (await policy.allow(role, override.profile, names)).size
     lines.push(`${targetLabel(target)}：${profile}（${count} 个工具）`)
   }
   return lines.join("\n")

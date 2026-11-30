@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
-import { targetKey, targetLabel } from "../chat"
+import { targetLabel } from "../chat"
 import type { Logger } from "../logger"
+import type { ChatOverrides } from "../overrides"
 import type { SessionManager } from "../session/manager"
 import type { ToolPolicy } from "./policy"
 import { QQ_REQUEST_REPLY_TOOL } from "./qq"
@@ -13,6 +14,8 @@ export interface ToolPolicyGuardDeps {
   logger: Logger
   manager: SessionManager
   policy: ToolPolicy
+  /** 会话覆盖：按聊天指定工具配置档。 */
+  overrides: ChatOverrides
 }
 
 /**
@@ -26,7 +29,7 @@ export interface ToolPolicyGuardDeps {
 export async function registerToolPolicy(
   deps: ToolPolicyGuardDeps,
 ): Promise<{ dispose(): Promise<void> }> {
-  const { ctx, logger, manager, policy } = deps
+  const { ctx, logger, manager, policy, overrides } = deps
   return await ctx.tool.hook("execute.before", async (event) => {
     const target = manager.targetForSession(event.sessionID)
     if (!target) return
@@ -38,10 +41,11 @@ export async function registerToolPolicy(
     }
     // 申请回复权限的工具必须一直放行：不然模型永远拿不到发送权限。
     if (event.tool === QQ_REQUEST_REPLY_TOOL) return
-    const allowed = await policy.allow(role, targetKey(target), [event.tool])
+    const override = await overrides.for(target)
+    const allowed = await policy.allow(role, override.profile, [event.tool])
     logger.debug(`${targetLabel(target)} 工具策略检查`, {
       role,
-      profile: await policy.profileOf(role, targetKey(target)),
+      profile: await policy.profileOf(role, override.profile),
       tool: event.tool,
       allowed: allowed.size > 0,
     })
@@ -50,7 +54,7 @@ export async function registerToolPolicy(
       `${targetLabel(target)} 会话里 ${role} 尝试调用工具 ${event.tool}，已被工具配置拒绝`,
     )
     throw new Error(
-      `当前用户不能使用工具 ${event.tool}：工具权限由 tool-profiles.json 按聊天分配。`,
+      `当前用户不能使用工具 ${event.tool}：工具权限由 tool-profiles.json 的配置档决定，chat-overrides.json 可以按聊天指定配置档。`,
     )
   })
 }

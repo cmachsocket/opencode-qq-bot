@@ -96,6 +96,22 @@ describe("parseChatOverrides", () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  it("读取聊天指定的工具配置档", () => {
+    const warn = vi.fn()
+    const file = parseChatOverrides({ chats: { "group:100": { profile: "readonly" } } }, warn)
+    expect(file.chats["group:100"]).toEqual({ profile: "readonly" })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("配置档不是非空字符串时忽略这一项", () => {
+    const warn = vi.fn()
+    const file = parseChatOverrides({ chats: { "group:100": { profile: 42 } } }, warn)
+    expect(file.chats["group:100"]).toEqual({})
+    expect(warn).toHaveBeenCalled()
+    const blank = parseChatOverrides({ chats: { "group:100": { profile: "  " } } }, warn)
+    expect(blank.chats["group:100"]).toEqual({})
+  })
+
   it("写错的字段只忽略这一项", () => {
     const warn = vi.fn()
     const file = parseChatOverrides(

@@ -135,6 +135,12 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
   const sessions = await collectSessions(runtime)
   const policy = await runtime.policy?.current()
   const diary = runtime.diary
+  // 按聊天指定的配置档写在会话覆盖里。
+  const overrideFile = await runtime.overrides?.current()
+  const chatProfiles: Record<string, string> = {}
+  for (const [key, override] of Object.entries(overrideFile?.chats ?? {})) {
+    if (override.profile) chatProfiles[key] = override.profile
+  }
   return {
     version: runtime.version,
     startedAt: runtime.startedAt,
@@ -178,7 +184,7 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
     policy: {
       defaultProfile: policy?.defaultProfile ?? "chat",
       profiles: policy ? Object.keys(policy.profiles) : [],
-      chats: policy?.chats ?? {},
+      chats: chatProfiles,
     },
   }
 }

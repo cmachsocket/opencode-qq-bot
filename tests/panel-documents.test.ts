@@ -340,7 +340,6 @@ describe("工具档案", () => {
     expect(await readJson(path)).toEqual({
       defaultProfile: "readonly",
       profiles: { readonly: { allow: ["read", "grep"], deny: ["qq_send_file"] } },
-      chats: { "group:100": "readonly" },
     })
     expect((await stat(path)).mode & 0o777).toBe(0o600)
     await put("/api/tool-profiles", { defaultProfile: "chat" })
@@ -350,20 +349,20 @@ describe("工具档案", () => {
   it("保存后运行时立刻用上新的配置", async () => {
     await put("/api/tool-profiles", {
       profiles: { readonly: { allow: ["read"], deny: [] } },
-      chats: { "group:100": "readonly" },
     })
     const live = await runtime.policy?.current()
-    expect(live?.chats["group:100"]).toBe("readonly")
     expect(live?.profiles.readonly?.allow).toEqual(["read"])
   })
 
   it("引用不存在的配置档时给出可读的错误", async () => {
-    const response = await put("/api/tool-profiles", { chats: { "group:100": "不存在的档" } })
+    const response = await put("/api/chat-overrides", {
+      chats: { "group:100": { profile: "不存在的档" } },
+    })
     expect(response.status).toBe(400)
     const body = (await response.json()) as {
       fields: Array<{ path: string; message: string }>
     }
-    expect(body.fields[0]?.path).toBe("chats.group:100")
+    expect(body.fields[0]?.path).toBe("chats.group:100.profile")
     expect(body.fields[0]?.message).toContain("不存在的档")
   })
 
@@ -374,11 +373,12 @@ describe("工具档案", () => {
     expect(body.fields[0]?.path).toBe("defaultProfile")
   })
 
-  it("聊天键不合法时被拒绝", async () => {
+  it("聊天映射段被忽略并给出迁移提示", async () => {
     const response = await put("/api/tool-profiles", { chats: { "群 100": "chat" } })
-    expect(response.status).toBe(400)
-    const body = (await response.json()) as { fields: Array<{ path: string }> }
-    expect(body.fields[0]?.path).toBe("chats.群 100")
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { warnings: string[] }
+    expect(body.warnings.join("\n")).toContain("chat-overrides.json")
+    expect(await readJson(join(root, "tool-profiles.json"))).not.toHaveProperty("chats")
   })
 
   it("配置档名字不合法时被拒绝", async () => {
@@ -397,31 +397,13 @@ describe("工具档案", () => {
     expect(body.fields[0]?.message).toContain("内置")
   })
 
-  it("删掉还在被引用的配置档时给出可读的错误", async () => {
+  it("可以删掉自己的配置档", async () => {
     await put("/api/tool-profiles", {
       profiles: { custom: { allow: ["read"], deny: [] } },
-      chats: { "group:100": "custom" },
     })
     const response = await put("/api/tool-profiles", { profiles: { custom: null } })
-    expect(response.status).toBe(400)
-    const body = (await response.json()) as { fields: Array<{ message: string }> }
-    expect(body.fields[0]?.message).toContain("custom")
-  })
-
-  it("可以删掉自己的配置档与聊天映射", async () => {
-    await put("/api/tool-profiles", {
-      profiles: { custom: { allow: ["read"], deny: [] } },
-      chats: { "group:100": "custom" },
-    })
-    const response = await put("/api/tool-profiles", {
-      profiles: { custom: null },
-      chats: { "group:100": null },
-    })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "tool-profiles.json"))).toMatchObject({
-      profiles: {},
-      chats: {},
-    })
+    expect(await readJson(join(root, "tool-profiles.json"))).toMatchObject({ profiles: {} })
   })
 
   it("工具列表写错时只丢掉这一项并告警", async () => {
@@ -483,13 +465,12 @@ describe("工具档案", () => {
   it("并发保存不会互相覆盖", async () => {
     const responses = await Promise.all([
       put("/api/tool-profiles", { profiles: { custom: { allow: ["read"] } } }),
-      put("/api/tool-profiles", { chats: { "group:100": "chat" } }),
+      put("/api/tool-profiles", { defaultProfile: "readonly" }),
     ])
     expect(responses.map((response) => response.status)).toEqual([200, 200])
     const saved = await readJson(join(root, "tool-profiles.json"))
     expect(saved).toMatchObject({
       profiles: { custom: { allow: ["read"] } },
-      chats: { "group:100": "chat" },
     })
   })
 })
