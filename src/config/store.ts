@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 import chokidar, { type FSWatcher } from "chokidar"
 import { backupFile, DIR_MODE, FILE_MODE, writeJsonAtomic } from "../fs/atomic"
 import type { Logger } from "../logger"
@@ -29,8 +30,16 @@ export class ConfigParseError extends Error {
   }
 }
 
+/** 配置目录：工作目录下的 `config/`，三个 JSON 配置都放在这里。 */
+export const CONFIG_DIR = "config"
+
 /** 配置文件的存放约定。 */
 export const CONFIG_FILE_NAME = "config.json"
+
+/** 默认配置文件位置：`<home>/config/config.json`。 */
+export function defaultConfigPath(home: string): string {
+  return join(home, CONFIG_DIR, CONFIG_FILE_NAME)
+}
 /** 配置文件的备份名。 */
 export const CONFIG_BACKUP_NAME = "config.json.bak"
 /** 配置文件权限：只有本人可读写。 */

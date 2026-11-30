@@ -50,7 +50,7 @@ describe("配置来源", () => {
   it("文档写明配置文件的位置", () => {
     expect(configuration).toContain("config.json")
     expect(readme).toContain("config.json")
-    expect(configuration).toContain("$XDG_DATA_HOME/opencode-qq-bot/workspace")
+    expect(configuration).toContain("$XDG_DATA_HOME/opencode-qq-bot")
   })
 })
 

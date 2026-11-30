@@ -1,12 +1,12 @@
 import { mkdir } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type { Logger } from "./logger"
 
 /**
  * 机器人固定服务的工作目录。
  *
- * 工作目录不再可配置：`config.json` 自己就放在这个目录里，位置固定才不会自举。
+ * 工作目录不再可配置：`config/` 自己就放在这个目录里，位置固定才不会自举。
  */
 
 /** 机器人固定服务的工作目录。 */
@@ -17,11 +17,11 @@ export interface BotHome {
   lockPath?: string
 }
 
-/** 默认工作目录：`$XDG_DATA_HOME/opencode-qq-bot/workspace`。 */
+/** 默认工作目录：`$XDG_DATA_HOME/opencode-qq-bot`。 */
 export function defaultHome(): string {
   const data = process.env.XDG_DATA_HOME
   const base = data && isAbsolute(data) ? data : join(homedir(), ".local", "share")
-  return join(base, "opencode-qq-bot", "workspace")
+  return join(base, "opencode-qq-bot")
 }
 
 /**
@@ -32,8 +32,8 @@ export function defaultHome(): string {
 export async function resolveHome(logger: Logger): Promise<BotHome> {
   const directory = defaultHome()
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  // 写锁放在工作目录的同级：工作目录本身是会话目录，不往里面塞杂物。
-  const lockPath = join(dirname(directory), "state.lock")
+  // 写锁和数据目录里的其它状态放在一起，不另占 XDG 根目录。
+  const lockPath = join(directory, "state.lock")
   logger.debug(`机器人工作目录：${directory}`)
   return { directory, lockPath }
 }

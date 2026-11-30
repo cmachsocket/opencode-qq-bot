@@ -7,7 +7,7 @@ import writeFileAtomic from "write-file-atomic"
  *
  * 临时文件 + fsync + rename：中途失败不会留下半截文件；
  * 写之前把旧内容存成 `.bak`，写坏了还能翻回去。
- * `config.json`、`chat-overrides.json` 与 `tool-profiles.json` 共用这一份实现。
+ * `config/config.json`、`config/chat-overrides.json` 与 `config/tool-profiles.json` 共用这一份实现。
  *
  * 目标必须是普通文件：符号链接一律拒绝写。`write-file-atomic` 会把临时文件
  * rename 到链接指向的真实文件上，链接本身还在，但替换的是别人的 inode；

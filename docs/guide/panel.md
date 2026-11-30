@@ -5,7 +5,7 @@
 ## 目标
 
 1. **自动发现**：新增或删除一个配置项，前端表单自动跟着变，不改任何前端代码。
-2. **单一配置源**：全局配置只存在于 `workspace/config.json`；`opencode.json` 不再是配置来源（只保留 `agent` 一项），环境变量也不作为配置来源。
+2. **单一配置源**：全局配置只存在于 `config/config.json`；`opencode.json` 不再是配置来源（只保留 `agent` 一项），环境变量也不作为配置来源。
 3. **状态可视**：连接状态、会话队列、限流用量、调用链追踪、日记调度实时可见，不必去翻日志。
 4. **不做向后兼容**：旧的环境变量、旧的选项别名一律删除，不留兼容层，不做迁移工具与对照表。
 
@@ -39,7 +39,7 @@ OpenCode 进程
 └── qq-bot 插件实例
     ├── src/config/fields.ts      配置字段注册表（单一事实源）
     ├── src/config/registry.ts    由注册表生成默认值 / zod / 文件键集合 / JSON Schema
-    ├── src/config/store.ts       读写 workspace/config.json
+    ├── src/config/store.ts       读写 config/config.json
     ├── src/panel/server.ts       HTTP 服务 + 静态资源托管
     ├── src/panel/api.ts          JSON API 路由
     ├── src/panel/status.ts       运行状态快照采集
@@ -52,7 +52,7 @@ OpenCode 进程
 
 ### 配置文件
 
-路径：`workspace/config.json`，即机器人工作目录下的 `config.json`（工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot/workspace`）。与 `chat-overrides.json`、`tool-profiles.json` 同级。
+路径：`config/config.json`，即机器人工作目录 `config/` 下的 `config.json`（工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot`）。与 `config/` 下的 `chat-overrides.json`、`tool-profiles.json` 同级。
 
 ```jsonc
 {
@@ -71,7 +71,7 @@ OpenCode 进程
 
 ### 配置来源
 
-`workspace/config.json` 是唯一来源，文件里没写的字段走默认值。
+`config/config.json` 是唯一来源，文件里没写的字段走默认值。
 
 - **`opencode.json` 不再是配置来源**：插件选项整体退出配置体系，只保留 `agent` 一项——agent 是 OpenCode 侧的路由语义（要哪个 agent 会话），继续写在 `opencode.json` 里；`config.json` 不存 `agent`，两边不重复。其余插件选项键一律忽略，不生效也不告警。
 - **模型是配置项，偏好写进 `config.json`**：可用模型列表由 OpenCode 提供（`opencode.json` 的 provider 配置 + 模型目录），那是「有哪些模型」；「用哪个模型」是用户偏好，属于 `config.json` 的 `model` 字段。所以 `model` 进注册表，选项在运行时动态获取，不是静态枚举。
@@ -82,9 +82,9 @@ OpenCode 进程
 
 ### 工作目录
 
-`workspace/config.json` 的位置由工作目录决定，而工作目录原来是个配置项——自举。现在工作目录固定：
+`config/config.json` 的位置由工作目录决定，而工作目录原来是个配置项——自举。现在工作目录固定：
 
-- 工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot/workspace`（未设置时 `~/.local/share/opencode-qq-bot/workspace`），不再可配置，启动时自动创建。
+- 工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot`（未设置时 `~/.local/share/opencode-qq-bot`），不再可配置，启动时自动创建。
 - 配置文件位置随之固定为 `<工作目录>/config.json`，自举问题消失。
 - 需要放到别处的文件用绝对路径指定（`toolProfilesPath`、`chatOverridesPath`、`soulPath` 都支持绝对路径）。
 
@@ -332,7 +332,7 @@ export type FieldType =
 
 ```jsonc
 {
-  "path": "/…/workspace/chat-overrides.json",
+  "path": "/…/config/chat-overrides.json",
   "exists": true,
   "value": {}, // 生效值：解析之后的文档
   "fileValue": {}, // 文件里的原始内容
@@ -445,7 +445,7 @@ export type FieldType =
 | 位置                                         | 改动                                                                                                                                                                                                                                                                                      |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/config.ts`                              | 删除 `ENV_VARS`、`fromEnv`、`RENAMED_ENV_VARS`、`RENAMED_OPTIONS`、`envLabel`、`MIGRATION_WARNING_PREFIX`、`OPTION_KEYS`、`NESTED_OPTION_KEYS`，以及配置里的 `home`；`model` 保留但来源改为 `config.json`（默认值不再取 `QQ_BOT_MODEL`）；`resolveConfig` 改为只读 `config.json` 与默认值 |
-| `src/index.ts`                               | 启动时读 `workspace/config.json`；不再传 `process.env`、不再上报改名提示；`agent` 仍从 `ctx.options` 读，其余插件选项忽略                                                                                                                                                                 |
+| `src/index.ts`                               | 启动时读 `config/config.json`；不再传 `process.env`、不再上报改名提示；`agent` 仍从 `ctx.options` 读，其余插件选项忽略                                                                                                                                                                    |
 | `src/home.ts`                                | 工作目录固定，不再可配置                                                                                                                                                                                                                                                                  |
 | `.env.example`                               | 删除（环境变量不再是配置来源）                                                                                                                                                                                                                                                            |
 | `README.md`、`docs/guide/configuration.md`   | 配置表改为 `config.json` 的字段与取值规则；不列旧环境变量名与旧选项别名                                                                                                                                                                                                                   |
@@ -502,7 +502,7 @@ web/                     Svelte 单页应用（独立 package.json）
 
 无。已全部拍板：
 
-- 工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot/workspace` 且不可配置。
+- 工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot` 且不可配置。
 - `agent` 留在 `opencode.json`（OpenCode 侧路由语义），`model` 作为偏好写进 `config.json`（可用模型列表来自 OpenCode）。
 
 ## 落地说明

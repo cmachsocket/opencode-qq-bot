@@ -156,7 +156,7 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     group: "general",
     type: "path",
     label: "工具配置文件路径",
-    description: "空表示工作目录里的 tool-profiles.json；相对路径按工作目录解析",
+    description: "空表示工作目录 `config/` 里的 tool-profiles.json；相对路径按工作目录解析",
     default: "",
   },
   {
@@ -164,7 +164,7 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
     group: "general",
     type: "path",
     label: "会话覆盖文件路径",
-    description: "空表示工作目录里的 chat-overrides.json；相对路径按工作目录解析",
+    description: "空表示工作目录 `config/` 里的 chat-overrides.json；相对路径按工作目录解析",
     default: "",
   },
   {

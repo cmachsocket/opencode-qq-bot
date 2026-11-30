@@ -17,7 +17,7 @@ import { defaultToolPolicy, parseToolPolicy, resolveToolProfilesPath } from "../
 import type { PanelRuntime } from "./runtime"
 
 /**
- * 面板里的两个独立配置文件：`chat-overrides.json` 与 `tool-profiles.json`。
+ * 面板里的两个独立配置文件：`config/chat-overrides.json` 与 `config/tool-profiles.json`。
  *
  * 两个文件都不是全局配置，粒度与生命周期都不一样，所以各自独立成页。
  * 校验一律复用运行时的解析函数：面板不该自己写一套规则，
@@ -183,7 +183,7 @@ async function readJsonFile(path: string): Promise<{ raw: unknown; exists: boole
   }
 }
 
-/** 写文件：先备份，再原子写。权限与 `config.json` 一致。 */
+/** 写文件：先备份，再原子写。权限与 `config/config.json` 一致。 */
 async function writeDocument(path: string, value: unknown): Promise<void> {
   await backupFile(path)
   await writeJsonAtomic(path, value)
@@ -317,7 +317,7 @@ export async function saveChatOverrides(
     const base = isPlainObject(source.chats) ? copyToSafeMap(source.chats) : safeMap()
     const chats = isPlainObject(patch) ? patch : {}
     const warnings: string[] = []
-    // 配置档名字来自 tool-profiles.json：写进去的档位必须真的存在。
+    // 配置档名字来自 config/tool-profiles.json：写进去的档位必须真的存在。
     const policyFile = await runtime.policy?.current()
     const profileNames = policyFile ? Object.keys(policyFile.profiles) : []
     for (const key of Object.keys(body)) {
@@ -547,7 +547,9 @@ export async function saveToolProfiles(
     }
 
     for (const key of Object.keys(isPlainObject(body.chats) ? body.chats : {})) {
-      warnings.push(`chats 段已迁移到 chat-overrides.json 的 chats.<聊天>.profile，已忽略 ${key}`)
+      warnings.push(
+        `chats 段已迁移到 config/chat-overrides.json 的 chats.<聊天>.profile，已忽略 ${key}`,
+      )
     }
 
     if (body.defaultProfile !== undefined) {
@@ -582,9 +584,11 @@ export async function saveToolProfiles(
     const next = copyToSafeMap(source)
     delete next.defaultProfile
     delete next.profiles
-    // 旧的 chats 段不再有效：按聊天的配置档写在 chat-overrides.json 里。
+    // 旧的 chats 段不再有效：按聊天的配置档写在 config/chat-overrides.json 里。
     if (hasKey(source, "chats")) {
-      warnings.push("tool-profiles.json 的 chats 段已迁移到 chat-overrides.json，已删除")
+      warnings.push(
+        "config/tool-profiles.json 的 chats 段已迁移到 config/chat-overrides.json，已删除",
+      )
       delete next.chats
     }
     // 默认档没被指定过就不写进文件：写死了就分不清「用户选的」与「内置的」。

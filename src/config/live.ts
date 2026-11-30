@@ -8,7 +8,7 @@ import type { ConfigPatch, ConfigStore } from "./store"
 /**
  * 生效中的配置：文件内容、内存配置与热更新都归它管。
  *
- * 配置的唯一来源是 `config.json`：外部改了文件会被监听到并热更新，
+ * 配置的唯一来源是 `config/config.json`：外部改了文件会被监听到并热更新，
  * 面板保存也走同一条路径，落盘的就是权威值。
  */
 
@@ -106,7 +106,7 @@ export class ConfigController {
     const token = randomBytes(32).toString("hex")
     try {
       await this.applyPatch({ "panel.token": token })
-      this.warn("面板访问令牌已生成，请查看 config.json 里的 panel.token")
+      this.warn("面板访问令牌已生成，请查看 config/config.json 里的 panel.token")
     } catch (error) {
       this.warn(`面板访问令牌生成失败：${error instanceof Error ? error.message : String(error)}`)
     }

@@ -385,7 +385,7 @@ export async function sendFileMessage(
 
 - 字段定义在 `src/config/fields.ts` 的注册表里，完整字段表见 [configuration.md](configuration.md)。
 - 这个配置节里**没有**「哪些聊天记日记」的名单：哪个聊天生成日记由会话覆盖里的 `diary.enabled` 决定（见 [configuration.md](configuration.md) 的「会话覆盖」一章）。`diary.enabled` 是总开关，关掉后所有聊天都不采集、不生成、不推送。
-- `diary.path` 为空时取工作目录下的 `diary`（工作目录固定在 `$XDG_DATA_HOME/opencode-qq-bot/workspace`）。路径类字段与 `toolProfilesPath` / `chatOverridesPath` 同属一类「路径」配置。
+- `diary.path` 为空时取工作目录下的 `diary`（工作目录固定在 `$XDG_DATA_HOME/opencode-qq-bot`）。路径类字段与 `toolProfilesPath` / `chatOverridesPath` 同属一类「路径」配置。
 - 日记成品**没有条数上限配置**，也不再需要：条目就是文件。
 - 改这些字段要重载插件；面板保存后会提示「需重启」。
 

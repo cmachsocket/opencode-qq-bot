@@ -66,7 +66,7 @@ export interface WakeDecision {
 /**
  * 单个聊天的行为覆盖。
  *
- * 键名与全局配置项一致：会话能改哪一项，就用那一项在 `config.json` 里的名字。
+ * 键名与全局配置项一致：会话能改哪一项，就用那一项在 `config/config.json` 里的名字。
  */
 export interface ChatOverride {
   /** 唤醒方式，缺省按被 @ 才必回；全局没有对应项，只在会话层出现。 */
@@ -93,11 +93,11 @@ export interface ChatOverride {
   soulPath?: string
   /** 覆盖该聊天使用的角色设定文件名，对应全局 `soulName`。 */
   soulName?: string
-  /** 覆盖该聊天使用的工具配置档名，取自 `tool-profiles.json` 的配置档。 */
+  /** 覆盖该聊天使用的工具配置档名，取自 `config/tool-profiles.json` 的配置档。 */
   profile?: string
 }
 
-/** `chat-overrides.json` 的结构。 */
+/** `config/chat-overrides.json` 的结构。 */
 export interface ChatOverridesFile {
   /** 按聊天指定的行为覆盖：`group:100` / `private:200`。 */
   chats: Record<string, ChatOverride>
@@ -108,9 +108,9 @@ export function defaultChatOverrides(): ChatOverridesFile {
   return { chats: {} }
 }
 
-/** 默认的配置文件位置：工作目录下的 `chat-overrides.json`。 */
+/** 默认的配置文件位置：工作目录 `config/` 下的 `chat-overrides.json`。 */
 export function defaultChatOverridesPath(home: string): string {
-  return join(home, "chat-overrides.json")
+  return join(home, "config", "chat-overrides.json")
 }
 
 /**

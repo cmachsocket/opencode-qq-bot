@@ -32,7 +32,7 @@ export interface ToolProfile {
   deny: string[]
 }
 
-/** `tool-profiles.json` 的结构。 */
+/** `config/tool-profiles.json` 的结构。 */
 export interface ToolPolicyFile {
   /** 没有按聊天指定的配置时用哪一档。 */
   defaultProfile: string
@@ -79,9 +79,9 @@ export function defaultToolPolicy(): ToolPolicyFile {
   }
 }
 
-/** 默认的配置文件位置：工作目录下的 `tool-profiles.json`。 */
+/** 默认的配置文件位置：工作目录 `config/` 下的 `tool-profiles.json`。 */
 export function defaultToolProfilesPath(home: string): string {
-  return join(home, "tool-profiles.json")
+  return join(home, "config", "tool-profiles.json")
 }
 
 /**
@@ -175,7 +175,7 @@ export function parseToolPolicy(value: unknown, warn: (message: string) => void)
     warn(`defaultProfile 指向不存在的配置档 ${defaultProfile}，已回退到 ${fallback.defaultProfile}`)
   }
   if (raw.chats !== undefined) {
-    warn("chats 段已迁移到 chat-overrides.json 的 chats.<聊天>.profile，已忽略")
+    warn("chats 段已迁移到 config/chat-overrides.json 的 chats.<聊天>.profile，已忽略")
   }
   return {
     defaultProfile: hasKey(profiles, defaultProfile) ? defaultProfile : fallback.defaultProfile,
@@ -189,7 +189,7 @@ export function parseToolPolicy(value: unknown, warn: (message: string) => void)
  * 主动说话（`proactive`）固定用主动说话档：它没有人参与，
  * 不能因为聊天里有 owner 或管理员说过话就借到管理档的全开权限。
  *
- * @param profile 聊天在 `chat-overrides.json` 里指定的配置档名。
+ * @param profile 聊天在 `config/chat-overrides.json` 里指定的配置档名。
  */
 export function profileNameFor(file: ToolPolicyFile, role: Role, profile?: string): string {
   if (role === "owner" || role === "admin") {
@@ -248,7 +248,7 @@ export class ToolPolicy {
   /**
    * 某个角色在某个聊天里能用的工具子集。
    *
-   * @param profile 聊天在 `chat-overrides.json` 里指定的配置档名。
+   * @param profile 聊天在 `config/chat-overrides.json` 里指定的配置档名。
    */
   async allow(
     role: Role,
@@ -282,7 +282,7 @@ export class ToolPolicy {
   /**
    * 某个角色在某个聊天里生效的配置档名字，用于管理命令展示。
    *
-   * @param profile 聊天在 `chat-overrides.json` 里指定的配置档名。
+   * @param profile 聊天在 `config/chat-overrides.json` 里指定的配置档名。
    */
   async profileOf(role: Role, profile: string | undefined): Promise<string> {
     const file = await this.current()

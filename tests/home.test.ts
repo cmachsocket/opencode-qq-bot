@@ -35,17 +35,18 @@ afterEach(async () => {
 describe("resolveHome", () => {
   it("creates the workspace under the XDG data directory", async () => {
     const home = await resolveHome(logger)
-    expect(home.directory).toBe(join(root, "data", "opencode-qq-bot", "workspace"))
+    expect(home.directory).toBe(join(root, "data", "opencode-qq-bot"))
+    expect(home.lockPath).toBe(join(home.directory, "state.lock"))
     expect((await stat(home.directory)).isDirectory()).toBe(true)
   })
 
   it("falls back to ~/.local/share when XDG_DATA_HOME is not absolute", async () => {
     vi.stubEnv("XDG_DATA_HOME", "relative/data")
     const home = await resolveHome(logger)
-    expect(home.directory).toBe(join(state.home, ".local", "share", "opencode-qq-bot", "workspace"))
+    expect(home.directory).toBe(join(state.home, ".local", "share", "opencode-qq-bot"))
   })
 
   it("工作目录是固定的：不再接受配置", () => {
-    expect(defaultHome()).toBe(join(root, "data", "opencode-qq-bot", "workspace"))
+    expect(defaultHome()).toBe(join(root, "data", "opencode-qq-bot"))
   })
 })

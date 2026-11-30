@@ -54,7 +54,7 @@ export async function registerToolPolicy(
       `${targetLabel(target)} 会话里 ${role} 尝试调用工具 ${event.tool}，已被工具配置拒绝`,
     )
     throw new Error(
-      `当前用户不能使用工具 ${event.tool}：工具权限由 tool-profiles.json 的配置档决定，chat-overrides.json 可以按聊天指定配置档。`,
+      `当前用户不能使用工具 ${event.tool}：工具权限由 config/tool-profiles.json 的配置档决定，config/chat-overrides.json 可以按聊天指定配置档。`,
     )
   })
 }

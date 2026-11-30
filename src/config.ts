@@ -3,7 +3,7 @@ import type { ConfigWarning } from "./config/registry"
 import type { ParsedConfig, QQBotConfig } from "./config/types"
 
 /**
- * 插件配置：唯一来源是机器人工作目录下的 `config.json`。
+ * 插件配置：唯一来源是机器人工作目录 `config/` 下的 `config.json`。
  *
  * 文件里没写的字段走默认值；`opencode.json` 里只有 `agent` 一项会被读，
  * 环境变量不再是配置来源。
@@ -77,7 +77,7 @@ function filterEventCategories(categories: readonly string[], warn: ConfigWarnin
  * 非法值告警并回退默认值，不让一个手写错的值让插件起不来；
  * 配置文件里不认识的键告警但保留在文件里，不静默丢弃。
  *
- * @param raw `config.json` 的原始内容。
+ * @param raw `config/config.json` 的原始内容。
  * @param agent `opencode.json` 里的 agent：OpenCode 侧的路由语义，不存在配置文件里。
  * @param onWarning 告警回调。
  * @throws 当没有配置 NapCat WebSocket 地址时抛出，避免带着无效凭证启动。
@@ -109,7 +109,7 @@ export function resolveConfig(
   const url = parsed.napcat.url
   if (!url) {
     throw new Error(
-      "未配置 NapCat WebSocket 地址：请在 config.json 里填写 napcat.url（格式 ws://127.0.0.1:3001）",
+      "未配置 NapCat WebSocket 地址：请在 config/config.json 里填写 napcat.url（格式 ws://127.0.0.1:3001）",
     )
   }
 

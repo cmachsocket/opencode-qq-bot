@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -35,6 +35,7 @@ let app: ReturnType<typeof createPanelApp>
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "qq-panel-docs-"))
+  await mkdir(join(root, "config"), { recursive: true })
   const store = new ConfigStore(join(root, "config.json"), logger)
   await store.write({
     napcat: { url: "ws://127.0.0.1:3001", token: "napcat-secret" },
@@ -44,8 +45,10 @@ beforeEach(async () => {
   const config = await controller.load()
   runtime = new PanelRuntime({ config, home: { directory: root }, logger })
   // 运行时句柄：面板保存后要靠它确认新配置已经热加载。
-  runtime.overrides = new ChatOverrides(join(root, "chat-overrides.json"), logger, { home: root })
-  runtime.policy = new ToolPolicy(join(root, "tool-profiles.json"), logger)
+  runtime.overrides = new ChatOverrides(join(root, "config", "chat-overrides.json"), logger, {
+    home: root,
+  })
+  runtime.policy = new ToolPolicy(join(root, "config", "tool-profiles.json"), logger)
   app = createPanelApp({
     auth: new PanelAuth(TOKEN),
     controller,
@@ -108,7 +111,7 @@ describe("独立配置文件的鉴权", () => {
 describe("会话覆盖", () => {
   it("返回文件位置、生效值与文件值", async () => {
     await writeFile(
-      join(root, "chat-overrides.json"),
+      join(root, "config", "chat-overrides.json"),
       JSON.stringify({ chats: { "group:100": { wake: "mention" } } }),
     )
     const response = await app.request("/api/chat-overrides", { headers: auth })
@@ -118,7 +121,7 @@ describe("会话覆盖", () => {
       value: { chats: Record<string, { wake?: string }> }
       fileValue: unknown
     }
-    expect(body.path).toBe(join(root, "chat-overrides.json"))
+    expect(body.path).toBe(join(root, "config", "chat-overrides.json"))
     expect(body.exists).toBe(true)
     expect(body.value.chats["group:100"]?.wake).toBe("mention")
     expect(body.fileValue).toMatchObject({ chats: { "group:100": { wake: "mention" } } })
@@ -132,7 +135,7 @@ describe("会话覆盖", () => {
     const body = (await response.json()) as { restartRequired: boolean; note: string }
     expect(body.restartRequired).toBe(false)
     expect(body.note).toContain("无需重启")
-    const path = join(root, "chat-overrides.json")
+    const path = join(root, "config", "chat-overrides.json")
     expect(await readJson(path)).toEqual({
       chats: { "group:100": { wake: "all", agent: "build" } },
     })
@@ -165,7 +168,7 @@ describe("会话覆盖", () => {
 
     // 锁只是防并发丢改动：拿不到锁不该让保存整个不可用。
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "group:100": { wake: "all" } },
     })
   })
@@ -175,7 +178,7 @@ describe("会话覆盖", () => {
       chats: { "group:100": { "collect.groupMs": 30_000 } },
     })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "group:100": { "collect.groupMs": 30_000 } },
     })
   })
@@ -185,7 +188,7 @@ describe("会话覆盖", () => {
       chats: { "group:100": { "wake.ignorePrefixes": ["!", "bot,"] } },
     })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "group:100": { "wake.ignorePrefixes": ["!", "bot,"] } },
     })
   })
@@ -201,7 +204,7 @@ describe("会话覆盖", () => {
     expect(body.fields[0]?.path).toBe("chats.abc")
     expect(body.fields[0]?.message).toContain("group:")
     // 文件不该被写坏。
-    await expect(stat(join(root, "chat-overrides.json"))).rejects.toThrow()
+    await expect(stat(join(root, "config", "chat-overrides.json"))).rejects.toThrow()
   })
 
   it("单个字段写错只忽略这一项，其余照常生效", async () => {
@@ -215,7 +218,7 @@ describe("会话覆盖", () => {
     }
     expect(body.warnings.join("；")).toContain("wake")
     expect(body.document.value.chats["group:100"]).toEqual({ agent: "build" })
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "group:100": { agent: "build" } },
     })
   })
@@ -233,7 +236,7 @@ describe("会话覆盖", () => {
     await put("/api/chat-overrides", { chats: { "group:100": { wake: "all" } } })
     const response = await put("/api/chat-overrides", { chats: { "group:100": null } })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({ chats: {} })
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({ chats: {} })
   })
 
   it("只提交改动，没提到的字段保持原样", async () => {
@@ -241,14 +244,14 @@ describe("会话覆盖", () => {
       chats: { "group:100": { wake: "all" }, "private:200": { agent: "build" } },
     })
     await put("/api/chat-overrides", { chats: { "group:100": { agent: "ops" } } })
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "group:100": { wake: "all", agent: "ops" }, "private:200": { agent: "build" } },
     })
   })
 
   it("命中已知凭证的字段不回显", async () => {
     await writeFile(
-      join(root, "chat-overrides.json"),
+      join(root, "config", "chat-overrides.json"),
       JSON.stringify({ chats: { "group:100": { soulPath: `/tmp/${PANEL_SECRET}/soul.md` } } }),
     )
     const response = await app.request("/api/chat-overrides", { headers: auth })
@@ -274,19 +277,19 @@ describe("会话覆盖", () => {
     await put("/api/chat-overrides", { chats: { "group:100": { wake: "all" } } })
     const response = await put("/api/chat-overrides", { chats: { "group:100": { wake: null } } })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({ chats: {} })
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({ chats: {} })
   })
 
   it("保存时保留文件里的其他顶层键", async () => {
     await writeFile(
-      join(root, "chat-overrides.json"),
+      join(root, "config", "chat-overrides.json"),
       JSON.stringify({ version: 2, comment: "保留我", chats: { "group:100": { wake: "all" } } }),
     )
     const response = await put("/api/chat-overrides", {
       chats: { "group:100": { agent: "build" } },
     })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       version: 2,
       comment: "保留我",
       chats: { "group:100": { wake: "all", agent: "build" } },
@@ -299,7 +302,7 @@ describe("会话覆盖", () => {
       put("/api/chat-overrides", { chats: { "private:200": { wake: "none" } } }),
     ])
     expect(responses.map((response) => response.status)).toEqual([200, 200])
-    expect(await readJson(join(root, "chat-overrides.json"))).toEqual({
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "group:100": { wake: "all" }, "private:200": { wake: "none" } },
     })
   })
@@ -321,7 +324,7 @@ describe("工具档案", () => {
       path: string
       value: { defaultProfile: string; profiles: Record<string, unknown> }
     }
-    expect(body.path).toBe(join(root, "tool-profiles.json"))
+    expect(body.path).toBe(join(root, "config", "tool-profiles.json"))
     expect(body.value.defaultProfile).toBe("chat")
     expect(Object.keys(body.value.profiles)).toContain("admin")
   })
@@ -336,7 +339,7 @@ describe("工具档案", () => {
     const body = (await response.json()) as { restartRequired: boolean; note: string }
     expect(body.restartRequired).toBe(false)
     expect(body.note).toContain("无需重启")
-    const path = join(root, "tool-profiles.json")
+    const path = join(root, "config", "tool-profiles.json")
     expect(await readJson(path)).toEqual({
       defaultProfile: "readonly",
       profiles: { readonly: { allow: ["read", "grep"], deny: ["qq_send_file"] } },
@@ -378,7 +381,7 @@ describe("工具档案", () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as { warnings: string[] }
     expect(body.warnings.join("\n")).toContain("chat-overrides.json")
-    expect(await readJson(join(root, "tool-profiles.json"))).not.toHaveProperty("chats")
+    expect(await readJson(join(root, "config", "tool-profiles.json"))).not.toHaveProperty("chats")
   })
 
   it("配置档名字不合法时被拒绝", async () => {
@@ -403,7 +406,9 @@ describe("工具档案", () => {
     })
     const response = await put("/api/tool-profiles", { profiles: { custom: null } })
     expect(response.status).toBe(200)
-    expect(await readJson(join(root, "tool-profiles.json"))).toMatchObject({ profiles: {} })
+    expect(await readJson(join(root, "config", "tool-profiles.json"))).toMatchObject({
+      profiles: {},
+    })
   })
 
   it("工具列表写错时只丢掉这一项并告警", async () => {
@@ -442,14 +447,14 @@ describe("工具档案", () => {
 
   it("保存时保留文件里的其他顶层键", async () => {
     await writeFile(
-      join(root, "tool-profiles.json"),
+      join(root, "config", "tool-profiles.json"),
       JSON.stringify({ version: 2, comment: "保留我", profiles: { custom: { allow: ["read"] } } }),
     )
     const response = await put("/api/tool-profiles", {
       profiles: { custom: { allow: ["read", "grep"] } },
     })
     expect(response.status).toBe(200)
-    const saved = await readJson(join(root, "tool-profiles.json"))
+    const saved = await readJson(join(root, "config", "tool-profiles.json"))
     expect(saved.version).toBe(2)
     expect(saved.comment).toBe("保留我")
   })
@@ -458,7 +463,7 @@ describe("工具档案", () => {
     await put("/api/tool-profiles", { defaultProfile: "readonly" })
     const response = await put("/api/tool-profiles", { defaultProfile: null })
     expect(response.status).toBe(200)
-    const saved = await readJson(join(root, "tool-profiles.json"))
+    const saved = await readJson(join(root, "config", "tool-profiles.json"))
     expect(saved.defaultProfile).toBeUndefined()
   })
 
@@ -468,7 +473,7 @@ describe("工具档案", () => {
       put("/api/tool-profiles", { defaultProfile: "readonly" }),
     ])
     expect(responses.map((response) => response.status)).toEqual([200, 200])
-    const saved = await readJson(join(root, "tool-profiles.json"))
+    const saved = await readJson(join(root, "config", "tool-profiles.json"))
     expect(saved).toMatchObject({
       profiles: { custom: { allow: ["read"] } },
     })

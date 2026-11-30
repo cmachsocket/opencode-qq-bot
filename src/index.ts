@@ -8,7 +8,7 @@ import { type ChatTarget, parseTargetKey, targetKey, targetLabel } from "./chat"
 import { isTargetAllowed } from "./access"
 import type { QQBotConfig } from "./config"
 import { ConfigController } from "./config/live"
-import { ConfigStore, CONFIG_FILE_NAME } from "./config/store"
+import { ConfigStore, defaultConfigPath } from "./config/store"
 import { DiaryCollector, isSelfSpeaker } from "./diary/collector"
 import { createDiaryRunner, diaryCommand } from "./diary/command"
 import { DiaryScheduler } from "./diary/scheduler"
@@ -160,7 +160,7 @@ interface PluginCarry {
 /**
  * 跑一遍插件初始化。
  *
- * 面板触发重启时这一份会再跑一次：上一代先完整卸载，再从 `config.json`
+ * 面板触发重启时这一份会再跑一次：上一代先完整卸载，再从 `config/config.json`
  * 重新读取配置。`carry` 用来把面板会话与在途状态带到新一代，
  * 令牌没变的话已登录的浏览器不用重新登录。
  */
@@ -182,7 +182,7 @@ const initializer = {
     }
     // 工作目录固定：配置文件就在工作目录里，位置固定才不会自举。
     const home = await resolveHome(bootstrap)
-    const store = new ConfigStore(join(home.directory, CONFIG_FILE_NAME))
+    const store = new ConfigStore(defaultConfigPath(home.directory))
     const agent = agentFromOptions(ctx.options)
     const controller = new ConfigController({
       store,
@@ -218,7 +218,9 @@ const initializer = {
       config.access.allow.users.length === 0 &&
       !config.access.allowAllWhenEmpty
     ) {
-      logger.warn("未配置放行目标，插件不会响应任何消息（请在 config.json 里配置 access.allow）")
+      logger.warn(
+        "未配置放行目标，插件不会响应任何消息（请在 config/config.json 里配置 access.allow）",
+      )
     }
 
     // 状态面板：默认开启，自带 HTTP 服务，只监听本机。
