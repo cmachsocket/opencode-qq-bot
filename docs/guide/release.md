@@ -23,8 +23,11 @@
 
 ## 版本现状
 
-- npm 最新：`0.11.0`（`@cmach_socket/opencode-qq-bot`）；`1.0.0` 已暂存，等 2FA 批准。
-- 仓库当前：`1.0.1`（面板服务不再劫持宿主的全局 `Request`/`Response`；打 tag 后由 CI 暂存）。
+- npm 最新：`0.11.0`（`@cmach_socket/opencode-qq-bot`）；`1.0.0` 与 `1.0.1` 都已暂存，等 2FA 批准
+  （`1.0.0`：`9102d6ee-faf5-4337-9dff-60317cf469d3`；`1.0.1`：`d879590f-2121-457d-ad67-96738dd63c9f`）。
+  两者都以 `latest` 暂存，建议只批准 `1.0.1`：`1.0.0` 缺少面板劫持宿主全局对象的修复，
+  用 `npm stage reject 9102d6ee-faf5-4337-9dff-60317cf469d3` 撤掉它的暂存记录。
+- 仓库当前：`1.0.1`（面板服务不再劫持宿主的全局 `Request`/`Response`）。
 - `0.9.0` 起 npm 包里带上面板前端产物（`web/dist`）：发布工作流会在 `npm stage publish`
   之前构建前端，`web/dist` 与 `web/node_modules` 都在 `.gitignore` 里，打包不会带上多余文件。
 - `0.7.1` 曾打过 tag，但版本号不合上表的策略（工具入参与日记范围属于不兼容变更），
