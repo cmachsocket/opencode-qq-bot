@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { Location } from "@opencode/schema"
@@ -489,6 +490,11 @@ export class SessionManager {
   ) {}
 
   /** 每个聊天的会话各自落在自己的工作目录里。 */
+  /** 聊天目录是会话的工作目录，创建会话之前必须先落到磁盘上。 */
+  private ensureChatDirectory(target: ChatTarget): void {
+    mkdirSync(this.locationFor(target).directory as string, { recursive: true, mode: 0o700 })
+  }
+
   private locationFor(target: ChatTarget): Location.PublicRef {
     const { directory } = chatWorkspace(this.home.directory, target)
     // 目录由聊天目标拼出来，这里只是把字符串还原成品牌类型。
@@ -2142,6 +2148,7 @@ export class SessionManager {
 
   private async resolveSession(target: ChatTarget): Promise<string | undefined> {
     await this.ensureBindings()
+    this.ensureChatDirectory(target)
     const state = this.state(target)
     const label = targetLabel(target)
     // 覆盖优先于全局配置；没写覆盖就用全局的。
@@ -2243,6 +2250,7 @@ export class SessionManager {
     target: ChatTarget,
     exclude?: string,
   ): Promise<ListedSession[]> {
+    this.ensureChatDirectory(target)
     const byMetadata = (session: ListedSession) => {
       const metadata = session.metadata
       if (!metadata) return false
@@ -2353,6 +2361,7 @@ export class SessionManager {
 
   /** 会话是否还在这个聊天的工作目录里；直查口径不一致时的兜底判断。 */
   private async sessionInDirectory(target: ChatTarget, sessionID: string): Promise<boolean> {
+    this.ensureChatDirectory(target)
     const found = await findSessions(
       this.ctx,
       this.locationFor(target).directory,

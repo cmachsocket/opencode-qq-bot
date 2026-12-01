@@ -38,6 +38,9 @@ describe("resolveHome", () => {
     expect(home.directory).toBe(join(root, "data", "opencode-qq-bot"))
     expect(home.lockPath).toBe(join(home.directory, "state.lock"))
     expect((await stat(home.directory)).isDirectory()).toBe(true)
+    for (const name of ["config", "souls", "diary", "media", "chats"]) {
+      expect((await stat(join(home.directory, name))).isDirectory()).toBe(true)
+    }
   })
 
   it("falls back to ~/.local/share when XDG_DATA_HOME is not absolute", async () => {
