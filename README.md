@@ -50,6 +50,8 @@ opencode plugin add @cmach_socket/opencode-qq-bot
 模板见 [`config.example.json`](config.example.json)；全部字段、默认值与取值限制见
 [docs/guide/configuration.md](docs/guide/configuration.md)。
 
+文件不存在时插件首次启动会自己生成一份默认配置，改掉 `ownerQQ` 与 `access.allow` 就能用。
+
 ## 文档
 
 完整文档见 [docs/README.md](docs/README.md)。

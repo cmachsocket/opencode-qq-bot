@@ -93,7 +93,7 @@ OpenCode 进程
 不做任何向后兼容：`.env`、旧的环境变量名、旧选项别名一律不再支持，也不提供迁移工具与对照表。
 
 - 现有部署写在 `opencode.json` 里的配置项（`agent` 除外）要搬进 `config.json`，按 `docs/guide/configuration.md` 的字段表手写；字段表只描述新结构，不列旧名字。
-- 启动时若 `config.json` 不存在，直接报错提示创建——不静默用默认值跑起来，否则机器人会表现为「突然不响应任何消息」，很难排查。
+- 启动时若 `config.json` 不存在，先生成一份默认配置落盘（内容与面板里看到的默认项一致），主人改掉 `ownerQQ` 与 `access.allow` 即可；生成的文件里没有放行目标，机器人同样不响应任何消息，日志与面板都会写明这一点。
 - `opencode.json` 里除 `agent` 以外的键一律忽略，不告警也不生效。
 - 配置来源变化属于破坏性变更，需在 CHANGELOG 标注。
 
@@ -288,22 +288,22 @@ export type FieldType =
 
 ### API
 
-| 方法 | 路径                  | 说明                                  |
-| ---- | --------------------- | ------------------------------------- |
-| POST | `/api/login`          | 用令牌换取会话 Cookie                 |
-| GET  | `/api/config/schema`  | 字段元数据与分组，前端据此渲染表单    |
-| GET  | `/api/config`         | 生效值、文件值与每字段来源            |
-| PUT  | `/api/config`         | 提交变更，后端用同一份 zod 校验后落盘 |
-| GET  | `/api/chat-overrides` | 会话覆盖文件的生效值、文件值与告警    |
-| PUT  | `/api/chat-overrides` | 提交会话覆盖的稀疏改动                |
-| GET  | `/api/tool-profiles`  | 工具配置文件的生效值、文件值与告警    |
-| PUT  | `/api/tool-profiles`  | 提交工具配置的稀疏改动                |
-| GET  | `/api/models`         | 可用模型列表（`model` 字段的候选项）  |
-| GET  | `/api/status`         | 运行状态快照                          |
-| POST | `/api/restart`        | 就地重启插件：重新读取配置并初始化    |
-| GET  | `/api/logs`           | 日志尾部（内存环形缓冲）              |
-| GET  | `/api/stream`         | SSE：状态、配置变更与日志推送         |
-| GET  | `/*`                  | Svelte 构建产物                       |
+| 方法 | 路径                  | 说明                                               |
+| ---- | --------------------- | -------------------------------------------------- |
+| POST | `/api/login`          | 用令牌换取会话 Cookie                              |
+| GET  | `/api/config/schema`  | 字段元数据与分组，前端据此渲染表单                 |
+| GET  | `/api/config`         | 生效值、文件值与每字段来源                         |
+| PUT  | `/api/config`         | 提交变更，后端用同一份 zod 校验后落盘              |
+| GET  | `/api/chat-overrides` | 会话覆盖文件的生效值、文件值、告警与当前放行的聊天 |
+| PUT  | `/api/chat-overrides` | 提交会话覆盖的稀疏改动                             |
+| GET  | `/api/tool-profiles`  | 工具配置文件的生效值、文件值与告警                 |
+| PUT  | `/api/tool-profiles`  | 提交工具配置的稀疏改动                             |
+| GET  | `/api/models`         | 可用模型列表（`model` 字段的候选项）               |
+| GET  | `/api/status`         | 运行状态快照                                       |
+| POST | `/api/restart`        | 就地重启插件：重新读取配置并初始化                 |
+| GET  | `/api/logs`           | 日志尾部（内存环形缓冲）                           |
+| GET  | `/api/stream`         | SSE：状态、配置变更与日志推送                      |
+| GET  | `/*`                  | Svelte 构建产物                                    |
 
 `GET /api/config` 每字段返回：
 
@@ -338,6 +338,17 @@ export type FieldType =
   "fileValue": {}, // 文件里的原始内容
   "warnings": [], // 解析告警
   "masked": [], // 命中已知凭证、被掩码的字段路径
+}
+```
+
+`GET /api/chat-overrides` 另带一段 `admitted`：当前准入放行的聊天。
+
+```jsonc
+{
+  "admitted": {
+    "keys": ["group:100", "private:200"], // 配置里明确放行的聊天
+    "allowAll": false, // 某一类名单为空且允许全部放行：放行范围无法枚举
+  },
 }
 ```
 
@@ -404,6 +415,7 @@ export type FieldType =
 - Tab：配置 / 会话覆盖 / 工具档案 / 状态 / 日志 / 追踪。
 - 配置页：左侧分组导航（`napcat`、`access`、`proactive`、`wake`、`reply`、`trace`、`reminder`、`keepAlive`、`history`、`rateLimit`、`sensitive`、`events`、`log`、`media`、`diary`、`panel`），右侧渲染当前分组的表单；每字段一行显示「当前值 / 来源（文件或默认）/ 说明」。
 - 会话覆盖页：列出 `chat-overrides.json` 里的每个聊天键（`group:100` / `private:200`）与它的覆盖项，可新增、修改、删除；可编辑字段严格等于后端 `ChatOverride` 的十三个字段（`wake`、`wake.prefixes`、`wake.ignorePrefixes`、`proactive.enabled`、`diary.enabled`、`proactive.startProbability`、`collect.privateMs`、`collect.groupMs`、`profile`、`agent`、`model`、`soulPath`、`soulName`），不多不少。新增与修改分开：新增只提交真正填了的字段，不会把同名已有记录清空。`profile` 是下拉框，候选项取自 `tool-profiles.json` 里的配置档名。
+- 会话覆盖的对象就是准入放行的聊天：页面先列出当前放行的聊天（`access` 里明确放行的），点「新增覆盖」直接填好聊天键；还没放行的条目原样留在表里，只标一个「未放行」，不会被清理，等这个聊天被放行时自然生效。
 - 工具档案页：编辑 `tool-profiles.json` 的默认配置档与各档的 `allow` / `deny` 工具模式列表；内置档（`chat`、`readonly`、`proactive`、`admin`）标出来且不可删。删除一个档时会顺带解掉默认档；会话覆盖里引用了这个档的聊天需要自行调整。
 - 两个新页的下拉框都有「跟随默认」一项，可以选回全局默认（唤醒方式、默认工具档）；主动说话与日记是开关，留空即不参与、不生成。
 - 状态页：连接概览卡片、会话表、限流用量条、追踪时间线、日记卡片、当前 agent（只读，来自 `opencode.json`）。
@@ -518,6 +530,9 @@ web/                     Svelte 单页应用（独立 package.json）
   目录 `0700`、文件 `0600`；文件不存在抛 `ConfigMissingError`，JSON 非法抛 `ConfigParseError`。
   监听走 `chokidar`，外部改动解析成功后热更新。
   原子写与权限的实现在 `src/fs/atomic.ts`，`config.json`、`chat-overrides.json` 与 `tool-profiles.json` 共用一份。
+- 缺文件时的兜底在 `src/config/live.ts`：`ConfigController.load()` 读到 `ConfigMissingError` 就用
+  `src/config/initial.ts` 的 `initialConfig()` 生成一份默认配置落盘，再照常解析；
+  已存在的文件一律不动。
 - 两个独立配置文件：`src/panel/documents.ts` 负责读写 `chat-overrides.json` 与 `tool-profiles.json`，
   校验一律复用运行时的 `parseChatOverrides` 与 `parseToolPolicy`（不另写一套规则），
   写盘同样是「先备份 `.bak`、再原子写、文件 `0600`、目录 `0700`」。
@@ -544,7 +559,7 @@ web/                     Svelte 单页应用（独立 package.json）
 | `GET`  | `/api/config/schema`  | 分组、字段元数据与 JSON Schema                                       |
 | `GET`  | `/api/config`         | 每字段生效值、文件值与来源                                           |
 | `PUT`  | `/api/config`         | 提交稀疏补丁；只收 JSON，校验失败返回 `fields[].path`                |
-| `GET`  | `/api/chat-overrides` | 会话覆盖文件的生效值、文件值、告警与掩码字段                         |
+| `GET`  | `/api/chat-overrides` | 会话覆盖文件的生效值、文件值、告警、掩码字段与当前放行的聊天         |
 | `PUT`  | `/api/chat-overrides` | 提交稀疏改动；字段写错只忽略该项并告警，结构问题返回 `fields[].path` |
 | `GET`  | `/api/tool-profiles`  | 工具配置文件的生效值、文件值、告警与掩码字段                         |
 | `PUT`  | `/api/tool-profiles`  | 提交稀疏改动；档名或聊天键不合法时返回 `fields[].path`               |     | `GET` | `/api/models` | OpenCode 可用模型与默认模型标记 |
