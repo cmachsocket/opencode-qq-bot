@@ -12,7 +12,7 @@ import {
   type ChatOverrideParseOptions,
 } from "../overrides"
 import { maskKnownSecrets } from "../sensitive"
-import { copyToSafeMap, hasKey, isSafeKey, safeMap } from "../safe-object"
+import { copyToSafeMap, hasKey, isPlainObject, isSafeKey, safeMap } from "../safe-object"
 import { acquireStateLock, type StateLock } from "../state-lock"
 import { defaultToolPolicy, parseToolPolicy, resolveToolProfilesPath } from "../tools/policy"
 import type { PanelRuntime } from "./runtime"
@@ -115,11 +115,6 @@ const LOCK_RETRIES = { retries: 10, factor: 1.5, minTimeout: 20, maxTimeout: 200
  */
 function isProfileName(name: string): boolean {
   return isSafeKey(name) && PROFILE_NAME.test(name)
-}
-
-/** 判断是不是普通对象（数组与 null 都不算）。 */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
 }
 
 /**

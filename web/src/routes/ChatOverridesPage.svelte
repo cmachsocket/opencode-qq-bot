@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte"
-  import { Pencil, Plus, Save, Trash2 } from "lucide-svelte"
+  import { Download, Pencil, Plus, Save, Trash2 } from "lucide-svelte"
   import { api, ApiError } from "$lib/api"
   import { Badge } from "$lib/components/ui/badge"
   import { Button } from "$lib/components/ui/button"
@@ -16,6 +16,7 @@
     ChatOverridesResponse,
     DocumentSaveResponse,
     ToolPolicyFile,
+    UserMdListResponse,
   } from "$lib/types"
 
   interface Props {
@@ -57,6 +58,10 @@
   let errors = $state<Record<string, string>>({})
   /** 可选的工具配置档名，来自 tool-profiles.json。 */
   let profileNames = $state<string[]>([])
+  /** 各聊天的用户档案状态，来自 /api/user-md。 */
+  let archives = $state<UserMdListResponse | undefined>(undefined)
+  /** 手动指定聊天键时用：放行范围枚举不出来时也能上传。 */
+  let archiveKey = $state("")
 
   /** 正在编辑的聊天键；空串表示新增。 */
   let editing = $state<string | undefined>(undefined)
@@ -68,6 +73,9 @@
 
   /** 当前准入放行的聊天：会话覆盖的对象就是它们。 */
   let admitted = $derived(doc?.admitted ?? { keys: [], allowAll: false })
+
+  /** 各聊天的用户档案。 */
+  let archiveChats = $derived(archives?.chats ?? [])
 
   /**
    * 这个聊天当前没有放行。
@@ -89,6 +97,7 @@
       doc = await api.chatOverrides()
       warnings = doc.warnings ?? []
       await loadProfileNames()
+      await loadArchives()
       message = ""
       tone = "ok"
     } catch (cause) {
@@ -105,6 +114,69 @@
       profileNames = Object.keys((policy.value as ToolPolicyFile | undefined)?.profiles ?? {})
     } catch {
       profileNames = []
+    }
+  }
+
+  /** 读取各聊天的用户档案状态。 */
+  async function loadArchives(): Promise<void> {
+    try {
+      const result = await api.userMd()
+      archives = { chats: result.chats ?? [] }
+    } catch {
+      archives = { chats: [] }
+    }
+  }
+
+  /** 读一个本地文件的内容。 */
+  function readFileText(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result ?? ""))
+      reader.onerror = () => reject(new Error("读取文件失败"))
+      reader.readAsText(file)
+    })
+  }
+
+  /** 上传一份档案：整份覆盖。 */
+  async function sendArchive(chat: string, content: string): Promise<void> {
+    busy = true
+    try {
+      const result = await api.saveUserMd(chat, content)
+      archives = { chats: result.chats ?? [] }
+      tone = "ok"
+      message = `已上传 ${chat} 的 USER.md（${result.bytes} 字节）。${result.note}`
+    } catch (cause) {
+      fail(cause)
+    } finally {
+      busy = false
+    }
+  }
+
+  /** 上传某个聊天行上的文件。 */
+  async function upload(chat: string, event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    try {
+      await sendArchive(chat, await readFileText(file))
+      input.value = ""
+    } catch (cause) {
+      fail(cause)
+    }
+  }
+
+  /** 上传到指定聊天：放行范围枚举不出来时走这个入口。 */
+  async function uploadKeyed(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    const chat = archiveKey.trim()
+    if (!file || !chat) return
+    try {
+      await sendArchive(chat, await readFileText(file))
+      input.value = ""
+      archiveKey = ""
+    } catch (cause) {
+      fail(cause)
     }
   }
 
@@ -619,4 +691,103 @@
       </section>
     {/if}
   {/if}
+
+    <section class="space-y-3 rounded-lg border p-4">
+      <h2 class="text-sm font-semibold">用户档案（USER.md）</h2>
+      <p class="text-muted-foreground text-xs">
+        每个聊天一份档案，写在 chats/&lt;kind&gt;-&lt;id&gt;/USER.md：上传的文件整份覆盖它，模型只读不改。
+        没放行的聊天不能上传，已经写好的档案原样留着，等这个聊天放行时自然生效。
+        已经写好的档案可以下载原文。
+      </p>
+      <div class="flex flex-wrap items-end gap-2">
+        <div class="space-y-1.5">
+          <Label for="archive-key" class="text-sm">上传到聊天</Label>
+          <Input
+            id="archive-key"
+            value={archiveKey}
+            placeholder="group:100 或 private:200"
+            oninput={(event) => (archiveKey = event.currentTarget.value)}
+          />
+        </div>
+        <input
+          type="file"
+          accept=".md,.markdown,.txt"
+          aria-label="上传到指定聊天的 USER.md"
+          disabled={busy || archiveKey.trim() === ""}
+          onchange={(event) => void uploadKeyed(event)}
+        />
+      </div>
+      <p class="text-muted-foreground text-xs">
+        放行范围枚举不出来时，填上面的聊天键再选文件就能上传。
+      </p>
+      {#if archiveChats.length === 0}
+        <p class="text-muted-foreground text-sm">
+          没有放行的聊天，也没有已经写好的档案：填上面的聊天键就能上传。
+        </p>
+      {:else}
+        <Table.Root>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>聊天键</Table.Head>
+              <Table.Head>状态</Table.Head>
+              <Table.Head>大小</Table.Head>
+              <Table.Head>内容</Table.Head>
+              <Table.Head>下载</Table.Head>
+              <Table.Head>上传</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {#each archiveChats as item (item.chat)}
+              <Table.Row>
+                <Table.Cell class="font-mono text-xs">
+                  {item.chat}
+                  {#if !item.admitted}
+                    <Badge variant="outline">未放行</Badge>
+                  {/if}
+                </Table.Cell>
+                <Table.Cell>{item.exists ? "已上传" : "未上传"}</Table.Cell>
+                <Table.Cell class="text-xs">{item.exists ? `${item.bytes} 字节` : "-"}</Table.Cell>
+                <Table.Cell class="text-xs">
+                  {#if item.content}
+                    <details>
+                      <summary class="cursor-pointer">查看内容</summary>
+                      <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap">{item.content}</pre>
+                    </details>
+                  {:else}
+                    -
+                  {/if}
+                </Table.Cell>
+                <Table.Cell>
+                  {#if item.exists}
+                    <a
+                      class="text-primary inline-flex items-center gap-1 text-xs underline"
+                      href={`/api/user-md/file?chat=${encodeURIComponent(item.chat)}`}
+                      download={`${item.chat.replace(":", "-")}-USER.md`}
+                      aria-label={`下载 ${item.chat} 的 USER.md`}
+                    >
+                      <Download class="size-4" />
+                      下载
+                    </a>
+                  {:else}
+                    -
+                  {/if}
+                </Table.Cell>
+                <Table.Cell>
+                  <input
+                    type="file"
+                    accept=".md,.markdown,.txt"
+                    aria-label={`上传 ${item.chat} 的 USER.md`}
+                    disabled={!item.admitted || busy}
+                    onchange={(event) => void upload(item.chat, event)}
+                  />
+                </Table.Cell>
+              </Table.Row>
+            {/each}
+          </Table.Body>
+        </Table.Root>
+      {/if}
+      {#if errorFor("chat") || errorFor("content")}
+        <p class="text-destructive text-xs">{errorFor("chat") || errorFor("content")}</p>
+      {/if}
+    </section>
 </div>

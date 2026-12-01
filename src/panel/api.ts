@@ -6,6 +6,7 @@ import { getCookie, setCookie } from "hono/cookie"
 import { csrf } from "hono/csrf"
 import { secureHeaders } from "hono/secure-headers"
 import { streamSSE } from "hono/streaming"
+import { parseTargetKey } from "../chat"
 import type { ConfigController } from "../config/live"
 import { CONFIG_FIELDS, CONFIG_GROUPS } from "../config/fields"
 import {
@@ -26,6 +27,7 @@ import type { ModelProvider } from "./models"
 import { collectStatus } from "./status"
 import type { PanelRuntime } from "./runtime"
 import type { ToolNameProvider } from "./tools"
+import { listUserMd, readUserMdText, saveUserMd, userMdFilename } from "./user-md"
 
 /**
  * 面板的 HTTP 接口。
@@ -251,6 +253,62 @@ export function createPanelApp(options: PanelAppOptions): Hono {
       )
     }
     return c.json({ ok: true, ...result })
+  })
+
+  // 用户档案：每个聊天一份，面板里可上传。
+  app.get("/api/user-md", async (c) => {
+    return c.json(await listUserMd(runtime))
+  })
+
+  // 下载档案原文：面板里显示的是掩码过的正文，这里给的是原文件。
+  app.get("/api/user-md/file", async (c) => {
+    const chat = c.req.query("chat") ?? ""
+    const target = parseTargetKey(chat)
+    if (!target) {
+      return c.json(
+        {
+          error: "validation_failed",
+          message: "用户档案校验不通过",
+          fields: [{ path: "chat", message: "聊天键必须是 group:<群号> 或 private:<账号>" }],
+        },
+        400,
+      )
+    }
+    const text = await readUserMdText(runtime, target)
+    if (text === undefined) {
+      return c.json({ error: "not_found", message: "这个聊天还没有 USER.md" }, 404)
+    }
+    return c.body(text, 200, {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${userMdFilename(target)}"`,
+    })
+  })
+
+  // 上传用户档案：整份覆盖，只写已放行的聊天。
+  app.put("/api/user-md", async (c) => {
+    const contentType = c.req.header("Content-Type") ?? ""
+    if (!contentType.toLowerCase().includes("application/json")) {
+      return c.json({ error: "unsupported_media_type", message: "只接受 JSON 请求体" }, 415)
+    }
+    const body = await readJson(c.req.raw)
+    try {
+      const { problems, result } = await saveUserMd(runtime, body)
+      if (!result) {
+        return c.json(
+          { error: "validation_failed", message: "用户档案校验不通过", fields: problems },
+          400,
+        )
+      }
+      return c.json({ ok: true, ...result })
+    } catch (error) {
+      return c.json(
+        {
+          error: "write_failed",
+          message: error instanceof Error ? error.message : String(error),
+        },
+        500,
+      )
+    }
   })
 
   // 可用模型列表。

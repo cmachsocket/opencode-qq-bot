@@ -178,6 +178,44 @@ export interface ChatOverridesResponse extends DocumentResponse {
   admitted: AdmittedChats
 }
 
+/** 一个聊天的用户档案。 */
+export interface UserMdView {
+  /** 聊天键。 */
+  chat: string
+  /** 档案路径。 */
+  path: string
+  /** 档案是否存在。 */
+  exists: boolean
+  /** 档案大小（字节）。 */
+  bytes: number
+  /** 这个聊天当前是否放行。 */
+  admitted: boolean
+  /** 档案正文；命中已知凭证时已掩码。 */
+  content?: string
+}
+
+/** 用户档案列表的接口返回。 */
+export interface UserMdListResponse {
+  /** 每个聊天一条。 */
+  chats: UserMdView[]
+}
+
+/** 上传用户档案的接口返回。 */
+export interface UserMdSaveResponse {
+  /** 是否保存成功。 */
+  ok: boolean
+  /** 写入的聊天键。 */
+  chat: string
+  /** 写入的路径。 */
+  path: string
+  /** 写入后的字节数。 */
+  bytes: number
+  /** 生效时机说明。 */
+  note: string
+  /** 保存后的档案列表。 */
+  chats: UserMdView[]
+}
+
 /** 保存独立配置文件的返回。 */
 export interface DocumentSaveResponse<T extends DocumentResponse = DocumentResponse> {
   /** 是否保存成功。 */

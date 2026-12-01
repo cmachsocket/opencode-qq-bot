@@ -15,6 +15,16 @@ export const USER_PROFILE_NAME = "PROFILE.md"
 export type ProfileWriteMode = "replace" | "append"
 
 /**
+ * 用户档案的路径：`<home>/chats/<kind>-<id>/USER.md`。
+ *
+ * 单独成函数：面板上传档案时要算出同一个路径，
+ * 路径只在这里定一次，别处不再拼 `chats/<kind>-<id>/USER.md`。
+ */
+export function userMdPath(home: string, target: ChatTarget): string {
+  return join(chatWorkspace(home, target).root, USER_MD_NAME)
+}
+
+/**
  * 用户档案（USER.md）与用户画像的存取。
  *
  * 两份文件各管各的，互不覆盖：
@@ -33,7 +43,7 @@ export class UserStore {
 
   /** 用户档案的路径：`<home>/chats/<kind>-<id>/USER.md`。 */
   userMdPath(target: ChatTarget): string {
-    return join(chatWorkspace(this.home, target).root, USER_MD_NAME)
+    return userMdPath(this.home, target)
   }
 
   /** 用户画像的路径：`<home>/chats/<kind>-<id>/workspace/PROFILE.md`。 */

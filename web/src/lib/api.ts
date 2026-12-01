@@ -9,6 +9,8 @@ import type {
   SchemaResponse,
   Status,
   ToolsResponse,
+  UserMdListResponse,
+  UserMdSaveResponse,
 } from "./types"
 
 /**
@@ -129,6 +131,17 @@ export const api = {
   /** 可用工具名：工具档案的 allow/deny 下拉选项。 */
   tools(): Promise<ToolsResponse> {
     return request<ToolsResponse>("/api/tools")
+  },
+  /** 用户档案：每个聊天的档案状态。 */
+  userMd(): Promise<UserMdListResponse> {
+    return request<UserMdListResponse>("/api/user-md")
+  },
+  /** 上传用户档案：整份覆盖。 */
+  saveUserMd(chat: string, content: string): Promise<UserMdSaveResponse> {
+    return request<UserMdSaveResponse>("/api/user-md", {
+      method: "PUT",
+      body: JSON.stringify({ chat, content }),
+    })
   },
 }
 

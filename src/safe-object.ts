@@ -26,6 +26,11 @@ export function hasKey(target: object, key: string): boolean {
   return Object.hasOwn(target, key)
 }
 
+/** 值是不是普通对象：数组与 null 都不算。 */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
 /**
  * 把源对象里的键搬进一个没有原型的字典。
  *
