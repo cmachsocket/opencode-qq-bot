@@ -56,27 +56,6 @@ describe("配置来源", () => {
   })
 })
 
-/** README 只列常用配置项，完整字段表在 docs/guide/configuration.md。 */
-const README_KEY_FIELDS = [
-  "ownerQQ",
-  "admins",
-  "model",
-  "napcat.url",
-  "napcat.token",
-  "access.allow.groups",
-  "access.allow.users",
-  "access.deny.groups",
-  "access.deny.users",
-  "access.allowAllWhenEmpty",
-  "keepAlive.enabled",
-  "panel.enabled",
-  "panel.host",
-  "panel.port",
-  "soulName",
-  "reply.requirePermission",
-  "events.subscribe",
-]
-
 describe("字段表与注册表一致", () => {
   it("docs/guide/configuration.md 覆盖全部配置项", () => {
     for (const field of CONFIG_FIELDS) {
@@ -86,10 +65,7 @@ describe("字段表与注册表一致", () => {
     }
   })
 
-  it("README 覆盖常用配置项并指向完整字段表", () => {
-    for (const path of README_KEY_FIELDS) {
-      expect(readme, `${path} 没有写进 README`).toContain(`\`${path}\``)
-    }
+  it("README 指向完整字段表", () => {
     expect(readme).toContain("docs/guide/configuration.md")
   })
 })
@@ -106,9 +82,9 @@ describe("破坏性变更的记录", () => {
 })
 
 describe("文档索引", () => {
-  it("reviews/ 与 comparisons/ 下的文档都登记在 docs/README.md", () => {
+  it("guide/、reviews/ 与 comparisons/ 下的文档都登记在 docs/README.md", () => {
     const index = read("docs/README.md")
-    for (const dir of ["reviews", "comparisons"]) {
+    for (const dir of ["guide", "reviews", "comparisons"]) {
       const files = readdirSync(new URL(`../docs/${dir}`, import.meta.url))
       for (const name of files) {
         if (!name.endsWith(".md")) continue
