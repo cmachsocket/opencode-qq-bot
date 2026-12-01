@@ -2,6 +2,15 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [2.0.1] - 2026-12-01
+
+### Fixed
+
+- 启动时把 `config/`、`souls/`、`diary/`、`media/`、`chats/` 一并建好（权限 0700），
+  不再等第一次写入时才懒创建。
+- 创建会话前先建好这个聊天的 `chats/<kind>-<id>/workspace`：目录不存在时
+  `session.create` 会直接报错，现在由插件自己补上。
+
 ## [2.0.0] - 2026-12-01
 
 ### Added
