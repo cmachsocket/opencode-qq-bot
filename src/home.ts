@@ -11,7 +11,7 @@ import type { Logger } from "./logger"
 
 /** 机器人固定服务的工作目录。 */
 export interface BotHome {
-  /** 会话统一所在的绝对路径。 */
+  /** 工作目录：配置、日记、全局媒体与各聊天目录都在这里。 */
   directory: string
   /** 共享状态的跨进程写锁路径；不设就不加文件锁。 */
   lockPath?: string

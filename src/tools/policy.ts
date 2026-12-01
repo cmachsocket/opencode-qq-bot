@@ -192,9 +192,18 @@ export function parseToolPolicy(value: unknown, warn: (message: string) => void)
  * 主动说话（`proactive`）固定用主动说话档：它没有人参与，
  * 不能因为聊天里有 owner 或管理员说过话就借到管理档的全开权限。
  *
+ * 聊天指定的档名不存在时按默认档处理，并通过 `warn` 说一声：
+ * 档名写错会静默放宽工具面，不出声就没人知道。
+ *
  * @param profile 聊天在 `config/chat-overrides.json` 里指定的配置档名。
+ * @param warn 档名不存在时的告警回调。
  */
-export function profileNameFor(file: ToolPolicyFile, role: Role, profile?: string): string {
+export function profileNameFor(
+  file: ToolPolicyFile,
+  role: Role,
+  profile?: string,
+  warn?: (message: string) => void,
+): string {
   if (role === "owner" || role === "admin") {
     return hasKey(file.profiles, "admin") ? "admin" : file.defaultProfile
   }
@@ -202,6 +211,9 @@ export function profileNameFor(file: ToolPolicyFile, role: Role, profile?: strin
     return hasKey(file.profiles, "proactive") ? "proactive" : file.defaultProfile
   }
   if (profile && hasKey(file.profiles, profile)) return profile
+  if (profile) {
+    warn?.(`配置档 ${profile} 不存在，按默认档 ${file.defaultProfile} 处理`)
+  }
   return file.defaultProfile
 }
 
@@ -219,6 +231,8 @@ export function allowedTools(profile: ToolProfile, names: readonly string[]): st
 /** 工具配置的读取与热加载。 */
 export class ToolPolicy {
   private cached?: { mtime: number; file: ToolPolicyFile }
+  /** 已经告警过的档名：同一个档名只提醒一次，别把日志刷满。 */
+  private readonly warnedProfiles = new Set<string>()
 
   constructor(
     private readonly path: string,
@@ -259,7 +273,7 @@ export class ToolPolicy {
     names: readonly string[],
   ): Promise<Set<string>> {
     const file = await this.current()
-    const name = profileNameFor(file, role, profile)
+    const name = profileNameFor(file, role, profile, (message) => this.warnProfile(message))
     const definition = hasKey(file.profiles, name) ? file.profiles[name] : undefined
     if (!definition) {
       // 找不到配置档时一律不放行：让配置坏了就等于机器人失去工具，比崩掉好。
@@ -289,6 +303,13 @@ export class ToolPolicy {
    */
   async profileOf(role: Role, profile: string | undefined): Promise<string> {
     const file = await this.current()
-    return profileNameFor(file, role, profile)
+    return profileNameFor(file, role, profile, (message) => this.warnProfile(message))
+  }
+
+  /** 档名写错时告警一次：同一个档名只说一次，别把日志刷满。 */
+  private warnProfile(message: string): void {
+    if (this.warnedProfiles.has(message)) return
+    this.warnedProfiles.add(message)
+    this.logger.warn(`工具配置 ${this.path}：${message}`)
   }
 }

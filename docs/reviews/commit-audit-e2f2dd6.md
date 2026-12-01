@@ -1,7 +1,8 @@
 # 提交审计：e2f2dd6..HEAD
 
-> 状态：审计完成。高危 2 已在实机核实（结论是断言不成立）；高危 1 与中危 3 按维护者裁定修掉了，
-> 中危 7 的文档失实已更正；中危 4、低危 10、低危 16 是维护者自己的设计决定，不改。
+> 状态：审计完成。高危 2 已在实机核实（结论是断言不成立）；高危 1、中危 3、中危 5、
+> 中危 6、中危 8、中危 9 与低危 11–15 已按维护者裁定修掉，中危 7 的文档失实已更正；
+> 中危 4、低危 10、低危 16 是维护者自己的设计决定，不改。
 > 其余各条都给出了可复现的代码路径与位置；npm 现状用 `npm view` 核对过。
 > 修复状态见下面的「修复状态」表。
 
@@ -54,8 +55,9 @@ OpenCode 官方权限文档（默认策略对工作目录外的读写不询问�
 
 ## 修复状态
 
-维护者逐条裁定后的结果。高危 1 与中危 3 已修，高危 2 已核实，中危 7 的文档失实已更正；
-中危 4、低危 10、低危 16 是维护者自己的设计决定，不改。其余各条尚未裁定，保持原状。
+维护者逐条裁定后的结果。高危 1、中危 3、中危 5、中危 6、中危 8、中危 9 与低危 11–15 已修，
+高危 2 已核实，中危 7 的文档失实已更正；
+中危 4、低危 10、低危 16 是维护者自己的设计决定，不改。
 
 | 编号    | 问题                                                       | 状态   | 处置                                                    |
 | ------- | ---------------------------------------------------------- | ------ | ------------------------------------------------------- |
@@ -63,17 +65,17 @@ OpenCode 官方权限文档（默认策略对工作目录外的读写不询问�
 | 高危 2  | 「模型自带的文件工具够不着 `USER.md`」的断言不成立         | 已核实 | 实机复现：断言不成立，已改口径，插件侧不保证            |
 | 中危 3  | 全局 `diary.enabled=false` 停不住日记工具与 `/diary`       | 已修   | 工具与命令都补全局开关判断                              |
 | 中危 4  | 升级即静默失联：配置路径与工作目录整体搬家                 | 不做   | 路径搬家是维护者自己的要求，不加迁移提示                |
-| 中危 5  | README 与 panel.md 的工作目录 / 配置路径未同步             | 待裁定 | —                                                       |
-| 中危 6  | CHANGELOG 缺四个破坏性变更，版本策略未落地                 | 待裁定 | —                                                       |
+| 中危 5  | README 与 panel.md 的工作目录 / 配置路径未同步             | 已修   | README 与 panel.md 改成新路径，文档测试加路径守护       |
+| 中危 6  | CHANGELOG 缺四个破坏性变更，版本策略未落地                 | 已修   | 四个破坏性变更补进 CHANGELOG，配置文档加升级清单        |
 | 中危 7  | release.md 的 npm 现状描述已失实                           | 已修   | 改成实际状态：1.0.0 / 1.0.1 均已上线，`latest` 是 1.0.1 |
-| 中危 8  | 配置档名不存在时静默回退，不告警                           | 待裁定 | —                                                       |
-| 中危 9  | 老会话全部失联，且未记入 CHANGELOG                         | 待裁定 | —                                                       |
+| 中危 8  | 配置档名不存在时静默回退，不告警                           | 已修   | 回退时告警；面板保存时拒绝不存在的档名                  |
+| 中危 9  | 老会话全部失联，且未记入 CHANGELOG                         | 已修   | 记进 CHANGELOG 的破坏性变更，并写明旧目录可手工清理     |
 | 低危 10 | owner / admin 的出站白名单覆盖整个 home 树                 | 不做   | owner / admin 需要能管理别的聊天，收窄反而名不副实      |
-| 低危 11 | 日记生成会话的目录判定用精确字符串比较                     | 待裁定 | —                                                       |
-| 低危 12 | `find.ts` 的「不传目录查全部目录」分支已成死代码           | 待裁定 | —                                                       |
-| 低危 13 | 面板「会话覆盖」页的配置档下拉没有测试                     | 待裁定 | —                                                       |
-| 低危 14 | `tests/docs.test.ts` 不校验工作目录具体路径                | 待裁定 | —                                                       |
-| 低危 15 | 群文件直链降级只落 debug 日志                              | 待裁定 | —                                                       |
+| 低危 11 | 日记生成会话的目录判定用精确字符串比较                     | 已修   | 目录比较改成先 `resolve()` 再比                         |
+| 低危 12 | `find.ts` 的「不传目录查全部目录」分支已成死代码           | 已修   | 删掉分支与过期注释，目录参数改成必填                    |
+| 低危 13 | 面板「会话覆盖」页的配置档下拉没有测试                     | 已修   | 补一条用例：下拉列出档名，选中后随保存提交              |
+| 低危 14 | `tests/docs.test.ts` 不校验工作目录具体路径                | 已修   | 断言文档里的工作目录与 `defaultHome()` 一致             |
+| 低危 15 | 群文件直链降级只落 debug 日志                              | 已修   | 降级路径改记 warning，直链降级也留痕                    |
 | 低危 16 | 主动说话改为逐聊天写 `true` 后，旧部署全部沉默             | 不做   | 逐聊天写 `true` 是维护者自己的要求                      |
 
 ---
@@ -353,6 +355,12 @@ if (error instanceof ConfigMissingError) {
 建议：把上面 6 处改成 `config/` 子目录与新工作目录；顺手在 `tests/docs.test.ts` 里
 加一条「文档里的工作目录路径必须等于 `defaultHome()`」的断言（见低危 14）。
 
+**处置（已修）**：README 的 5 处与 `docs/guide/panel.md:88` 全部改成新布局——工作目录是
+`$XDG_DATA_HOME/opencode-qq-bot`（不再有 `workspace` 层），三个 JSON 都在工作目录的
+`config/` 子目录下，角色设定目录是 `<工作目录>/souls/`。守护测试按建议加在
+`tests/docs.test.ts`：扫描 README 与 `docs/` 下的指南、参考，出现 `opencode-qq-bot/workspace`
+即失败（升级清单那一节除外，那里写的是旧路径）。
+
 ### 中危 6：CHANGELOG 缺四个破坏性变更，版本策略也没落地
 
 **本范围引入**（`aa387a5` / `dedac7b` / `42502a3` / `50ac897` + `f4b8db3`）。
@@ -383,6 +391,11 @@ npm 上的 `latest` 也是 `1.0.1`——按上面的策略，下一个版本应�
 建议：把这四条补进 `[Unreleased]` 的「破坏性变更」，发版时按 major 走 `2.0.0`；
 同时在 `docs/guide/configuration.md` 的升级说明里补一份「从 1.0.x 升到 2.0.0 要改哪些路径」
 的清单。
+
+**处置（已修）**：四条都补进 `CHANGELOG.md` 的 `[Unreleased]`「破坏性变更」——工作目录与
+配置路径整体搬家、每聊天一个会话目录、每聊天配置档改到会话覆盖、私聊与群文件链接改用直链 API。
+`docs/guide/configuration.md` 新增「升级清单（从 1.0.x 到 2.0.0）」一节，逐项列出旧路径与新路径。
+版本号仍由维护者手工改：下一个版本按策略走 `2.0.0`，但改版本号与发版不在本轮范围内。
 
 ### 中危 7：release.md 的 npm 现状描述已失实
 
@@ -464,6 +477,14 @@ profileNames.length > 0 && !profileNames.includes(normalized.profile)
 - `parseChatOverrides` 校验档名时把存在的档名传进来，或改成在 `ToolPolicy` 构造时统一校验。
 - 面板侧去掉 `profileNames.length > 0` 短路：没有档名文件时应当直接拒绝写入 `profile`。
 
+**处置（已修）**：`profileNameFor` 多接一个 `warn` 回调，回退到默认档时喊一声
+「配置档 X 不存在，按默认档 Y 处理」；`ToolPolicy` 侧带去重，同一个档名只报一次，
+`allow` 与 `profileOf` 都会报。面板侧按建议去掉短路：档名不在 `tool-profiles.json` 里就
+拒绝保存（读不到工具配置、没法确认档名是否存在时同样拒绝），
+`src/panel/documents.ts` 的校验消息分两种情况写清楚。
+`src/overrides.ts` 的解析层没加档名校验：那里拿不到 `tool-profiles.json`，
+校验放在真正读档名的地方（运行时 `ToolPolicy` 与面板保存）更合适。
+
 ### 中危 9：老会话全部失联，且未记入 CHANGELOG
 
 **本范围引入**（`aa387a5`）。
@@ -490,6 +511,11 @@ CHANGELOG 里一个字都没有。
 
 建议：CHANGELOG 的破坏性变更里补一笔，说明旧会话不再复用、旧目录可以手工清理；
 或者在 `sessionExists` 那条 warn 之外，再记一次「发现旧布局目录」以便用户知道历史去哪了。
+
+**处置（已修）**：`CHANGELOG.md` 的 `[Unreleased]`「破坏性变更」里补了这条——
+会话目录改成 `chats/<kind>-<id>/workspace/`，**旧会话不再复用**，旧目录确认无用后可以手工删。
+`docs/guide/configuration.md` 的「升级清单」里也写了同样一句话，升级时能一次看到。
+运行时那条 `sessionExists` 的告警保持原样：每个会话记一条就够，再单独扫旧布局目录没有必要。
 
 ---
 
@@ -538,6 +564,9 @@ return info?.location?.directory === this.location.directory
 
 建议：改成 `resolve(a) !== resolve(b)`，与 manager 保持一致。
 
+**处置（已修）**：`src/diary/summary.ts` 的 `sessionUsable` 先 `resolve()` 再比，
+会话目录写法不同（尾斜杠、`..` 段）时仍认得出是同一个目录，不会误删重建。
+
 ### 低危 12：`find.ts` 的「不传目录查全部目录」分支已成死代码
 
 **本范围引入**（`aa387a5` 删掉了跨目录搜索，但没清理这个分支）。
@@ -563,6 +592,11 @@ export async function findSessions(
 
 建议：删掉 `| undefined` 与空分支，参数改成必填，同时改掉注释。
 
+**处置（已修）**：`src/session/find.ts` 的 `findSessions` 目录参数改成必填，
+`ctx.session.list({ directory, ... })` 里的空分支删掉，注释里「老版本把会话建在项目目录里」
+那句一起删了。`tests/session-find.test.ts` 新增：查会话时目录必须真的传给上游，
+不会跨目录捞到别的聊天的历史。
+
 ### 低危 13：面板「会话覆盖」页的配置档下拉没有测试
 
 **本范围引入**（`ea23a33`）。
@@ -578,6 +612,12 @@ export async function findSessions(
 建议：在 `tests/web/chat-overrides-page.test.ts` 补一条用例：加载会话覆盖页 →
 断言下拉出现 `tool-profiles.json` 里的档名 → 选中并保存 → 断言返回的 `profile` 字段正确。
 
+**处置（已修）**：`tests/web/chat-overrides-page.test.ts` 补了这条用例——
+`/api/tool-profiles` 返回 `{chat, readonly}` 两档，下拉里能看到「跟随默认」与两个档名，
+选中 `readonly` 保存后 PUT 的 body 里带 `chats["group:100"].profile = "readonly"`。
+配套在 `tests/web/setup.ts` 里补了 jsdom 缺的指针捕获 API：bits-ui 的下拉靠 pointerdown 打开、
+pointerup 选中，没有这三个方法时用例连下拉都打不开。
+
 ### 低危 14：`tests/docs.test.ts` 不校验工作目录具体路径
 
 **本范围引入**（`42502a3` 改了路径却没加守护）。
@@ -588,6 +628,11 @@ export async function findSessions(
 
 建议：加一条断言，扫描 README 与 `docs/guide/*.md`，出现 `opencode-qq-bot` 时后面
 不允许跟 `/workspace`，或者直接与 `src/home.ts` 的 `defaultHome()` 对齐。
+
+**处置（已修）**：`tests/docs.test.ts` 新增「工作目录路径」一组断言——
+工作目录只有一层且与 `defaultHome()` 一致（`basename(defaultHome())` 就是 `opencode-qq-bot`），
+README 与 `docs/` 下的指南、参考里不允许再出现 `opencode-qq-bot/workspace`；
+`docs/guide/configuration.md` 的「升级清单」那一节除外，那里写的正是旧路径。
 
 ### 低危 15：群文件直链降级只落 debug 日志
 
@@ -601,6 +646,11 @@ export async function findSessions(
 NapCat 侧的问题。私聊分支（`50ac897`）同理。
 
 建议：降级路径改成 warning，带上 `fileId` 与异常信息；成功但走了降级也值得记一笔。
+
+**处置（已修）**：`src/naplink/client.ts` 的 `hydrateSegment` 里，
+私聊与群文件的直链接口失败改记 warning（带 `fileId`、会话对端与异常），
+直链降级到通用接口但仍拿到 URL 时再记一条「文件直链已降级到通用接口」，
+外层兜底的失败也改成 warning。
 
 ### 低危 16：主动说话改为逐聊天写 `true` 后，旧部署升级即全部沉默
 
@@ -633,4 +683,4 @@ CHANGELOG 记了「移除 `proactive.allowGroups` / `proactive.allowUsers`」这
   但 npm 上是否还有别的分发渠道（本轮没查）不在审计范围内。
 - 上游 OpenCode 的 `external_directory` 默认放行行为可能随版本变化，
   `docs/guide/user-md.md` 这类断言不应只靠文档支撑，应有测试或实测兜底。
-- 中危 5 / 6 / 8 / 9 与低危 11 / 12 / 13 / 14 / 15 尚未裁定，仍待处理。
+- 中危 4、低危 10、低危 16 是维护者自己的设计决定，按裁定不改。

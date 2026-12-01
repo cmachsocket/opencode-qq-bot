@@ -103,7 +103,7 @@ describe("hydrateSegment", () => {
     })
     const segment = imageSegment({ file: "a.jpg" })
     await expect(hydrateSegment(api, segment, logger)).resolves.toBeUndefined()
-    expect(logger.debug).toHaveBeenCalled()
+    expect(logger.warn).toHaveBeenCalled()
     expect(segmentData(segment).url).toBeUndefined()
   })
 
@@ -145,7 +145,12 @@ describe("hydrateSegment", () => {
     await hydrateSegment(api, segment, logger, { privateUserId: "12345" })
     expect(api.getFile).toHaveBeenCalledWith("fid-1")
     expect(segmentData(segment).url).toBe(CDN_URL)
-    expect(logger.debug).toHaveBeenCalled()
+    // 直链降级到通用接口要留一条 warning：排查时不能只在 debug 里看见。
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("换私聊文件链接失败"),
+      expect.anything(),
+    )
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("文件直链已降级到通用接口"))
   })
 
   it("swaps a group file link with the group number and file id", async () => {
@@ -174,7 +179,12 @@ describe("hydrateSegment", () => {
     await hydrateSegment(api, segment, logger, { groupId: 100 })
     expect(api.getFile).toHaveBeenCalledWith("fid-1")
     expect(segmentData(segment).url).toBe(CDN_URL)
-    expect(logger.debug).toHaveBeenCalled()
+    // 直链降级到通用接口要留一条 warning：排查时不能只在 debug 里看见。
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("换群文件链接失败"),
+      expect.anything(),
+    )
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("文件直链已降级到通用接口"))
   })
 
   it("keeps using get_file when no chat context is given", async () => {

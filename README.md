@@ -52,9 +52,9 @@ bun install
 
 ## 配置
 
-配置只有一个来源：机器人工作目录下的 `config.json`。工作目录固定为
-`$XDG_DATA_HOME/opencode-qq-bot/workspace`（未设置 `XDG_DATA_HOME` 时是
-`~/.local/share/opencode-qq-bot/workspace`），启动时自动创建。
+配置只有一个来源：机器人工作目录 `config/` 子目录下的 `config.json`。工作目录固定为
+`$XDG_DATA_HOME/opencode-qq-bot`（未设置 `XDG_DATA_HOME` 时是
+`~/.local/share/opencode-qq-bot`），启动时自动创建。
 
 ```json
 {
@@ -64,15 +64,15 @@ bun install
 }
 ```
 
-最小模板见 [`config.example.json`](config.example.json)：复制到工作目录改名为 `config.json`，
+最小模板见 [`config.example.json`](config.example.json)：复制到工作目录的 `config/` 子目录改名为 `config.json`，
 把地址、令牌和群号换成自己的。
 
-- 环境变量与插件选项不再是配置来源，OpenCode 插件选项里只剩 `agent`；`config.json` 不存在时插件直接报错退出。
+- 环境变量与插件选项不再是配置来源，OpenCode 插件选项里只剩 `agent`；`config/config.json` 不存在时插件直接报错退出。
 - 字段写错会告警并回退到默认值，JSON 语法错误直接报错。
 - 标「立即」的字段保存即生效，标「重启」的字段要重载插件；面板顶栏的「重启插件」会就地完成这次重载。
 - 会话的 cwd、文件工具、`AGENTS.md` 与 git 都取这个工作目录，不跟随加载插件的项目目录。
 - 面板（默认开启，只监听 `127.0.0.1:7391`）可以可视化编辑这份配置，见 [docs/guide/panel.md](docs/guide/panel.md)。
-  首次启动会在 `config.json` 里写入 `panel.token`；不想要面板就设 `panel.enabled: false`，
+  首次启动会在 `config/config.json` 里写入 `panel.token`；不想要面板就设 `panel.enabled: false`，
   令牌可以随时改值轮换，也可以用 `panel.tokenRevoked` 吊销。别把 `panel.host` 改成 `0.0.0.0`。
 - 面板里还有两个独立页面：「会话覆盖」编辑 `chat-overrides.json`，「工具档案」编辑 `tool-profiles.json`，都不用手改文件。
 - 日志写在 `$XDG_STATE_HOME/opencode-qq-bot/logs`，写盘前统一脱敏；`trace.*` 打开时会在同目录记录一条入站消息的完整处理链。
@@ -149,7 +149,7 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 
 ## 工具权限与配置档
 
-工具按「发送者角色 + 聊天」分配，配置写在机器人工作目录的 `tool-profiles.json`
+工具按「发送者角色 + 聊天」分配，配置写在机器人工作目录 `config/` 下的 `tool-profiles.json`
 （`toolProfilesPath` 可改路径）。文件不存在时启动会把随包的示例复制过去，
 里面的 `group:100` / `private:200` 是占位目标，改成自己的群和私聊才生效：
 
@@ -170,7 +170,7 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 ## 会话覆盖
 
 每个群 / 私聊可以单独改唤醒方式、要不要主动说话、要不要记日记、消息收集窗口、用哪个 agent / 模型 / 角色设定，
-配置写在机器人工作目录的 `chat-overrides.json`（`chatOverridesPath` 可改路径，文件不存在时启动会把随包示例复制过去）：
+配置写在机器人工作目录 `config/` 下的 `chat-overrides.json`（`chatOverridesPath` 可改路径，文件不存在时启动会把随包示例复制过去）：
 
 ```json
 {
@@ -220,7 +220,7 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 
 ## 角色设定
 
-角色设定文件放在机器人工作目录的 `souls/` 里（默认 `~/.local/share/opencode-qq-bot/workspace/souls/`），
+角色设定文件放在机器人工作目录的 `souls/` 里（默认 `~/.local/share/opencode-qq-bot/souls/`），
 一个目录里可以放多份，用 `soulName` 选生效的那份：
 
 ```

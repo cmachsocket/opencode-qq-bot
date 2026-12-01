@@ -576,6 +576,8 @@ describe("日记生成会话", () => {
     existing?: string[]
     /** 会话列表里能查到的会话。 */
     listed?: Array<{ id: string; metadata?: Record<string, unknown> }>
+    /** 会话报出来的目录；用来模拟路径写法不同但指的是同一个目录。 */
+    sessionDirectory?: (home: string) => string
   }) {
     const root = await tempRoot()
     const home = await tempRoot()
@@ -606,7 +608,10 @@ describe("日记生成会话", () => {
       session: {
         get: vi.fn(async (input: { sessionID: string }) => {
           if (!existing.has(input.sessionID)) throw new Error("会话不存在")
-          return { id: input.sessionID, location: { directory: home } }
+          return {
+            id: input.sessionID,
+            location: { directory: options?.sessionDirectory?.(home) ?? home },
+          }
         }),
         list: vi.fn(async () => ({ data: listed, cursor: { next: undefined } })),
         create: vi.fn(async () => {
@@ -702,6 +707,21 @@ describe("日记生成会话", () => {
     const { summarizer, collector, created, removed } = await makeSummarizer({
       stored: { date: today, sessionID: "ses_today" },
       existing: ["ses_today"],
+    })
+    await seedChat(collector)
+    expect(await summarizer.summarize("private:200", today)).toBe("标题")
+    expect(created).toEqual([])
+    expect(removed).toEqual([])
+    await summarizer.dispose()
+  })
+
+  it("会话目录写法不同但指向同一个目录时照样复用", async () => {
+    const today = dateKey()
+    // 尾斜杠、`..` 段：路径写法不同，指的还是同一个目录，不该判成不可用。
+    const { summarizer, collector, created, removed } = await makeSummarizer({
+      stored: { date: today, sessionID: "ses_today" },
+      existing: ["ses_today"],
+      sessionDirectory: (home) => join(home, "diary", "..", ""),
     })
     await seedChat(collector)
     expect(await summarizer.summarize("private:200", today)).toBe("标题")

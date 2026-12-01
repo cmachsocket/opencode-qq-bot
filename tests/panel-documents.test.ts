@@ -369,6 +369,29 @@ describe("工具档案", () => {
     expect(body.fields[0]?.message).toContain("不存在的档")
   })
 
+  it("引用真实存在的配置档时保存成功", async () => {
+    const response = await put("/api/chat-overrides", {
+      chats: { "group:100": { profile: "readonly" } },
+    })
+    expect(response.status).toBe(200)
+    const saved = await readJson(join(root, "config", "chat-overrides.json"))
+    expect(saved).toMatchObject({ chats: { "group:100": { profile: "readonly" } } })
+  })
+
+  it("读不到工具配置时拒绝写入配置档", async () => {
+    // 没有工具配置就没法确认档名存不存在：这时一律拒绝，不放行任意档名。
+    runtime.policy = undefined
+    const response = await put("/api/chat-overrides", {
+      chats: { "group:100": { profile: "readonly" } },
+    })
+    expect(response.status).toBe(400)
+    const body = (await response.json()) as {
+      fields: Array<{ path: string; message: string }>
+    }
+    expect(body.fields[0]?.path).toBe("chats.group:100.profile")
+    expect(body.fields[0]?.message).toContain("读不到工具配置")
+  })
+
   it("默认配置档不存在时被拒绝", async () => {
     const response = await put("/api/tool-profiles", { defaultProfile: "没有这一档" })
     expect(response.status).toBe(400)

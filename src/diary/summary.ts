@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { Location } from "@opencode/schema"
 import { Mutex } from "async-mutex"
+import { resolve } from "node:path"
 import { delay, unrefTimer } from "../async"
 import type { QQBotConfig } from "../config"
 import type { BotHome } from "../home"
@@ -384,7 +385,10 @@ export class DiarySummarizer {
   private async sessionUsable(sessionID: string): Promise<boolean> {
     try {
       const info = await this.deps.ctx.session.get({ sessionID })
-      return info?.location?.directory === this.location.directory
+      const directory = info?.location?.directory
+      if (!directory) return false
+      // 路径写法可能不同（尾斜杠、`..` 段），比之前先归一。
+      return resolve(directory) === resolve(this.location.directory)
     } catch {
       return false
     }

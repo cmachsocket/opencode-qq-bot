@@ -85,7 +85,7 @@ OpenCode 进程
 `config/config.json` 的位置由工作目录决定，而工作目录原来是个配置项——自举。现在工作目录固定：
 
 - 工作目录固定为 `$XDG_DATA_HOME/opencode-qq-bot`（未设置时 `~/.local/share/opencode-qq-bot`），不再可配置，启动时自动创建。
-- 配置文件位置随之固定为 `<工作目录>/config.json`，自举问题消失。
+- 配置文件位置随之固定为 `<工作目录>/config/config.json`，自举问题消失。
 - 需要放到别处的文件用绝对路径指定（`toolProfilesPath`、`chatOverridesPath`、`soulPath` 都支持绝对路径）。
 
 ### 既有部署

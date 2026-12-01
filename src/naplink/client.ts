@@ -77,6 +77,8 @@ export async function hydrateSegment(
   if (typeof fileId !== "string" || fileId.length === 0) return
   if (/^(file|base64|data):/i.test(fileId)) return
 
+  // 直链接口失败后走了通用接口：结果可能还能用，但要在日志里留痕。
+  let degraded = false
   try {
     // 文件的直链要拿会话对端与 file_id 去换，普通 get_file 拿不到。
     if (segment.type === "file" && options.privateUserId) {
@@ -91,7 +93,11 @@ export async function hydrateSegment(
           return
         }
       } catch (error) {
-        logger.debug(`换私聊文件链接失败 user=${options.privateUserId} file=${fileId}`, error)
+        degraded = true
+        logger.warn(
+          `换私聊文件链接失败，改用通用接口 user=${options.privateUserId} file=${fileId}`,
+          error,
+        )
       }
     } else if (segment.type === "file" && options.groupId) {
       try {
@@ -107,13 +113,15 @@ export async function hydrateSegment(
           return
         }
       } catch (error) {
-        logger.debug(`换群文件链接失败 group=${options.groupId} file=${fileId}`, error)
+        degraded = true
+        logger.warn(`换群文件链接失败，改用通用接口 group=${options.groupId} file=${fileId}`, error)
       }
     }
     const file = (await api.getFile(fileId)) as MediaFileLike | undefined
     const direct = pickRemoteUrl(file?.url, file?.file)
     if (direct) {
       data.url = direct
+      if (degraded) logger.warn(`文件直链已降级到通用接口 file=${fileId}`)
       return
     }
     if (segment.type === "image") {
@@ -126,7 +134,7 @@ export async function hydrateSegment(
       if (recordUrl) data.url = recordUrl
     }
   } catch (error) {
-    logger.debug(`补全媒体直链失败 type=${segment.type} file=${fileId}`, error)
+    logger.warn(`补全媒体直链失败 type=${segment.type} file=${fileId}`, error)
   }
 }
 

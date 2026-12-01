@@ -403,14 +403,14 @@ export async function saveChatOverrides(
       if (typeof current.soulName === "string" && normalized.soulName === undefined) {
         normalized.soulName = current.soulName
       }
-      if (
-        normalized.profile &&
-        profileNames.length > 0 &&
-        !profileNames.includes(normalized.profile)
-      ) {
+      // 档名必须真的存在：读不到工具配置时一律拒绝写入，而不是放行任意档名。
+      if (normalized.profile && !profileNames.includes(normalized.profile)) {
         problems.push({
           path: `${field}.profile`,
-          message: `配置档 ${normalized.profile} 不存在`,
+          message:
+            profileNames.length > 0
+              ? `配置档 ${normalized.profile} 不存在`
+              : `读不到工具配置，无法确认配置档 ${normalized.profile} 是否存在`,
         })
         continue
       }

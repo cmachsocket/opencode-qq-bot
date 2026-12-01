@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { basename } from "node:path"
 import { describe, expect, it } from "vitest"
 import { CONFIG_FIELDS } from "../src/config/fields"
+import { defaultHome } from "../src/home"
 
 const read = (name: string): string => readFileSync(new URL(`../${name}`, import.meta.url), "utf8")
 
@@ -113,5 +115,43 @@ describe("文档索引", () => {
         expect(index, `docs/${dir}/${name} 没有登记进 docs/README.md`).toContain(`${dir}/${name}`)
       }
     }
+  })
+})
+
+describe("工作目录路径", () => {
+  /** 需要扫的文档：README 与 docs 下的指南、参考。 */
+  const scanned = [
+    "README.md",
+    ...readdirSync(new URL("../docs/guide", import.meta.url))
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => `docs/guide/${name}`),
+    ...readdirSync(new URL("../docs/reference", import.meta.url))
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => `docs/reference/${name}`),
+  ]
+
+  /** 去掉升级清单那一节：旧路径只允许出现在那里。 */
+  function withoutUpgradeList(text: string): string {
+    const start = text.indexOf("## 升级清单")
+    if (start < 0) return text
+    const next = text.indexOf("\n## ", start + 1)
+    return next < 0 ? text.slice(0, start) : text.slice(0, start) + text.slice(next)
+  }
+
+  it("工作目录只有一层，与 defaultHome() 一致", () => {
+    expect(basename(defaultHome())).toBe("opencode-qq-bot")
+    for (const name of scanned) {
+      const text = withoutUpgradeList(read(name))
+      expect(text, `${name} 里还留着旧的工作目录 opencode-qq-bot/workspace`).not.toContain(
+        "opencode-qq-bot/workspace",
+      )
+    }
+  })
+
+  it("文档写明当前的工作目录与配置文件位置", () => {
+    expect(readme).toContain("$XDG_DATA_HOME/opencode-qq-bot")
+    expect(configuration).toContain("$XDG_DATA_HOME/opencode-qq-bot")
+    expect(readme).toContain("config/config.json")
+    expect(panel).toContain("config/config.json")
   })
 })

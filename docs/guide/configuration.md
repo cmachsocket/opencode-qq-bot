@@ -26,6 +26,28 @@ opencode-qq-bot/
 
 从旧版本升级时没有兼容层，也没有迁移工具：按下面的字段表把旧配置手写进 `config.json` 即可。
 
+## 升级清单（从 1.0.x 到 2.0.0）
+
+1.0.x 之后的变更里有几处不兼容，升级时按这份清单改：
+
+| 变更           | 1.0.x                                      | 现在                                                      |
+| -------------- | ------------------------------------------ | --------------------------------------------------------- |
+| 配置文件位置   | `<工作目录>/config.json`                   | `<工作目录>/config/config.json`                           |
+| 工作目录       | `$XDG_DATA_HOME/opencode-qq-bot/workspace` | `$XDG_DATA_HOME/opencode-qq-bot`（去掉了 `workspace` 层） |
+| 工具配置档     | `<工作目录>/tool-profiles.json`            | `<工作目录>/config/tool-profiles.json`                    |
+| 会话覆盖       | `<工作目录>/chat-overrides.json`           | `<工作目录>/config/chat-overrides.json`                   |
+| 角色设定目录   | `<工作目录>/souls/`                        | 不变（`<工作目录>/souls/`）                               |
+| 每聊天的配置档 | `tool-profiles.json` 里的 `chats` 段       | `chat-overrides.json` 里每个聊天的 `profile`              |
+| 会话目录       | `<工作目录>/`                              | `<工作目录>/chats/<kind>-<id>/workspace/`                 |
+
+- 三个 JSON 配置（`config.json`、`tool-profiles.json`、`chat-overrides.json`）现在都放在工作目录的
+  `config/` 子目录下；旧的平铺文件不会再被读取。
+- 会话目录改了位置，**旧会话不再复用**：升级后每个聊天会新建一个会话，历史留在磁盘上但插件不再认，
+  确认不再需要后可以手工删掉旧的会话目录。
+- `tool-profiles.json` 里的 `chats` 段不再被读取（写了会收到告警并忽略）：每个聊天用哪个配置档，
+  改到 `chat-overrides.json` 里对应聊天的 `profile` 字段。
+- 私聊与群文件链接改用直链 API，工具行为随之变化；旧版本写进会话的路径不再适用。
+
 ## 文件格式
 
 值是嵌套对象，数组写 JSON 数组，不要写成逗号分隔的字符串。
@@ -304,7 +326,7 @@ NapCat 连接断开后机器人就不再响应。
 绑定表最多保留 512 条：超出后按写入时间淘汰最旧的一条，被淘汰的聊天下次会新建
 上游会话、丢掉上下文（日志里不会单独提示这条淘汰）。
 
-每个聊天固定对应一个独立目录：`<workspace>/chats/<kind>-<id>/`（如
+每个聊天固定对应一个独立目录：`<工作目录>/chats/<kind>-<id>/`（如
 `chats/group-123/`、`chats/private-456/`），会话在 `workspace/`，入站媒体在 `media/`，互不共享。
 找回会话只在这个聊天的目录里找，并按插件写入的会话标记匹配；别的目录里的会话
 和没有标记的会话都不会被接管。
@@ -703,9 +725,9 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天，没有绑定就发第
 ## 图片与文件
 
 OpenCode 的附件只接受 `file:` 与 `data:`。远端图片与文件会先下载到这个聊天的媒体目录
-（`<workspace>/chats/<kind>-<id>/media`，工作目录见上文），再以 `file:` 引用交给会话，
+（`<工作目录>/chats/<kind>-<id>/media`，工作目录见上文），再以 `file:` 引用交给会话，
 避免 base64 字符串进入插件缓存和每轮 prompt。收藏表情等不属于某个聊天的文件放在
-`<workspace>/media`。
+`<工作目录>/media`。
 
 文本文件（无 NUL 字节、可按 UTF-8 解码）落盘后净化，并在内联额度内以
 `<file name="…">…</file>` 块内联进提示词；超出额度时只放占位文本，随占位给出文件 id，

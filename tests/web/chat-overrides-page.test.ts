@@ -150,4 +150,44 @@ describe("会话覆盖页", () => {
     render(ChatOverridesPage, { props: {} })
     await waitFor(() => expect(screen.getByText(/wake 不是支持的取值/)).toBeTruthy())
   })
+
+  it("工具配置档下拉列出配置里的档名并随保存提交", async () => {
+    const requests = stubFetch((request) => {
+      if (request.method === "PUT") return { body: { ok: true, document: documentResponse() } }
+      if (request.url === "/api/tool-profiles") {
+        return { body: { value: { profiles: { chat: {}, readonly: {} } } } }
+      }
+      return { body: documentResponse() }
+    })
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByText("group:100")).toBeTruthy())
+    within(rowOf("group:100")).getByText("编辑").click()
+    await waitFor(() => expect(document.getElementById("chat-profile")).toBeTruthy())
+
+    // 档名来自 config/tool-profiles.json：下拉里必须出现这些名字。
+    const trigger = document.getElementById("chat-profile") as HTMLElement
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
+    )
+    await waitFor(() => expect(screen.getByText("readonly")).toBeTruthy())
+    expect(screen.getByText("跟随默认")).toBeTruthy()
+    expect(screen.getByText("chat")).toBeTruthy()
+
+    // 下拉项在 pointerup 时选中，不是 click。
+    const option = document.querySelector('[role="option"][data-value="readonly"]') as HTMLElement
+    expect(option).toBeTruthy()
+    option.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
+    )
+    option.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }),
+    )
+    await waitFor(() => expect(document.getElementById("chat-profile")).toBeTruthy())
+    screen.getByText("保存").click()
+    await waitFor(() => expect(requests.some((item) => item.method === "PUT")).toBe(true))
+    const put = requests.find((item) => item.method === "PUT")
+    expect(put?.body).toMatchObject({
+      chats: { "group:100": { profile: "readonly" } },
+    })
+  })
 })

@@ -34,6 +34,13 @@ if (!globalThis.scrollTo) {
   globalThis.scrollTo = (() => {}) as typeof globalThis.scrollTo
 }
 
+// jsdom 没有指针捕获：bits-ui 的下拉在 pointerdown 时会问目标元素是否捕获了指针。
+if (!Element.prototype.hasPointerCapture) {
+  Element.prototype.hasPointerCapture = () => false
+  Element.prototype.setPointerCapture = () => {}
+  Element.prototype.releasePointerCapture = () => {}
+}
+
 // 测试之间清掉挂载过的组件：DOM 是全局的，残留会串到下一个用例。
 afterEach(() => {
   cleanup()

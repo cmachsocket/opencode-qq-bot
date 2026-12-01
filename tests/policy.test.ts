@@ -284,6 +284,30 @@ describe("ToolPolicy", () => {
     expect(await policy.current()).toEqual(defaultToolPolicy())
   })
 
+  it("warns once when the chat points at a profile that does not exist", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-policy-"))
+    const path = join(dir, "tool-profiles.json")
+    await writeFile(
+      path,
+      JSON.stringify({ profiles: { readonly: { allow: ["read"], deny: [] } } }),
+      "utf8",
+    )
+    const warnings: string[] = []
+    const policy = new ToolPolicy(path, {
+      debug: () => {},
+      info: () => {},
+      warn: (message: string) => warnings.push(message),
+      error: () => {},
+    })
+    // 档名写错会静默放宽工具面：必须出声。
+    expect(await policy.profileOf("member", "nope")).toBe("chat")
+    expect(warnings.join("\n")).toContain("配置档 nope 不存在")
+    // 同一个档名只说一次，别把日志刷满。
+    const before = warnings.length
+    await policy.profileOf("member", "nope")
+    expect(warnings.length).toBe(before)
+  })
+
   it("keeps the previous policy when the new file is half written", async () => {
     const dir = await mkdtemp(join(tmpdir(), "qq-policy-"))
     const path = join(dir, "tool-profiles.json")

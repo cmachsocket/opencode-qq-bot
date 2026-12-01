@@ -111,7 +111,7 @@ QQ 侧 `/diary` 与其他管理命令一样只在 owner / 管理员各自的私�
 
 ### 4.1 目录布局
 
-日记是文件，不是数据库条目。`diary_path`（默认 `<workspace>/diary`）下的布局：
+日记是文件，不是数据库条目。`diary_path`（默认 `<工作目录>/diary`）下的布局：
 
 ```
 <diary_path>/

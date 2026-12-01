@@ -17,9 +17,28 @@
   不再出现「会话覆盖里写了 `diary.enabled: true` 就能绕过全局开关」的情况。
 - 写用户画像的工具从 `qq_user_profile` 里拆出来，成为只对主人开放的 `qq_user_profile_write`；
   `qq_user_profile` 现在只读。
+- 会话覆盖里写了不存在的工具配置档时不再静默回退：运行时记一条告警（同一个档名只报一次），
+  面板保存这类配置时直接拒绝写入。
+- 日记生成会话的目录判定改成先归一路径再比较：路径写法不同（尾斜杠、`..` 段）时
+  不会被误判成「会话不可用」而删掉重建。
+- 私聊与群文件的直链接口失败、或直链降级到通用接口时，改记 warning 并带上 `fileId`，
+  不再只落在 debug 日志里。
+- README 与 `docs/guide/panel.md` 的工作目录、配置路径改成新布局；
+  文档测试新增路径守护，工作目录再漂移会被挡住。
 
 ### 破坏性变更
 
+- 工作目录与配置路径整体搬家：工作目录从 `$XDG_DATA_HOME/opencode-qq-bot/workspace` 变成
+  `$XDG_DATA_HOME/opencode-qq-bot`（去掉了 `workspace` 层），配置文件从 `<工作目录>/config.json` 变成
+  `<工作目录>/config/config.json`。`tool-profiles.json` 与 `chat-overrides.json` 同样移到 `config/` 下，
+  旧位置的平铺文件不再被读取。
+- 每聊天一个会话目录：会话目录从 `<工作目录>/` 变成 `<工作目录>/chats/<kind>-<id>/workspace/`，
+  **旧会话不再复用**。升级后每个聊天会新建一个会话，旧的会话目录留在磁盘上但插件不再接管，
+  确认不再需要后可以手工删掉。旧的会话绑定与历史不再可搜。
+- 每聊天的工具配置档改到会话覆盖：`tool-profiles.json` 里的 `chats` 段被移除（写了会收到告警并忽略），
+  每个聊天用哪个配置档改到 `chat-overrides.json` 里对应聊天的 `profile` 字段。
+- 私聊与群文件链接改用直链 API：私聊文件用 `get_private_file_url`、群文件用 `get_group_file_url`，
+  拿不到时退回通用接口。工具拿到的链接形态随之变化，旧版本写进会话的路径不再适用。
 - 「哪些聊天参与」不再写在 `config.json`：`proactive.allowGroups`、`proactive.allowUsers`、
   `diary.summaryTargets` 三项被移除，不提供迁移：旧键留在文件里只会收到未知配置告警，需要手动删掉。
   参与名单改由会话覆盖（`chat-overrides.json`）表达：`proactive.enabled: true` 的聊天才参与主动说话，
