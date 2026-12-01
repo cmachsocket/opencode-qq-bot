@@ -8,8 +8,15 @@
 
 - 用户档案与用户画像：每个聊天目录下有一份用户自己写的 `USER.md`（`chats/<kind>-<id>/USER.md`，插件只读不改），
   和一份模型自己维护的用户画像（`chats/<kind>-<id>/workspace/PROFILE.md`）。会话开始时注入一次，之后不再重复注入，
-  模型改用 `qq_read_user_md`、`qq_user_profile` 按需取用；两个工具都只作用于当前聊天。
-  详见 [docs/guide/user-md.md](docs/guide/user-md.md)。
+  模型改用 `qq_read_user_md`、`qq_user_profile`、`qq_user_profile_write` 按需取用；三个工具都只作用于当前聊天，
+  写画像只对主人开放。详见 [docs/guide/user-md.md](docs/guide/user-md.md)。
+
+### Fixed
+
+- `diary.enabled` 真的是总开关：全局关掉后，日记工具与 `/diary` 命令也一并停用，
+  不再出现「会话覆盖里写了 `diary.enabled: true` 就能绕过全局开关」的情况。
+- 写用户画像的工具从 `qq_user_profile` 里拆出来，成为只对主人开放的 `qq_user_profile_write`；
+  `qq_user_profile` 现在只读。
 
 ### 破坏性变更
 

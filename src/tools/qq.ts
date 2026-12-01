@@ -33,7 +33,7 @@ import type { SensitiveChecker } from "../sensitive"
 import type { SessionManager } from "../session/manager"
 import type { Tracer } from "../trace"
 import { softTruncate } from "../text"
-import { READ_USER_MD_TOOL, USER_PROFILE_TOOL } from "../user/inject"
+import { READ_USER_MD_TOOL, USER_PROFILE_TOOL, USER_PROFILE_WRITE_TOOL } from "../user/inject"
 import type { UserStore } from "../user/store"
 import type { ChatWorkspaces } from "../workspace"
 
@@ -75,6 +75,7 @@ export const QQ_TOOL_NAMES = [
   "qq_diary_list",
   READ_USER_MD_TOOL,
   USER_PROFILE_TOOL,
+  USER_PROFILE_WRITE_TOOL,
 ] as const
 
 export interface ToolDeps {
@@ -99,7 +100,7 @@ export interface ToolDeps {
   workspaces: ChatWorkspaces
   /** 日记读写，供 qq_diary_* 使用；不传就不注册日记工具。 */
   diary?: DiaryStore
-  /** 用户档案与用户画像的存取，供 qq_read_user_md / qq_user_profile 使用。 */
+  /** 用户档案与用户画像的存取，供 qq_read_user_md / qq_user_profile / qq_user_profile_write 使用。 */
   users: UserStore
   /** 会话覆盖：决定哪些聊天开着日记。 */
   overrides: ChatOverrides
@@ -173,8 +174,8 @@ interface FileInput {
   name?: string[]
 }
 
-/** 用户画像工具的入参：带 content 表示写入，省略表示只读取。 */
-interface UserProfileInput {
+/** 用户画像写入工具的入参：content 是正文，mode 决定覆盖还是追加。 */
+interface UserProfileWriteInput {
   content?: string
   mode?: string
 }
@@ -1294,7 +1295,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     const diaryStore = diary
     if (diaryStore) {
       /**
-       * 日记工具的目标：会话所在的聊天必须开着日记，且调用者是 owner。
+       * 日记工具的目标：全局开关必须开着、目标聊天必须开着日记，且调用者是 owner。
        *
        * owner 与 admin 共用 admin 配置档，只在配置里收权限不够，
        * 这里按会话实际角色再判一次。
@@ -1302,6 +1303,11 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
       const diaryTarget = async (sessionID: string): Promise<ChatTarget | undefined> => {
         const target = requireTarget(sessionID)
         if (!target) return undefined
+        // 全局开关是总开关：关掉后连每聊天开关都救不回来。
+        if (!config.diary.enabled) {
+          logger.warn("日记总开关已关闭，拒绝日记工具调用")
+          return undefined
+        }
         if (!diaryEnabled(await overrides.for(target))) {
           logger.warn(`${targetLabel(target)} 没有开启日记，拒绝日记工具调用`)
           return undefined
@@ -1436,32 +1442,48 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
     editor.add({
       name: "user_profile",
       description:
-        "读写当前 QQ 群聊或私聊的用户画像：你自己维护的长期记忆（用户的偏好、习惯、正在做的事）。要记住新信息时带 content 写入；要回看或修正之前的判断时省略 content 读取。写入默认整份覆盖（mode=replace），只想追加一条用 mode=append。画像与 USER.md 是两回事，这个工具不会碰 USER.md。",
+        "读取当前 QQ 群聊或私聊的用户画像：你自己维护的长期记忆（用户的偏好、习惯、正在做的事）。要回看或修正之前的判断时使用。要写入新内容时改用 qq_user_profile_write。画像与 USER.md 是两回事，这个工具不会碰 USER.md。",
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      options: { namespace: TOOL_NAMESPACE, codemode: false },
+      execute: async (_raw, context) => {
+        const prepared = prepareQuery(context.sessionID)
+        if (prepared.error) return prepared.error
+        const target = prepared.target
+        const profile = await users.readProfile(target)
+        if (!profile?.trim()) return text("当前聊天还没有用户画像。")
+        // 画像里可能有群友可控的原文，回给模型前先净化。
+        return text(sanitizeDocumentText(profile))
+      },
+    })
+
+    editor.add({
+      name: "user_profile_write",
+      description:
+        "更新当前 QQ 群聊或私聊的用户画像：你自己维护的长期记忆（用户的偏好、习惯、正在做的事）。要记住新信息时用它写入。写入默认整份覆盖（mode=replace），只想追加一条用 mode=append。只对主人开放；画像与 USER.md 是两回事，这个工具不会碰 USER.md。",
       input: {
         type: "object",
         properties: {
-          content: { type: "string", description: "要写入画像的内容；省略表示只读取当前画像" },
+          content: { type: "string", description: "要写入画像的内容（必填）" },
           mode: {
             type: "string",
             description: "写入方式：replace 整份覆盖（默认），append 追加到末尾",
           },
         },
+        required: ["content"],
         additionalProperties: false,
       },
       options: { namespace: TOOL_NAMESPACE, codemode: false },
       execute: async (raw, context) => {
-        const input = (raw ?? {}) as UserProfileInput
+        const input = (raw ?? {}) as UserProfileWriteInput
         const prepared = prepareQuery(context.sessionID)
         if (prepared.error) return prepared.error
         const target = prepared.target
         const content = typeof input.content === "string" ? input.content : ""
-        // 不带 content 就是读：把当前画像原样回给模型。
-        if (!content.trim()) {
-          const profile = await users.readProfile(target)
-          if (!profile?.trim()) return text("当前聊天还没有用户画像。")
-          // 画像里可能有群友可控的原文，回给模型前先净化。
-          return text(sanitizeDocumentText(profile))
-        }
+        if (!content.trim()) return text("error: 缺少 content")
         const mode = input.mode === "append" ? "append" : "replace"
         try {
           await users.writeProfile(target, content, mode)

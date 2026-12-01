@@ -139,7 +139,8 @@ NapCat 连接断开后机器人就不再响应。根治办法是在 `opencode.js
 | `qq_diary_read`            | 读日记，`date` 省略即最近一篇；仅 owner，且该聊天已开启日记                                                    |
 | `qq_diary_list`            | 列日记，`days` 默认最近 7 篇，只列日期与标题；仅 owner，且该聊天已开启日记                                     |
 | `qq_read_user_md`          | 读当前聊天的 `USER.md`（用户自己写的档案），没有文件时只回一句，不会替用户创建                                 |
-| `qq_user_profile`          | 读写当前聊天的用户画像：带 `content` 写入，`mode` 取 `replace`（默认）或 `append`；不带只读                    |
+| `qq_user_profile`          | 读当前聊天的用户画像：模型自己维护的长期记忆，没有画像时只回一句                                               |
+| `qq_user_profile_write`    | 写当前聊天的用户画像：`content` 正文，`mode` 取 `replace`（默认）或 `append`；仅主人                           |
 
 发送类工具（消息、图片、语音、收藏表情、转发、戳一戳）成功后都算本轮已回复，不会再触发补发提醒。
 要分多条发，把多条内容放进同一次调用的列表参数里（`content` / `file` / `id` 都是列表），一次发完。
@@ -288,7 +289,7 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 - 哪些聊天记日记由会话覆盖里的 `diary.enabled` 决定，`/diary` 与日记工具操作的总是调用所在的那个聊天。
 - 成品不设条数上限，也不会自动清理；只有中间产物（原始素材）按 `diary.retentionDays` 过期清理。
 - `show` 会把日记文件本身作为附件发出来，自动生成的日记也用同样的方式推送。
-- 日记功能有全局总开关 `diary.enabled`，默认开启；关掉后所有聊天都不采集、不生成、不推送。
+- 日记功能有全局总开关 `diary.enabled`，默认开启；关掉后所有聊天都不采集、不生成、不推送，日记工具与 `/diary` 命令也一并停用。
 
 详见 [docs/guide/diary.md](docs/guide/diary.md)。
 
@@ -297,9 +298,9 @@ TUI 侧执行时结果发到该会话绑定的 QQ 聊天：
 每个聊天各有一份**用户自己写**的 `USER.md`，和一份**模型自己维护**的用户画像；两者分开存放，谁也覆盖不了谁。
 
 - `USER.md` 放在机器人工作目录的 `chats/<kind>-<id>/USER.md`（群聊 `chats/group-100/`、私聊 `chats/private-200/`）：主人自己写，插件只读不改。
-- 用户画像放在同一聊天的 `chats/<kind>-<id>/workspace/PROFILE.md`，由模型用 `qq_user_profile` 维护：带 `content` 写入（`mode=append` 只追加一条），不带就是读。
-- 会话开始时把这两份注入模型一次，之后不再重复注入；模型按需调用 `qq_read_user_md`、`qq_user_profile` 取用。
-- 两个工具都只作用于当前聊天；名字都在 `qq_*` 下，配置档的 `deny` 里写 `qq_user_*` 就能收掉。
+- 用户画像放在同一聊天的 `chats/<kind>-<id>/workspace/PROFILE.md`：模型用 `qq_user_profile` 读、用 `qq_user_profile_write` 写（`mode=append` 只追加一条）。
+- 会话开始时把这两份注入模型一次，之后不再重复注入；模型按需调用 `qq_read_user_md`、`qq_user_profile` 取用，需要记住新信息时用 `qq_user_profile_write`。
+- 三个工具都只作用于当前聊天；名字都在 `qq_*` 下，配置档的 `deny` 里写 `qq_user_*` 就能收掉。写画像只对主人开放。
 
 详见 [docs/guide/user-md.md](docs/guide/user-md.md)。
 

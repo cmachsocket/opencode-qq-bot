@@ -609,7 +609,8 @@ NapCat 连接断开后机器人就不再响应。
   全局 `proactive.enabled` 为 `false` 时心跳不运行，会话写 `true` 也不会重新开启。
   `wake: none` 同样会关掉主动说话。
 - `diary.enabled`：只有写 `true` 的聊天才会记录聊天流水并生成日记；不写和写 `false` 都不生成。
-  全局 `diary.enabled` 为 `false` 时整个日记功能停摆，会话写 `true` 也不会重新开启。
+  全局 `diary.enabled` 为 `false` 时整个日记功能停摆：会话写 `true` 也不会重新开启，
+  日记工具与 `/diary` 命令同样用不了。
   归到某个聊天的日记（工具、`/diary` 命令、定时生成、推送）都以该聊天为目标，不再固定指向 owner 私聊。
 - `proactive.startProbability` 是这个聊天单次心跳的触发概率（0 到 1），写了就用它，
   不再随沉默时长增长；没写就按全局公式算。沉默阈值两边一视同仁。

@@ -1011,6 +1011,28 @@ describe("日记命令执行", () => {
     expect(await store.read("private:200", dateKey())).toBeTruthy()
   })
 
+  it("全局日记开关关掉时命令也不动日记", async () => {
+    const { runner, store, config } = await makeHarness(200)
+    // 换掉整个对象，别就地改 DEFAULT_CONFIG 里共享的那一份。
+    config.diary = { ...config.diary, enabled: false }
+    const command = diaryCommand(runner)
+    const makeContext = (target: ChatTarget) =>
+      ({
+        config,
+        target,
+        source: "qq",
+        manager: {},
+        policy: {},
+        overrides: overridesFor([target]),
+        toolNames: [],
+        commands: [],
+      }) as never
+
+    const refused = await command.run(makeContext(privateChat(200)), ["write", "总开关关着"])
+    expect(refused).toContain("总开关")
+    expect(await store.read("private:200", dateKey())).toBeUndefined()
+  })
+
   it("TUI 里也只操作调用所在聊天的日记", async () => {
     const { runner, store, config } = await makeHarness(200)
     const makeContext = (target: ChatTarget, enabled: ChatTarget[]) =>

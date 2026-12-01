@@ -80,7 +80,7 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 | 21  | 发文件只允许白名单目录里的普通文件，软链接越界一律拒绝                                                                                                                             | `src/media-path.ts`、`src/tools/qq.ts`                                                    | `tests/media-path.test.ts`、`tests/tools.test.ts`                              |
 | 22  | 日记推送前扫描文件正文（前 4KB），命中敏感信息时整条推送不发                                                                                                                       | `src/diary/scheduler.ts`、`src/diary/command.ts`                                          | `tests/diary.test.ts`                                                          |
 | 23  | 绑定的会话读不到时不重建：只在这个聊天的目录里找回历史会话（消息最多的那条），确实没有才新建；别的目录里的会话不会被接管；找回成功时绑定直接换成旧会话，不落空绑定                 | `src/session/manager.ts`、`src/session/find.ts`                                           | `tests/session-recovery.test.ts`                                               |
-| 24  | 用户档案只读不改：`USER.md` 由用户自己写，插件与模型都不写它；模型只写当前聊天自己的画像 `PROFILE.md`，两者互不覆盖                                                                | `src/user/store.ts`、`src/tools/qq.ts`、`src/fs/atomic.ts`                                | `tests/user-md.test.ts`、`tests/tools.test.ts`                                 |
+| 24  | 用户档案只读不改：`USER.md` 由用户自己写，插件从不写它；模型只写当前聊天自己的画像 `PROFILE.md`，两者互不覆盖；写画像只对主人开放                                                  | `src/user/store.ts`、`src/tools/qq.ts`、`src/tools/policy.ts`、`src/fs/atomic.ts`         | `tests/user-md.test.ts`、`tests/tools.test.ts`、`tests/policy.test.ts`         |
 | 25  | 档案与画像按聊天隔离：注入与工具都只作用于会话绑定的那个聊天；正文先做结构净化再温和截断，每个会话只注入一次                                                                       | `src/user/inject.ts`、`src/user/store.ts`、`src/index.ts`                                 | `tests/user-md.test.ts`                                                        |
 
 已知局限（不是 bug，但改代码时要记住）：
@@ -89,6 +89,9 @@ NapCat（OneBot 11，本机或远端）        ← 不可信边界
 - 本地媒体路径要求 NapCat 与插件能访问同一份文件系统。
 - 远端媒体没有插件侧的大小上限，由 NapCat 侧决定。
 - 日志轮转的清理依赖文件已落盘，启动瞬间的连续写入可能多留几个文件。
+- 上游 OpenCode 默认放行工作目录（Location）之外的读写：本插件只按工具名收权限，不按路径收，
+  所以主人或管理员的会话里，模型自带的文件工具能改到 `chats/<聊天>/USER.md` 等插件管不到的文件。
+  要真正挡住，得在 `~/.config/opencode/opencode.json` 里自己配 `permissions` 收紧 `external_directory`。
 
 ## 变更流程
 

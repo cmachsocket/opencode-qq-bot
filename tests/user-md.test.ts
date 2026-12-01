@@ -113,6 +113,15 @@ describe("UserInjector", () => {
     expect(text).toContain("喜欢简短回答")
   })
 
+  it("注入的提示分别点名读取与写入工具", async () => {
+    const { store } = await createStore()
+    await writeUserMd(store, group(100), "称呼：老王")
+    const text = await new UserInjector(store).injectOnce("session-1", group(100))
+    expect(text).toContain("qq_read_user_md")
+    expect(text).toContain("qq_user_profile")
+    expect(text).toContain("qq_user_profile_write")
+  })
+
   it("两份文件都没有时不注入", async () => {
     const { store } = await createStore()
     const injector = new UserInjector(store)

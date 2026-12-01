@@ -246,6 +246,21 @@ describe("ToolPolicy", () => {
     expect([...(await policy.allow("owner", undefined, names))].sort()).toEqual([...names].sort())
   })
 
+  it("keeps the profile write tool for the owner only", async () => {
+    const policy = new ToolPolicy(join(tmpdir(), "qq-policy-missing", "none.json"), logger)
+    const names = ["qq_user_profile", "qq_user_profile_write", "qq_send_message"]
+    // 读画像人人都能用；写画像只对主人开放，管理员也不行。
+    expect([...(await policy.allow("member", undefined, names))].sort()).toEqual([
+      "qq_send_message",
+      "qq_user_profile",
+    ])
+    expect([...(await policy.allow("admin", undefined, names))].sort()).toEqual([
+      "qq_send_message",
+      "qq_user_profile",
+    ])
+    expect([...(await policy.allow("owner", undefined, names))].sort()).toEqual([...names].sort())
+  })
+
   it("keeps the file locator away from members even with a wide profile", async () => {
     const dir = await mkdtemp(join(tmpdir(), "qq-policy-"))
     const path = join(dir, "tool-profiles.json")

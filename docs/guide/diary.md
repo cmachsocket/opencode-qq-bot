@@ -369,22 +369,22 @@ export async function sendFileMessage(
 日记是 `config.json` 里的 `diary` 配置节。配置只有一个来源：`config.json`；
 环境变量与插件选项都不再读取。
 
-| 字段                   | 默认     | 取值                       | 生效 | 说明                                                |
-| ---------------------- | -------- | -------------------------- | ---- | --------------------------------------------------- |
-| `diary.path`           | 空       | 路径                       | 重启 | 日记目录，空表示机器人工作目录下的 `diary` 子目录。 |
-| `diary.enabled`        | `true`   | 布尔                       | 重启 | 日记总开关，关掉后不采集、不生成、不推送。          |
-| `diary.retentionDays`  | `30`     | 正整数                     | 重启 | **素材**文件保留天数，不影响已生成的日记。          |
-| `diary.summaryTime`    | `23:30`  | `HH:mm`                    | 重启 | 自动生成日记时刻（本地时间）。                      |
-| `diary.tickSeconds`    | `3600`   | 正整数                     | 重启 | 调度轮询间隔。                                      |
-| `diary.push`           | `owner`  | `owner` / `none` / `group` | 重启 | 自动生成日记的推送方式。                            |
-| `diary.backfill`       | `false`  | 布尔                       | 重启 | 是否用 NapCat 历史接口回补素材缺口。                |
-| `diary.backfillMax`    | `1000`   | 正整数                     | 重启 | 单天单聊天最多回补多少条。                          |
-| `diary.maxLineChars`   | `200`    | 正整数                     | 重启 | 单行素材的最大字符数。                              |
-| `diary.maxLinesPerDay` | `2000`   | 正整数                     | 重启 | 单天单聊天的素材行数上限。                          |
-| `diary.timeoutMs`      | `120000` | 正整数                     | 重启 | 等待模型生成日记的超时时间。                        |
+| 字段                   | 默认     | 取值                       | 生效 | 说明                                                               |
+| ---------------------- | -------- | -------------------------- | ---- | ------------------------------------------------------------------ |
+| `diary.path`           | 空       | 路径                       | 重启 | 日记目录，空表示机器人工作目录下的 `diary` 子目录。                |
+| `diary.enabled`        | `true`   | 布尔                       | 重启 | 日记总开关，关掉后不采集、不生成、不推送，工具与 `/diary` 也停用。 |
+| `diary.retentionDays`  | `30`     | 正整数                     | 重启 | **素材**文件保留天数，不影响已生成的日记。                         |
+| `diary.summaryTime`    | `23:30`  | `HH:mm`                    | 重启 | 自动生成日记时刻（本地时间）。                                     |
+| `diary.tickSeconds`    | `3600`   | 正整数                     | 重启 | 调度轮询间隔。                                                     |
+| `diary.push`           | `owner`  | `owner` / `none` / `group` | 重启 | 自动生成日记的推送方式。                                           |
+| `diary.backfill`       | `false`  | 布尔                       | 重启 | 是否用 NapCat 历史接口回补素材缺口。                               |
+| `diary.backfillMax`    | `1000`   | 正整数                     | 重启 | 单天单聊天最多回补多少条。                                         |
+| `diary.maxLineChars`   | `200`    | 正整数                     | 重启 | 单行素材的最大字符数。                                             |
+| `diary.maxLinesPerDay` | `2000`   | 正整数                     | 重启 | 单天单聊天的素材行数上限。                                         |
+| `diary.timeoutMs`      | `120000` | 正整数                     | 重启 | 等待模型生成日记的超时时间。                                       |
 
 - 字段定义在 `src/config/fields.ts` 的注册表里，完整字段表见 [configuration.md](configuration.md)。
-- 这个配置节里**没有**「哪些聊天记日记」的名单：哪个聊天生成日记由会话覆盖里的 `diary.enabled` 决定（见 [configuration.md](configuration.md) 的「会话覆盖」一章）。`diary.enabled` 是总开关，关掉后所有聊天都不采集、不生成、不推送。
+- 这个配置节里**没有**「哪些聊天记日记」的名单：哪个聊天生成日记由会话覆盖里的 `diary.enabled` 决定（见 [configuration.md](configuration.md) 的「会话覆盖」一章）。`diary.enabled` 是总开关，关掉后所有聊天都不采集、不生成、不推送，日记工具与 `/diary` 命令也用不了。
 - `diary.path` 为空时取工作目录下的 `diary`（工作目录固定在 `$XDG_DATA_HOME/opencode-qq-bot`）。路径类字段与 `toolProfilesPath` / `chatOverridesPath` 同属一类「路径」配置。
 - 日记成品**没有条数上限配置**，也不再需要：条目就是文件。
 - 改这些字段要重载插件；面板保存后会提示「需重启」。

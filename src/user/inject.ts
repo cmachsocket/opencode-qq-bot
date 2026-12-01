@@ -6,8 +6,11 @@ import type { UserStore } from "./store"
 /** 读取用户档案的工具名。 */
 export const READ_USER_MD_TOOL = "qq_read_user_md"
 
-/** 读写用户画像的工具名。 */
+/** 读取用户画像的工具名。 */
 export const USER_PROFILE_TOOL = "qq_user_profile"
+
+/** 写入用户画像的工具名。 */
+export const USER_PROFILE_WRITE_TOOL = "qq_user_profile_write"
 
 /** 注入文本里每份文件的上限：超出的部分温和截断。 */
 export const USER_CONTEXT_MAX_CHARS = 2000
@@ -49,7 +52,9 @@ export class UserInjector {
       blocks.push(`用户画像（你自己维护的记忆）：\n${picture}`)
     }
     if (blocks.length === 0) return undefined
-    blocks.push(`（档案与画像随时可以再用 ${READ_USER_MD_TOOL}、${USER_PROFILE_TOOL} 取或改。）`)
+    blocks.push(
+      `（档案与画像随时可以再用 ${READ_USER_MD_TOOL}、${USER_PROFILE_TOOL} 取，写画像用 ${USER_PROFILE_WRITE_TOOL}，只有主人能用。）`,
+    )
     return blocks.join("\n\n")
   }
 

@@ -268,6 +268,7 @@ describe("registerTools", () => {
       "qq_send_record",
       "qq_send_sticker",
       "qq_user_profile",
+      "qq_user_profile_write",
     ])
   })
 
@@ -1472,6 +1473,22 @@ describe("registerTools", () => {
       expect(result?.content).not.toContain("error")
       expect(await harness.diary.read("group:100", dateKey())).toBeTruthy()
     })
+    it("全局日记开关关掉时日记工具也用不了", async () => {
+      const harness = await createHarness(privateChat(200), {
+        ownerQQ: 200,
+        diary: { ...DEFAULT_CONFIG.diary, enabled: false },
+      })
+      await writeFile(
+        harness.overridesPath,
+        JSON.stringify({ chats: { "private:200": { "diary.enabled": true } } }),
+      )
+      harness.manager.currentRole.mockReturnValue("owner")
+      const result = await harness.tools
+        .get(`${TOOL_NAMESPACE}_diary_write`)
+        ?.execute({ content: "不该写进去" }, context)
+      expect(result?.content).toContain("error")
+      expect(await harness.diary.read("private:200", dateKey())).toBeUndefined()
+    })
   })
 
   describe("用户档案与用户画像", () => {
@@ -1493,7 +1510,7 @@ describe("registerTools", () => {
     it("写入用户画像后能再读出来", async () => {
       const { tools } = await createHarness(group(100))
       const written = await tools
-        .get(`${TOOL_NAMESPACE}_user_profile`)
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
         ?.execute({ content: "喜欢简短回答" }, context)
       expect(written?.content).toContain("已更新")
       const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
@@ -1503,10 +1520,10 @@ describe("registerTools", () => {
     it("追加画像时保留原有内容", async () => {
       const { tools } = await createHarness(group(100))
       await tools
-        .get(`${TOOL_NAMESPACE}_user_profile`)
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
         ?.execute({ content: "喜欢简短回答" }, context)
       await tools
-        .get(`${TOOL_NAMESPACE}_user_profile`)
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
         ?.execute({ content: "在写一个开源项目", mode: "append" }, context)
       const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
       expect(read?.content).toContain("喜欢简短回答")
@@ -1519,20 +1536,32 @@ describe("registerTools", () => {
       expect(result?.content).toContain("还没有用户画像")
     })
 
+    it("写画像缺少正文时拒绝写入", async () => {
+      const { tools } = await createHarness(group(100))
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
+        ?.execute({ content: "   " }, context)
+      expect(result?.content).toContain("error")
+      const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
+      expect(read?.content).toContain("还没有用户画像")
+    })
+
     it("写画像不会动用户的 USER.md", async () => {
       const { tools, users } = await createHarness(group(100))
       const path = users.userMdPath(group(100))
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, "称呼：老王")
       await tools
-        .get(`${TOOL_NAMESPACE}_user_profile`)
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
         ?.execute({ content: "模型自己记的东西" }, context)
       expect(await readFile(path, "utf8")).toBe("称呼：老王")
     })
 
     it("读写的都是当前聊天，换个聊天就是另一份", async () => {
       const { tools, manager } = await createHarness(group(100))
-      await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({ content: "群里的记忆" }, context)
+      await tools
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
+        ?.execute({ content: "群里的记忆" }, context)
       manager.targetForSession.mockReturnValue(privateChat(200))
       const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
       expect(read?.content).toContain("还没有用户画像")

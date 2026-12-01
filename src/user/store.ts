@@ -21,7 +21,9 @@ export type ProfileWriteMode = "replace" | "append"
  * - `USER.md` 在聊天目录根部，由用户自己写，插件只读，从不修改；
  * - 画像在会话工作目录里，由模型维护，插件负责落盘。
  *
- * 分处两个目录：写画像动不到用户档案，模型自带的文件工具也够不着 `USER.md`。
+ * 分处两个目录：插件的画像写入动不到用户档案。
+ * 但模型自带的文件工具不受插件约束：上游默认权限放行工作目录外的读写，
+ * 所以「模型够不着 `USER.md`」只在插件这一侧成立。
  */
 export class UserStore {
   constructor(

@@ -55,8 +55,11 @@ const ADMIN_DENY = ["qq_diary_*", "qq_send_file", "qq_collect_sticker", "qq_down
  *
  * owner 与 admin 共用 `admin` 档，所以「admin 不能用日记」只能在这里按角色判定，
  * 不能写进 `admin` 档的 deny：那会把 owner 一起禁掉。
+ *
+ * 写用户画像的工具也在表里：画像正文会以系统提示的身份回到模型上下文，
+ * 群友能写就等于能在后续会话里留下持久指令。
  */
-const OWNER_ONLY = ["qq_diary_*"]
+const OWNER_ONLY = ["qq_diary_*", "qq_user_profile_write"]
 
 /**
  * 只有管理角色（owner 与 admin）能用的工具。

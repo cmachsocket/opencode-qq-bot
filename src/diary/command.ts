@@ -287,6 +287,10 @@ export function diaryCommand(runner: DiaryCommandRunner): CommandDefinition {
     description: "写、看、列出聊天日记：write 手写，show 看某天，list 列最近几篇，auto 自动生成。",
     usage: DIARY_USAGE_LINES,
     run: async (context, args) => {
+      // 全局开关是总开关：关掉后连每聊天开关都救不回来。
+      if (!context.config.diary.enabled) {
+        return "日记总开关已关闭，先在配置里把 diary.enabled 打开。"
+      }
       // 日记属于「调用所在的聊天」：它得在会话覆盖里开着日记。
       const override = await context.overrides.for(context.target)
       if (!diaryEnabled(override)) {
