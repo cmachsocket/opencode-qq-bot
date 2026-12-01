@@ -97,6 +97,42 @@ describe("ConfigStore", () => {
 })
 
 describe("ConfigController", () => {
+  it("配置文件不存在时生成一份默认配置并落盘", async () => {
+    const store = new ConfigStore(path, logger)
+    const warnings: string[] = []
+    const controller = new ConfigController({ store, logger, warn: (m) => warnings.push(m) })
+    const config = await controller.load()
+    expect(config.napcat.url).toBe("ws://127.0.0.1:3001")
+    const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>
+    expect(saved).toMatchObject({
+      napcat: { url: "ws://127.0.0.1:3001" },
+      panel: { enabled: true },
+    })
+    const info = await stat(path)
+    expect(info.mode & 0o777).toBe(0o600)
+    expect(warnings.some((message) => message.includes("已生成默认配置"))).toBe(true)
+  })
+
+  it("已存在的配置文件不会被生成的内容覆盖", async () => {
+    const store = new ConfigStore(path, logger)
+    await store.write({ napcat: { url: "ws://127.0.0.1:4001" } })
+    const controller = new ConfigController({ store, logger })
+    const config = await controller.load()
+    expect(config.napcat.url).toBe("ws://127.0.0.1:4001")
+    const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>
+    expect(saved).toMatchObject({ napcat: { url: "ws://127.0.0.1:4001" } })
+    // 生成的内容里带 access 等默认项，文件没被覆盖就不会有。
+    expect(saved.access).toBeUndefined()
+  })
+
+  it("生成的配置被改动后不影响注册表里的默认值", async () => {
+    const store = new ConfigStore(path, logger)
+    const controller = new ConfigController({ store, logger })
+    await controller.load()
+    await controller.applyPatch({ "rateLimit.maxPerMinute": 1 })
+    expect(DEFAULT_CONFIG.rateLimit.maxPerMinute).toBe(8)
+  })
+
   it("加载配置文件并解析成生效配置", async () => {
     const store = new ConfigStore(path, logger)
     await store.write({ napcat: { url: "ws://127.0.0.1:3001" } })

@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto"
 import { applyHotFields, resolveConfig, type ConfigWarning, type QQBotConfig } from "../config"
 import { CONFIG_FIELDS } from "../config/fields"
 import { requiredFieldProblem } from "../config/registry"
+import { initialConfig } from "./initial"
 import type { Logger } from "../logger"
-import type { ConfigPatch, ConfigStore } from "./store"
+import { ConfigMissingError, type ConfigPatch, type ConfigStore } from "./store"
 
 /**
  * 生效中的配置：文件内容、内存配置与热更新都归它管。
@@ -67,13 +68,34 @@ export class ConfigController {
   /**
    * 读取配置文件并解析成生效配置。
    *
-   * @throws 配置文件不存在或内容非法时抛出：配置来源只有一个，缺文件不能静默按默认值跑。
+   * 文件不存在时先生成一份默认配置落盘，主人改掉需要的那几项即可。
+   *
+   * @throws 配置文件内容非法时抛出：配置来源只有一个，写坏了不能静默按默认值跑。
    */
   async load(): Promise<QQBotConfig> {
-    this.raw = await this.options.store.read()
+    this.raw = await this.readOrCreate()
     this.config = this.resolve(this.raw)
     await this.ensureSecrets()
     return this.config
+  }
+
+  /**
+   * 读配置文件；文件不存在时先生成一份默认配置。
+   *
+   * 缺文件不该让插件起不来：生成一份落盘，主人改完接着用。
+   */
+  private async readOrCreate(): Promise<Record<string, unknown>> {
+    try {
+      return await this.options.store.read()
+    } catch (error) {
+      if (!(error instanceof ConfigMissingError)) throw error
+      const raw = initialConfig()
+      await this.options.store.write(raw)
+      this.warn(
+        `配置文件不存在，已生成默认配置：${this.options.store.path}（请填写 ownerQQ 与 access.allow）`,
+      )
+      return raw
+    }
   }
 
   /**
