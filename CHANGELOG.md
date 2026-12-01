@@ -2,7 +2,7 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
-## [Unreleased]
+## [2.0.0] - 2026-12-01
 
 ### Added
 
@@ -10,6 +10,11 @@
   和一份模型自己维护的用户画像（`chats/<kind>-<id>/workspace/PROFILE.md`）。会话开始时注入一次，之后不再重复注入，
   模型改用 `qq_read_user_md`、`qq_user_profile`、`qq_user_profile_write` 按需取用；三个工具都只作用于当前聊天，
   写画像只对主人开放。详见 [docs/guide/user-md.md](docs/guide/user-md.md)。
+
+### Changed
+
+- README 精简为安装、配置与开发，管理命令表移到 [docs/guide/commands.md](docs/guide/commands.md)；
+  配置项与工具说明由 `docs/` 承载。
 
 ### Fixed
 
