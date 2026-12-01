@@ -13,7 +13,7 @@
   import type {
     ChatOverride,
     ChatOverridesFile,
-    DocumentResponse,
+    ChatOverridesResponse,
     DocumentSaveResponse,
     ToolPolicyFile,
   } from "$lib/types"
@@ -48,7 +48,7 @@
   /** 下拉框里的「跟随默认」哨兵：单选下拉选中后清不掉，只能靠这个假值切回去。 */
   const EMPTY_CHOICE = "__empty__"
 
-  let doc = $state<DocumentResponse | undefined>(undefined)
+  let doc = $state<ChatOverridesResponse | undefined>(undefined)
   let loading = $state(true)
   let busy = $state(false)
   let message = $state("")
@@ -65,6 +65,18 @@
 
   /** 生效的覆盖表。 */
   let chats = $derived((doc?.value as ChatOverridesFile | undefined)?.chats ?? {})
+
+  /** 当前准入放行的聊天：会话覆盖的对象就是它们。 */
+  let admitted = $derived(doc?.admitted ?? { keys: [], allowAll: false })
+
+  /**
+   * 这个聊天当前没有放行。
+   *
+   * 名单为空且允许全部放行时放行范围无法枚举，这时不能说某个聊天没放行。
+   */
+  function notAdmitted(key: string): boolean {
+    return !admitted.allowAll && !admitted.keys.includes(key)
+  }
 
   onMount(() => {
     void load()
@@ -153,10 +165,14 @@
     message = ""
   }
 
-  /** 新增一个聊天覆盖。 */
-  function create(): void {
+  /**
+   * 新增一个聊天覆盖；给了聊天键就预填它。
+   *
+   * 覆盖的对象就是准入放行的聊天：从放行列表里点的会预填聊天键。
+   */
+  function create(key?: string): void {
     editing = ""
-    keyInput = ""
+    keyInput = typeof key === "string" ? key : ""
     draft = {
       wake: "",
       "wake.prefixes": [],
@@ -336,7 +352,7 @@
     {/if}
     <div class="ml-auto flex items-center gap-2">
       <Button variant="ghost" size="sm" onclick={() => void load()}>重新读取</Button>
-      <Button size="sm" onclick={create}>
+      <Button size="sm" onclick={() => create()}>
         <Plus class="size-4" />
         新增聊天
       </Button>
@@ -360,7 +376,38 @@
     <p class="text-muted-foreground text-sm">正在读取会话覆盖…</p>
   {:else}
     <section class="space-y-3 rounded-lg border p-4">
+      <h2 class="text-sm font-semibold">准入放行的聊天</h2>
+      {#if admitted.keys.length === 0}
+        <p class="text-muted-foreground text-sm">
+          没有明确放行的聊天：access 名单为空时按 access.allowAllWhenEmpty 决定放不放行。
+        </p>
+      {:else}
+        <ul class="flex flex-wrap gap-2">
+          {#each admitted.keys as key (key)}
+            <li class="flex items-center gap-2 rounded-md border px-2 py-1 text-xs">
+              <span class="font-mono">{key}</span>
+              {#if Object.hasOwn(chats, key)}
+                <span class="text-muted-foreground">已配置</span>
+                <Button variant="ghost" size="sm" onclick={() => edit(key)}>编辑</Button>
+              {:else}
+                <Button variant="ghost" size="sm" onclick={() => create(key)}>新增覆盖</Button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if admitted.allowAll}
+        <p class="text-muted-foreground text-xs">
+          配置里有某一类聊天是「名单为空就全放行」，实际放行范围以运行时判定为准。
+        </p>
+      {/if}
+    </section>
+
+    <section class="space-y-3 rounded-lg border p-4">
       <h2 class="text-sm font-semibold">聊天覆盖</h2>
+      <p class="text-muted-foreground text-xs">
+        会话覆盖只对准入放行的聊天生效；还没放行的条目原样留着，等这个聊天放行时自然生效。
+      </p>
       {#if Object.keys(chats).length === 0}
         <p class="text-muted-foreground text-sm">还没有任何覆盖，全部按默认行为走。</p>
       {:else}
@@ -385,7 +432,12 @@
           <Table.Body>
             {#each Object.entries(chats) as [key, override] (key)}
               <Table.Row>
-                <Table.Cell class="font-mono text-xs">{key}</Table.Cell>
+                <Table.Cell class="font-mono text-xs">
+                  {key}
+                  {#if notAdmitted(key)}
+                    <Badge variant="outline">未放行</Badge>
+                  {/if}
+                </Table.Cell>
                 <Table.Cell>{summary(override.wake)}</Table.Cell>
                 <Table.Cell class="text-xs">{summary(override["wake.prefixes"])}</Table.Cell>
                 <Table.Cell class="text-xs">{summary(override["wake.ignorePrefixes"])}</Table.Cell>

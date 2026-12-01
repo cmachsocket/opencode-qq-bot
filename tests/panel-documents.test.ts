@@ -317,6 +317,71 @@ describe("会话覆盖", () => {
   })
 })
 
+describe("会话覆盖与准入放行", () => {
+  /** 把准入名单换成给定的放行目标。 */
+  function setAccess(groups: number[], users: number[], allowAllWhenEmpty = false): void {
+    runtime.config = {
+      ...runtime.config,
+      access: {
+        allow: { groups, users },
+        deny: { groups: [], users: [] },
+        allowAllWhenEmpty,
+      },
+    }
+  }
+
+  it("返回当前放行的聊天", async () => {
+    setAccess([100], [200])
+    const response = await app.request("/api/chat-overrides", { headers: auth })
+    const body = (await response.json()) as {
+      admitted: { keys: string[]; allowAll: boolean }
+    }
+    expect(body.admitted.keys).toEqual(["group:100", "private:200"])
+    expect(body.admitted.allowAll).toBe(false)
+  })
+
+  it("还没放行的条目原样留着，等它被放行时接着用", async () => {
+    setAccess([100], [])
+    await writeFile(
+      join(root, "config", "chat-overrides.json"),
+      JSON.stringify({ chats: { "private:999": { wake: "all" } } }),
+    )
+    const response = await put("/api/chat-overrides", {
+      chats: { "group:100": { wake: "mention" } },
+    })
+    expect(response.status).toBe(200)
+    // 没放行的聊天不动：既不被删掉，也不被改写。
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
+      chats: { "private:999": { wake: "all" }, "group:100": { wake: "mention" } },
+    })
+  })
+
+  it("名单为空且允许全部放行时，放行范围不做枚举", async () => {
+    setAccess([], [], true)
+    const response = await app.request("/api/chat-overrides", { headers: auth })
+    const body = (await response.json()) as {
+      admitted: { keys: string[]; allowAll: boolean }
+    }
+    expect(body.admitted.allowAll).toBe(true)
+    expect(body.admitted.keys).toEqual([])
+  })
+
+  it("拒绝名单里的目标不放行", async () => {
+    setAccess([100], [])
+    runtime.config = {
+      ...runtime.config,
+      access: {
+        allow: { groups: [100], users: [] },
+        deny: { groups: [100], users: [] },
+        allowAllWhenEmpty: false,
+      },
+    }
+    const response = await app.request("/api/chat-overrides", { headers: auth })
+    const body = (await response.json()) as { admitted: { keys: string[] } }
+    expect(body.admitted.keys).toEqual([])
+  })
+})
+
 describe("工具档案", () => {
   it("返回生效值：内置配置档也在里面", async () => {
     const response = await app.request("/api/tool-profiles", { headers: auth })

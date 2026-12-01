@@ -1,4 +1,5 @@
 import type {
+  ChatOverridesResponse,
   ConfigResponse,
   DocumentResponse,
   DocumentSaveResponse,
@@ -101,12 +102,14 @@ export const api = {
     return request<{ entries: LogEntry[] }>(`/api/logs${suffix ? `?${suffix}` : ""}`)
   },
   /** 会话覆盖文件：生效值、文件值与告警。 */
-  chatOverrides(): Promise<DocumentResponse> {
-    return request<DocumentResponse>("/api/chat-overrides")
+  chatOverrides(): Promise<ChatOverridesResponse> {
+    return request<ChatOverridesResponse>("/api/chat-overrides")
   },
   /** 保存会话覆盖：提交稀疏改动。 */
-  saveChatOverrides(patch: Record<string, unknown>): Promise<DocumentSaveResponse> {
-    return request<DocumentSaveResponse>("/api/chat-overrides", {
+  saveChatOverrides(
+    patch: Record<string, unknown>,
+  ): Promise<DocumentSaveResponse<ChatOverridesResponse>> {
+    return request<DocumentSaveResponse<ChatOverridesResponse>>("/api/chat-overrides", {
       method: "PUT",
       body: JSON.stringify(patch),
     })

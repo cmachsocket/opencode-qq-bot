@@ -41,7 +41,7 @@ describe("seedFile", () => {
 
   it("目标已存在时保留原内容", async () => {
     const root = await makeDir("seed-keep")
-    const source = join(root, "chat-overrides.example.json")
+    const source = join(root, "seed-source.json")
     const destination = join(root, "chat-overrides.json")
     await writeFile(source, '{"chats":{"group:1":{}}}\n', "utf-8")
     await writeFile(destination, '{"chats":{}}\n', "utf-8")

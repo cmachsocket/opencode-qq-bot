@@ -28,10 +28,12 @@ function documentResponse(overrides: Record<string, unknown> = {}) {
 
 /** 找到某个聊天键所在的表格行。 */
 function rowOf(key: string): HTMLElement {
-  const cell = screen.getByText(key)
-  const row = cell.closest("tr")
-  if (!row) throw new Error(`找不到 ${key} 所在的行`)
-  return row as HTMLElement
+  // 同一个聊天键可能出现在放行列表与表格里：只认表格里的那一个。
+  for (const cell of screen.getAllByText(key)) {
+    const row = cell.closest("tr")
+    if (row) return row as HTMLElement
+  }
+  throw new Error(`找不到 ${key} 所在的行`)
 }
 
 afterEach(() => {
@@ -149,6 +151,42 @@ describe("会话覆盖页", () => {
     }))
     render(ChatOverridesPage, { props: {} })
     await waitFor(() => expect(screen.getByText(/wake 不是支持的取值/)).toBeTruthy())
+  })
+
+  it("列出准入放行的聊天，还没放行的条目标出来但不动它", async () => {
+    stubFetch(() => ({
+      body: documentResponse({ admitted: { keys: ["group:100"], allowAll: false } }),
+    }))
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByText("准入放行的聊天")).toBeTruthy())
+
+    // 放行的聊天在候选区里出现，可以直接给它建覆盖。
+    expect(screen.getAllByText("group:100").length).toBeGreaterThan(0)
+
+    // 没放行的条目照旧留在表里，只是标出来。
+    const row = rowOf("private:200")
+    expect(within(row).getByText("未放行")).toBeTruthy()
+  })
+
+  it("从放行列表里新建覆盖时预填聊天键", async () => {
+    stubFetch(() => ({
+      body: documentResponse({ admitted: { keys: ["group:300"], allowAll: false } }),
+    }))
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByText("准入放行的聊天")).toBeTruthy())
+    screen.getByText("新增覆盖").click()
+    await waitFor(() => expect(screen.getByLabelText("聊天键")).toBeTruthy())
+    expect((screen.getByLabelText("聊天键") as HTMLInputElement).value).toBe("group:300")
+  })
+
+  it("名单为空且允许全部放行时不说哪个聊天没放行", async () => {
+    stubFetch(() => ({
+      body: documentResponse({ admitted: { keys: [], allowAll: true } }),
+    }))
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByText("准入放行的聊天")).toBeTruthy())
+    expect(screen.getByText(/名单为空就全放行/)).toBeTruthy()
+    expect(within(rowOf("private:200")).queryByText("未放行")).toBeNull()
   })
 
   it("工具配置档下拉列出配置里的档名并随保存提交", async () => {

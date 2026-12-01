@@ -474,10 +474,9 @@ const initializer = {
         const policy = new ToolPolicy(profilesPath, logger)
         panelRuntime.policy = policy
         // 会话行为覆盖：按聊天决定怎么唤醒、要不要主动说话。
+        // 不复制随包示例：覆盖的对象就是准入放行的聊天，
+        // 机器人不替用户凭空造一份默认配置，文件没有就不动。
         const overridesPath = resolveChatOverridesPath(config, home.directory)
-        if (!config.chatOverridesPath) {
-          await seedFile(join(packageRoot, "chat-overrides.example.json"), overridesPath, logger)
-        }
         const overrides = new ChatOverrides(overridesPath, logger, {
           home: home.directory,
           allowedPaths: config.soul.allowedPaths,

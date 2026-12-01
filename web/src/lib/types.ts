@@ -164,8 +164,22 @@ export interface DocumentResponse {
   masked: string[]
 }
 
+/** 当前准入放行的聊天。 */
+export interface AdmittedChats {
+  /** 配置里明确放行的聊天键。 */
+  keys: string[]
+  /** 有一整类聊天是「名单为空就全放行」：放行范围无法枚举，不能断言某个聊天没放行。 */
+  allowAll: boolean
+}
+
+/** 会话覆盖文件的接口返回：多带一份当前放行的聊天。 */
+export interface ChatOverridesResponse extends DocumentResponse {
+  /** 当前准入放行的聊天。 */
+  admitted: AdmittedChats
+}
+
 /** 保存独立配置文件的返回。 */
-export interface DocumentSaveResponse {
+export interface DocumentSaveResponse<T extends DocumentResponse = DocumentResponse> {
   /** 是否保存成功。 */
   ok: boolean
   /** 是否需要重启才能生效。 */
@@ -175,7 +189,7 @@ export interface DocumentSaveResponse {
   /** 这次改动里的告警。 */
   warnings: string[]
   /** 保存后的文档视图。 */
-  document: DocumentResponse
+  document: T
 }
 
 /** 可用模型。 */

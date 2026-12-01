@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import { parseTargetKey } from "../chat"
+import { allowedTargets } from "../access"
+import { parseTargetKey, targetKey } from "../chat"
 import { backupFile, DIR_MODE, writeJsonAtomic } from "../fs/atomic"
 import { knownSecrets } from "../known-secrets"
 import type { Logger } from "../logger"
@@ -49,15 +50,29 @@ export interface DocumentView {
 }
 
 /** 保存之后的结果。 */
-export interface DocumentSaveResult {
+export interface DocumentSaveResult<T extends DocumentView = DocumentView> {
   /** 保存后的文档视图。 */
-  document: DocumentView
+  document: T
   /** 这次改动里的告警。 */
   warnings: string[]
   /** 是否需要重启才能生效。 */
   restartRequired: boolean
   /** 生效时机说明。 */
   note: string
+}
+
+/** 当前准入放行的聊天。 */
+export interface AdmittedChats {
+  /** 配置里明确放行的聊天键。 */
+  keys: string[]
+  /** 有一整类聊天是「名单为空就全放行」：放行范围无法枚举，不能断言某个聊天没放行。 */
+  allowAll: boolean
+}
+
+/** 会话覆盖文件的视图：多带一份当前放行的聊天。 */
+export interface ChatOverridesView extends DocumentView {
+  /** 当前准入放行的聊天。 */
+  admitted: AdmittedChats
 }
 
 /** 会话覆盖里允许出现的字段；与 `ChatOverride` 一一对应。 */
@@ -246,8 +261,25 @@ export function toolProfilesPath(runtime: PanelRuntime): string {
   return resolveToolProfilesPath(runtime.config, runtime.home.directory)
 }
 
+/**
+ * 当前准入放行的聊天。
+ *
+ * 会话覆盖的对象就是准入放行的聊天：面板据此给出候选项，
+ * 也据此标出「还没放行」的条目。没有放行的条目原样留着，
+ * 等这个聊天被放行时自然生效。
+ */
+export function admittedChats(runtime: PanelRuntime): AdmittedChats {
+  const access = runtime.config.access
+  const keys = allowedTargets(access, runtime.config.ownerQQ).map(targetKey)
+  // 某一类名单为空且打开「名单为空时全放行」时，这一类的放行范围无法枚举。
+  const allowAll =
+    access.allowAllWhenEmpty &&
+    (access.allow.groups.length === 0 || access.allow.users.length === 0)
+  return { keys, allowAll }
+}
+
 /** 读取会话覆盖文件并给出视图。 */
-export async function readChatOverrides(runtime: PanelRuntime): Promise<DocumentView> {
+export async function readChatOverrides(runtime: PanelRuntime): Promise<ChatOverridesView> {
   const path = chatOverridesPath(runtime)
   const { raw, exists } = await readJsonFile(path)
   const warnings: string[] = []
@@ -267,6 +299,7 @@ export async function readChatOverrides(runtime: PanelRuntime): Promise<Document
     // 告警去重：同一句话出现两次时，页面上不该挂两个一模一样的条目。
     warnings: [...new Set(warnings)],
     masked: [...new Set([...maskedValue.masked, ...maskedFile.masked])],
+    admitted: admittedChats(runtime),
   }
 }
 
@@ -298,7 +331,7 @@ export async function readToolProfiles(runtime: PanelRuntime): Promise<DocumentV
 export async function saveChatOverrides(
   runtime: PanelRuntime,
   body: unknown,
-): Promise<{ problems: DocumentProblem[]; result?: DocumentSaveResult }> {
+): Promise<{ problems: DocumentProblem[]; result?: DocumentSaveResult<ChatOverridesView> }> {
   const problems: DocumentProblem[] = []
   if (!isPlainObject(body)) {
     return { problems: [{ path: "", message: "请求体必须是一个 JSON 对象" }] }
