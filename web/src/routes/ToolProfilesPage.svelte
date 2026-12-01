@@ -383,11 +383,11 @@
               value={allowInput}
               placeholder="工具名或通配符，输入后回车"
               options={toolNames.length > 0 ? toolNames : undefined}
-              selectLabel="选择 allow 工具"
               onchange={(next) => (allowInput = next)}
             />
             <p class="text-muted-foreground text-xs">
-              命中的工具才可用；可以从下拉里选，也可以手写通配符，写 <code>*</code> 表示全部。
+              命中的工具才可用；输入框会给出下拉建议，也可以直接手写工具名或通配符（如
+              <code>qq_*</code>、<code>*</code>），回车添加。
             </p>
             {#if errorFor(`profiles.${nameInput.trim()}.allow`)}
               <p class="text-destructive text-xs">
@@ -402,10 +402,9 @@
               value={denyInput}
               placeholder="工具名或通配符，输入后回车"
               options={toolNames.length > 0 ? toolNames : undefined}
-              selectLabel="选择 deny 工具"
               onchange={(next) => (denyInput = next)}
             />
-            <p class="text-muted-foreground text-xs">deny 优先于 allow。</p>
+            <p class="text-muted-foreground text-xs">deny 优先于 allow，手写通配符同样可用。</p>
             {#if errorFor(`profiles.${nameInput.trim()}.deny`)}
               <p class="text-destructive text-xs">
                 {errorFor(`profiles.${nameInput.trim()}.deny`)}

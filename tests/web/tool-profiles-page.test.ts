@@ -52,22 +52,11 @@ function addTag(input: HTMLInputElement, tag: string): void {
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
 }
 
-/** 打开下拉并选中一项：bits-ui 在 pointerup 时选中，不是 click。 */
-async function pick(trigger: HTMLElement, value: string): Promise<void> {
-  trigger.dispatchEvent(
-    new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
-  )
-  const option = await waitFor(() => {
-    const found = document.querySelector(`[role="option"][data-value="${value}"]`)
-    if (!found) throw new Error(`下拉里没有 ${value}`)
-    return found as HTMLElement
-  })
-  option.dispatchEvent(
-    new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
-  )
-  option.dispatchEvent(
-    new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }),
-  )
+/** 聚焦输入框，从下拉建议里点中一项。 */
+async function pick(input: HTMLInputElement, value: string): Promise<void> {
+  input.focus()
+  const option = await waitFor(() => screen.getByRole("option", { name: value }))
+  option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
 }
 
 afterEach(() => {
@@ -111,7 +100,7 @@ describe("工具档案页", () => {
     })
   })
 
-  it("allow 与 deny 都能从工具下拉里选", async () => {
+  it("下拉建议能选，通配符也能手写", async () => {
     const requests = stubPage((request) => {
       if (request.method === "PUT") return { body: { ok: true, document: documentResponse() } }
       return { body: documentResponse() }
@@ -125,17 +114,50 @@ describe("工具档案页", () => {
     name.value = "custom"
     name.dispatchEvent(new Event("input", { bubbles: true }))
 
-    // 两个列表各有一个下拉：选项来自 /api/tools。
-    expect(screen.getByLabelText("选择 deny 工具")).toBeTruthy()
-    await pick(screen.getByLabelText("选择 allow 工具"), "qq_send_message")
+    // 建议来自 /api/tools，点中就加一个标签。
+    await pick(screen.getByLabelText("allow") as HTMLInputElement, "qq_send_message")
     await waitFor(() => expect(screen.getByLabelText("删除 qq_send_message")).toBeTruthy())
+
+    // 通配符不会出现在建议里：直接手写、回车。
+    addTag(screen.getByLabelText("allow") as HTMLInputElement, "qq_*")
+    await waitFor(() => expect(screen.getByLabelText("删除 qq_*")).toBeTruthy())
+
+    // deny 同样能手写。
+    addTag(screen.getByLabelText("deny") as HTMLInputElement, "qq_diary_*")
+    await waitFor(() => expect(screen.getByLabelText("删除 qq_diary_*")).toBeTruthy())
 
     screen.getByText("保存").click()
     await waitFor(() => expect(requests.some((item) => item.method === "PUT")).toBe(true))
     const put = requests.find((item) => item.method === "PUT")
     expect(put?.body).toMatchObject({
-      profiles: { custom: { allow: ["qq_send_message"] } },
+      profiles: { custom: { allow: ["qq_send_message", "qq_*"], deny: ["qq_diary_*"] } },
     })
+  })
+
+  it("拿不到工具名时输入框照样能手写", async () => {
+    const requests = stubFetch((request) => {
+      if (request.url === "/api/tools") return { status: 502, body: { message: "读不到工具" } }
+      if (request.method === "PUT") return { body: { ok: true, document: documentResponse() } }
+      return { body: documentResponse() }
+    })
+    render(ToolProfilesPage, { props: {} })
+    await waitFor(() => expect(rowOf("readonly")).toBeTruthy())
+    screen.getByText("新增配置档").click()
+    await waitFor(() => expect(screen.getByLabelText("档名")).toBeTruthy())
+
+    const name = screen.getByLabelText("档名") as HTMLInputElement
+    name.value = "custom"
+    name.dispatchEvent(new Event("input", { bubbles: true }))
+    const allow = screen.getByLabelText("allow") as HTMLInputElement
+    allow.focus()
+    expect(screen.queryByRole("listbox")).toBeNull()
+    addTag(allow, "qq_*")
+    await waitFor(() => expect(screen.getByLabelText("删除 qq_*")).toBeTruthy())
+
+    screen.getByText("保存").click()
+    await waitFor(() => expect(requests.some((item) => item.method === "PUT")).toBe(true))
+    const put = requests.find((item) => item.method === "PUT")
+    expect(put?.body).toMatchObject({ profiles: { custom: { allow: ["qq_*"] } } })
   })
 
   it("删掉一个配置档时只提交档位删除", async () => {
