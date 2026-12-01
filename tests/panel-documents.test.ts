@@ -54,6 +54,7 @@ beforeEach(async () => {
     controller,
     runtime,
     models: { list: async () => [] },
+    tools: { list: async () => [] },
   })
 })
 

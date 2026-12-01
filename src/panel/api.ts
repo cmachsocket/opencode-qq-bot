@@ -25,6 +25,7 @@ import {
 import type { ModelProvider } from "./models"
 import { collectStatus } from "./status"
 import type { PanelRuntime } from "./runtime"
+import type { ToolNameProvider } from "./tools"
 
 /**
  * 面板的 HTTP 接口。
@@ -46,6 +47,8 @@ export interface PanelAppOptions {
   runtime: PanelRuntime
   /** 可用模型列表。 */
   models: ModelProvider
+  /** 可用工具名：工具档案的 allow/deny 从这里选。 */
+  tools: ToolNameProvider
   /** 前端构建产物目录；没有就不托管静态资源。 */
   staticDir?: string
   /** 面板触发重启时调用；不传表示当前环境不支持重启。 */
@@ -257,6 +260,18 @@ export function createPanelApp(options: PanelAppOptions): Hono {
     } catch (error) {
       return c.json(
         { error: "models_failed", message: error instanceof Error ? error.message : String(error) },
+        502,
+      )
+    }
+  })
+
+  // 可用工具名：工具档案里的 allow/deny 按这份清单给下拉选项。
+  app.get("/api/tools", async (c) => {
+    try {
+      return c.json({ tools: await options.tools.list() })
+    } catch (error) {
+      return c.json(
+        { error: "tools_failed", message: error instanceof Error ? error.message : String(error) },
         502,
       )
     }

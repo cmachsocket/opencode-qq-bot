@@ -43,6 +43,7 @@ beforeEach(async () => {
         { providerID: "anthropic", id: "claude", name: "Claude", default: false },
       ],
     },
+    tools: { list: async () => ["qq_send_message", "read", "websearch"] },
   })
 })
 
@@ -253,6 +254,7 @@ describe("重启接口", () => {
       controller,
       runtime,
       models: { list: async () => [] },
+      tools: { list: async () => [] },
       onRestart: restarted,
       restartDelayMs: 0,
     })
@@ -275,6 +277,12 @@ describe("其它接口", () => {
     }
     expect(body.models).toHaveLength(2)
     expect(body.models[0]?.default).toBe(true)
+  })
+
+  it("tools 返回当前注册的工具名", async () => {
+    const response = await app.request("/api/tools", { headers: auth })
+    const body = (await response.json()) as { tools: string[] }
+    expect(body.tools).toEqual(["qq_send_message", "read", "websearch"])
   })
 
   it("status 返回运行状态快照", async () => {

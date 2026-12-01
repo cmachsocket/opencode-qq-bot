@@ -26,6 +26,8 @@
   let tone = $state<"ok" | "error">("ok")
   let warnings = $state<string[]>([])
   let errors = $state<Record<string, string>>({})
+  /** 下拉里可选的工具名；读不到就只留手写。 */
+  let toolNames = $state<string[]>([])
 
   /** 正在编辑的配置档名；空串表示新增。 */
   let editing = $state<string | undefined>(undefined)
@@ -52,6 +54,7 @@
 
   onMount(() => {
     void load()
+    void loadToolNames()
   })
 
   /** 读取文件内容。 */
@@ -66,6 +69,15 @@
       fail(cause)
     } finally {
       loading = false
+    }
+  }
+
+  /** 读取可用工具名：读不到就不给下拉，手写照常可用。 */
+  async function loadToolNames(): Promise<void> {
+    try {
+      toolNames = (await api.tools()).tools ?? []
+    } catch {
+      toolNames = []
     }
   }
 
@@ -370,10 +382,12 @@
               id="profile-allow"
               value={allowInput}
               placeholder="工具名或通配符，输入后回车"
+              options={toolNames.length > 0 ? toolNames : undefined}
+              selectLabel="选择 allow 工具"
               onchange={(next) => (allowInput = next)}
             />
             <p class="text-muted-foreground text-xs">
-              命中的工具才可用；写 <code>*</code> 表示全部。
+              命中的工具才可用；可以从下拉里选，也可以手写通配符，写 <code>*</code> 表示全部。
             </p>
             {#if errorFor(`profiles.${nameInput.trim()}.allow`)}
               <p class="text-destructive text-xs">
@@ -387,6 +401,8 @@
               id="profile-deny"
               value={denyInput}
               placeholder="工具名或通配符，输入后回车"
+              options={toolNames.length > 0 ? toolNames : undefined}
+              selectLabel="选择 deny 工具"
               onchange={(next) => (denyInput = next)}
             />
             <p class="text-muted-foreground text-xs">deny 优先于 allow。</p>

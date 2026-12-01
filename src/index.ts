@@ -35,6 +35,7 @@ import type { PanelAuth } from "./panel/auth"
 import { PanelRuntime } from "./panel/runtime"
 import { createModelProvider } from "./panel/models"
 import { PanelServer } from "./panel/server"
+import { createToolNameProvider } from "./panel/tools"
 import { RestartableSetup, type SetupGeneration } from "./restartable"
 import { SendRateLimiter } from "./rate-limit"
 import { startClaimTimer } from "./runtime/claim"
@@ -233,6 +234,7 @@ const initializer = {
       controller,
       runtime: panelRuntime,
       models: createModelProvider(ctx.model),
+      tools: createToolNameProvider(ctx.tool),
       logger,
       ...(carry?.panel ? { auth: carry.panel } : {}),
       ...(restart ? { onRestart: restart } : {}),

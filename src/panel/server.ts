@@ -8,6 +8,7 @@ import { createPanelApp } from "./api"
 import { PanelAuth } from "./auth"
 import type { ModelProvider } from "./models"
 import type { PanelRuntime } from "./runtime"
+import type { ToolNameProvider } from "./tools"
 
 /**
  * 面板的 HTTP 服务。
@@ -23,6 +24,8 @@ export interface PanelServerOptions {
   runtime: PanelRuntime
   /** 可用模型列表。 */
   models: ModelProvider
+  /** 可用工具名。 */
+  tools: ToolNameProvider
   /** 日志器。 */
   logger: Logger
   /** 跨重启复用的面板鉴权；令牌变化时自动换成新的。 */
@@ -156,6 +159,7 @@ export class PanelServer {
       controller: this.options.controller,
       runtime: this.options.runtime,
       models: this.options.models,
+      tools: this.options.tools,
       ...(existsSync(panelStaticDir()) ? { staticDir: panelStaticDir() } : {}),
       ...(this.options.onRestart ? { onRestart: this.options.onRestart } : {}),
       ...(this.options.restartDelayMs !== undefined

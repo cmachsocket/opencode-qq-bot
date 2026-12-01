@@ -1,7 +1,18 @@
 import { render, screen, waitFor, within } from "@testing-library/svelte"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import ToolProfilesPage from "../../web/src/routes/ToolProfilesPage.svelte"
-import { stubFetch } from "./helpers"
+import { stubFetch, type FakeResponse, type RecordedRequest } from "./helpers"
+
+/** 面板接口给出的工具名：allow/deny 下拉的选项。 */
+const TOOL_NAMES = ["qq_send_message", "read", "websearch", "qq_send_image"]
+
+/** 页面同时读工具名接口：先答 /api/tools，其余交给用例。 */
+function stubPage(handler: (request: RecordedRequest) => FakeResponse): RecordedRequest[] {
+  return stubFetch((request) => {
+    if (request.url === "/api/tools") return { body: { tools: TOOL_NAMES } }
+    return handler(request)
+  })
+}
 
 /** 一个工具配置文件的接口返回。 */
 function documentResponse(overrides: Record<string, unknown> = {}) {
@@ -41,13 +52,31 @@ function addTag(input: HTMLInputElement, tag: string): void {
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
 }
 
+/** 打开下拉并选中一项：bits-ui 在 pointerup 时选中，不是 click。 */
+async function pick(trigger: HTMLElement, value: string): Promise<void> {
+  trigger.dispatchEvent(
+    new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
+  )
+  const option = await waitFor(() => {
+    const found = document.querySelector(`[role="option"][data-value="${value}"]`)
+    if (!found) throw new Error(`下拉里没有 ${value}`)
+    return found as HTMLElement
+  })
+  option.dispatchEvent(
+    new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
+  )
+  option.dispatchEvent(
+    new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }),
+  )
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
 describe("工具档案页", () => {
   it("列出配置档，并标出内置档", async () => {
-    stubFetch(() => ({ body: documentResponse() }))
+    stubPage(() => ({ body: documentResponse() }))
     render(ToolProfilesPage, { props: {} })
     await waitFor(() => expect(rowOf("readonly")).toBeTruthy())
     const row = rowOf("readonly")
@@ -59,7 +88,7 @@ describe("工具档案页", () => {
   })
 
   it("新增配置档时提交名字与工具列表", async () => {
-    const requests = stubFetch((request) => {
+    const requests = stubPage((request) => {
       if (request.method === "PUT") return { body: { ok: true, document: documentResponse() } }
       return { body: documentResponse() }
     })
@@ -82,8 +111,35 @@ describe("工具档案页", () => {
     })
   })
 
+  it("allow 与 deny 都能从工具下拉里选", async () => {
+    const requests = stubPage((request) => {
+      if (request.method === "PUT") return { body: { ok: true, document: documentResponse() } }
+      return { body: documentResponse() }
+    })
+    render(ToolProfilesPage, { props: {} })
+    await waitFor(() => expect(rowOf("readonly")).toBeTruthy())
+    screen.getByText("新增配置档").click()
+    await waitFor(() => expect(screen.getByLabelText("档名")).toBeTruthy())
+
+    const name = screen.getByLabelText("档名") as HTMLInputElement
+    name.value = "custom"
+    name.dispatchEvent(new Event("input", { bubbles: true }))
+
+    // 两个列表各有一个下拉：选项来自 /api/tools。
+    expect(screen.getByLabelText("选择 deny 工具")).toBeTruthy()
+    await pick(screen.getByLabelText("选择 allow 工具"), "qq_send_message")
+    await waitFor(() => expect(screen.getByLabelText("删除 qq_send_message")).toBeTruthy())
+
+    screen.getByText("保存").click()
+    await waitFor(() => expect(requests.some((item) => item.method === "PUT")).toBe(true))
+    const put = requests.find((item) => item.method === "PUT")
+    expect(put?.body).toMatchObject({
+      profiles: { custom: { allow: ["qq_send_message"] } },
+    })
+  })
+
   it("删掉一个配置档时只提交档位删除", async () => {
-    const requests = stubFetch((request) => {
+    const requests = stubPage((request) => {
       if (request.method === "PUT") return { body: { ok: true, document: documentResponse() } }
       return { body: documentResponse() }
     })
@@ -96,7 +152,7 @@ describe("工具档案页", () => {
   })
 
   it("服务端说校验不通过时把原因就地显示出来", async () => {
-    stubFetch((request) => {
+    stubPage((request) => {
       if (request.method === "PUT") {
         return {
           status: 400,
@@ -120,7 +176,7 @@ describe("工具档案页", () => {
   })
 
   it("保存成功后给出可见的提示", async () => {
-    stubFetch((request) => {
+    stubPage((request) => {
       if (request.method === "PUT") {
         return {
           body: {

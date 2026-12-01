@@ -192,6 +192,12 @@ export interface DocumentSaveResponse<T extends DocumentResponse = DocumentRespo
   document: T
 }
 
+/** 可用工具名的接口返回。 */
+export interface ToolsResponse {
+  /** 当前注册的工具名。 */
+  tools: string[]
+}
+
 /** 可用模型。 */
 export interface ModelInfo {
   /** provider id。 */

@@ -48,6 +48,7 @@ function createServer(port: number, retry?: { times: number; intervalMs: number 
     controller,
     runtime,
     models: { list: async () => [] },
+    tools: { list: async () => [] },
     logger,
     ...(retry ? { retry } : {}),
   })
@@ -189,6 +190,7 @@ describe("面板服务的生命周期", () => {
       controller,
       runtime,
       models: { list: async () => [] },
+      tools: { list: async () => [] },
       logger,
       auth: first.sessions,
     })
@@ -209,6 +211,7 @@ describe("面板服务的生命周期", () => {
       controller,
       runtime,
       models: { list: async () => [] },
+      tools: { list: async () => [] },
       logger,
       onRestart: restarted,
       restartDelayMs: 0,

@@ -8,6 +8,7 @@ import type {
   SaveResponse,
   SchemaResponse,
   Status,
+  ToolsResponse,
 } from "./types"
 
 /**
@@ -124,6 +125,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(patch),
     })
+  },
+  /** 可用工具名：工具档案的 allow/deny 下拉选项。 */
+  tools(): Promise<ToolsResponse> {
+    return request<ToolsResponse>("/api/tools")
   },
 }
 
