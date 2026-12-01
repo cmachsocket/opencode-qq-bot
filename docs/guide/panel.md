@@ -298,6 +298,9 @@ export type FieldType =
 | PUT  | `/api/chat-overrides` | 提交会话覆盖的稀疏改动                             |
 | GET  | `/api/tool-profiles`  | 工具配置文件的生效值、文件值与告警                 |
 | PUT  | `/api/tool-profiles`  | 提交工具配置的稀疏改动                             |
+| GET  | `/api/user-md`        | 各聊天的用户档案状态与正文                         |
+| GET  | `/api/user-md/file`   | 下载某个聊天的档案原文                             |
+| PUT  | `/api/user-md`        | 上传某个聊天的用户档案（整份覆盖）                 |
 | GET  | `/api/models`         | 可用模型列表（`model` 字段的候选项）               |
 | GET  | `/api/status`         | 运行状态快照                                       |
 | POST | `/api/restart`        | 就地重启插件：重新读取配置并初始化                 |
@@ -361,6 +364,36 @@ export type FieldType =
 - 写盘与 `config.json` 同规则：先备份 `.bak`，再原子写，文件 `0600`、目录 `0700`；写入前会拿文件锁串行化「读—改—写」，文件里的其他顶层键原样保留。
 - 这两个文件都是热加载的（运行时按 mtime 重新读），保存后立即在下一条消息 / 下一次工具调用前生效，接口返回 `restartRequired: false` 与生效时机说明；运行时没有加载这两个文件时才会提示需重启。
 
+### 用户档案
+
+用户档案 `USER.md` 按聊天隔离，住在 `chats/<kind>-<id>/USER.md`，不属于配置文档，所以单独两个接口。
+
+`GET /api/user-md` 列出每个聊天的档案状态：
+
+```jsonc
+{
+  "chats": [
+    {
+      "chat": "group:100", // 聊天键
+      "path": "/…/chats/group-100/USER.md",
+      "exists": true,
+      "bytes": 12,
+      "admitted": true, // 这个聊天当前是否放行
+      "content": "称呼：老王", // 已存在时给出正文，命中已知凭证的部分被掩码
+    },
+  ],
+}
+```
+
+- 列表 = 当前准入放行的聊天 + 磁盘上已经写好档案的聊天；没放行但有档案的聊天照样列出，只标 `admitted: false`。
+- `PUT /api/user-md` 请求体 `{"chat": "group:100", "content": "称呼：老王"}`：整份覆盖那一个聊天的 `USER.md`，不合并、不追加。
+- 写入的对象必须**已经放行**，否则返回 400（`fields[].path` 为 `chat`）并说明原因；内容为空、不是字符串或超过 64 KiB 时也返回 400（`fields[].path` 为 `content`）。
+- 放行范围枚举不出来时（某一类聊天「名单为空就全放行」），面板可以手填聊天键上传：校验规则一样，判定以运行时为准。
+- 写盘与配置文件同规则：先备份 `.bak`，再原子写，文件 `0600`、目录 `0700`。
+- 生效时机：新会话开始时照常注入档案；进行中的会话用 `qq_read_user_md` 就能读到最新内容。
+
+`GET /api/user-md/file?chat=group:100` 下载档案原文：响应带 `Content-Disposition: attachment; filename="group-100-USER.md"`，没有掩码——主人下载的是自己写的文件。聊天键不合法返回 400，档案不存在返回 404。
+
 ## 状态面板
 
 状态快照由 `collectStatus()` 统一采集，`/api/status` 与 SSE 共用同一份实现。
@@ -416,6 +449,7 @@ export type FieldType =
 - 配置页：左侧分组导航（`napcat`、`access`、`proactive`、`wake`、`reply`、`trace`、`reminder`、`keepAlive`、`history`、`rateLimit`、`sensitive`、`events`、`log`、`media`、`diary`、`panel`），右侧渲染当前分组的表单；每字段一行显示「当前值 / 来源（文件或默认）/ 说明」。
 - 会话覆盖页：列出 `chat-overrides.json` 里的每个聊天键（`group:100` / `private:200`）与它的覆盖项，可新增、修改、删除；可编辑字段严格等于后端 `ChatOverride` 的十三个字段（`wake`、`wake.prefixes`、`wake.ignorePrefixes`、`proactive.enabled`、`diary.enabled`、`proactive.startProbability`、`collect.privateMs`、`collect.groupMs`、`profile`、`agent`、`model`、`soulPath`、`soulName`），不多不少。新增与修改分开：新增只提交真正填了的字段，不会把同名已有记录清空。`profile` 是下拉框，候选项取自 `tool-profiles.json` 里的配置档名。
 - 会话覆盖的对象就是准入放行的聊天：页面先列出当前放行的聊天（`access` 里明确放行的），点「新增覆盖」直接填好聊天键；还没放行的条目原样留在表里，只标一个「未放行」，不会被清理，等这个聊天被放行时自然生效。
+- 会话覆盖页底部还有一段「用户档案（USER.md）」：每个聊天一行，写好的档案可以下载原文，也可以选一个本地文件整份上传；没放行的聊天不给上传（输入框是灰的），已经写好档案的聊天照样列出来。放行范围枚举不出来时，填聊天键再选文件就能上传到指定聊天。
 - 工具档案页：编辑 `tool-profiles.json` 的默认配置档与各档的 `allow` / `deny` 工具模式列表；内置档（`chat`、`readonly`、`proactive`、`admin`）标出来且不可删。删除一个档时会顺带解掉默认档；会话覆盖里引用了这个档的聊天需要自行调整。
 - 两个新页的下拉框都有「跟随默认」一项，可以选回全局默认（唤醒方式、默认工具档）；主动说话与日记是开关，留空即不参与、不生成。
 - 状态页：连接概览卡片、会话表、限流用量条、追踪时间线、日记卡片、当前 agent（只读，来自 `opencode.json`）。
@@ -448,6 +482,7 @@ export type FieldType =
 - 手动配置的令牌短于 16 个字符时输出告警，不阻断启动。
 - 浏览器侧用 `HttpOnly` + `SameSite=Strict` 的会话 Cookie，写接口校验 Origin（`hono/csrf`）；带 Cookie 的写请求缺少 `Origin` 头会被拒绝。
 - `config.json` 权限 `0600`，目录 `0700`；NapCat 令牌以明文存放，这是取消环境变量后的必然结果，面板全程掩码、接口不回显。
+- 上传用户档案写的是 `chats/<kind>-<id>/USER.md`：只给**已经放行**的聊天写，文件 `0600`、目录 `0700`，正文里命中已知凭证的部分在面板里不回显。
 - 静态资源带 CSP 响应头（`hono/secure-headers`）；写接口只接受 JSON 请求体。
 
 ## 影响面
@@ -538,6 +573,10 @@ web/                     Svelte 单页应用（独立 package.json）
   写盘同样是「先备份 `.bak`、再原子写、文件 `0600`、目录 `0700`」。
   文件路径由 `resolveChatOverridesPath` 与 `resolveToolProfilesPath` 解析，与 `src/index.ts` 启动时用的是同一套逻辑。
   值里命中已知凭证的字段不回显，只在 `masked` 里给出字段路径。
+- 用户档案：`src/panel/user-md.ts` 负责列档案、上传档案与读档案原文，路径复用 `src/user/store.ts` 的
+  `userMdPath`（与工具读的是同一个文件），写盘走 `src/fs/atomic.ts`（先备份 `.bak`、再原子写、
+  文件 `0600`、目录 `0700`）。写入前用 `isTargetAllowed` 判定准入放行，正文里的已知凭证按
+  `maskKnownSecrets` 掩码后才回显；下载走原文，不掩码。
 - 热更新：`src/config/live.ts` 的 `applyPatch` 只改叶子值并保持中间对象引用，
   `restartRequired` 由注册表的 `hot` 决定；面板保存与文件监听共用同一条解析路径。
 - HTTP：`src/panel/server.ts` 用 `@hono/node-server` 的 `createAdaptorServer` 启动，
@@ -562,7 +601,10 @@ web/                     Svelte 单页应用（独立 package.json）
 | `GET`  | `/api/chat-overrides` | 会话覆盖文件的生效值、文件值、告警、掩码字段与当前放行的聊天         |
 | `PUT`  | `/api/chat-overrides` | 提交稀疏改动；字段写错只忽略该项并告警，结构问题返回 `fields[].path` |
 | `GET`  | `/api/tool-profiles`  | 工具配置文件的生效值、文件值、告警与掩码字段                         |
-| `PUT`  | `/api/tool-profiles`  | 提交稀疏改动；档名或聊天键不合法时返回 `fields[].path`               |     | `GET` | `/api/models` | OpenCode 可用模型与默认模型标记 |
+| `PUT`  | `/api/tool-profiles`  | 提交稀疏改动；档名或聊天键不合法时返回 `fields[].path`               |
+| `GET`  | `/api/user-md`        | 各聊天的档案状态与正文（命中已知凭证的部分被掩码）                   |
+| `GET`  | `/api/user-md/file`   | 下载档案原文（带 `Content-Disposition`，不掩码）                     |
+| `PUT`  | `/api/user-md`        | 上传档案；聊天没放行或内容不合法时返回 `fields[].path`               |     | `GET` | `/api/models` | OpenCode 可用模型与默认模型标记 |
 | `GET`  | `/api/status`         | 运行状态快照                                                         |
 | `POST` | `/api/restart`        | 就地重启：先返回 202，再重新读取配置并初始化                         |
 | `GET`  | `/api/logs`           | 环形缓冲尾部，支持 `limit` 与 `level`                                |
@@ -579,7 +621,7 @@ web/                     Svelte 单页应用（独立 package.json）
 - 表单由 `/api/config/schema` 驱动：字段名、分组、控件类型、枚举候选、数值范围与
   敏感字段全部来自注册表，前端不写死字段名；提交后由后端校验，逐字段原因回给前端标红。
 - 页面：配置（分组表单、搜索、待保存标记、需重启提示）、会话覆盖（聊天键列表与十三个可编辑字段、
-  新增/修改/删除）、工具档案（默认档、档的增删、聊天映射的增删改）、
+  新增/修改/删除、用户档案上传）、工具档案（默认档、档的增删、聊天映射的增删改）、
   状态（连接、会话、限流、日记、策略）、
   日志（环形缓冲、级别过滤、搜索、暂停与自动滚动）、追踪（最近节点与属性）。
 - 两个独立文件的页面复用现有组件（`Card` / `Table` / `Input` / `Select` / `TagInput`），不引入新的 UI 库；
@@ -601,8 +643,10 @@ web/                     Svelte 单页应用（独立 package.json）
 - `tests/` 覆盖注册表一致性、配置文件读写与原子写、热更新与重启字段划分、鉴权与 CSRF、
   各接口、状态快照、日志环形缓冲与脱敏；
   `tests/panel-documents.test.ts` 另覆盖两个独立文件接口的未授权、校验失败、
-  落盘内容与权限、备份、聊天键与档名校验与热加载生效。
+  落盘内容与权限、备份、聊天键与档名校验与热加载生效；
+  `tests/panel-user-md.test.ts` 覆盖档案上传的未授权、准入放行、落盘内容与权限与掩码。
 - `tests/web/` 是 vitest 的 jsdom 工程（`vitest.config.ts` 的 `web` project），
   用 @testing-library/svelte 直接挂载两个新页面，验证列表渲染、保存请求体、
-  删除动作、服务端字段错误就地提示与保存提示文案；`tests/panel-web.test.ts` 另外做源码级断言
+  删除动作、服务端字段错误就地提示与保存提示文案，以及档案上传的请求体与失败提示；
+  `tests/panel-web.test.ts` 另外做源码级断言
   （页面不引入 ajv、不在前端复制校验规则）。
