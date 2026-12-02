@@ -33,14 +33,18 @@ export interface UserMdView {
   bytes: number
   /** 这个聊天当前是否放行。 */
   admitted: boolean
-  /** 档案正文；命中已知凭证时已掩码。 */
+  /** 档案正文；命中已知凭证时已掩码。没放行或正文过大时没有这一项。 */
   content?: string
+  /** 正文超过上限，列表里没有正文：手写的大档案不整份读进内存。 */
+  oversized?: boolean
 }
 
 /** 用户档案列表。 */
 export interface UserMdListView {
   /** 每个聊天一条。 */
   chats: UserMdView[]
+  /** 上传时接受的最大字节数，页面按它提前拦下过大的文件。 */
+  maxBytes: number
 }
 
 /** 上传档案的结果。 */
@@ -55,6 +59,8 @@ export interface UserMdSaveResult {
   note: string
   /** 保存后的档案列表。 */
   chats: UserMdView[]
+  /** 上传时接受的最大字节数。 */
+  maxBytes: number
 }
 
 /** 档案路径：`<home>/chats/<kind>-<id>/USER.md`。 */
@@ -112,6 +118,7 @@ async function chatsWithArchive(runtime: PanelRuntime): Promise<ChatTarget[]> {
  *
  * 名单里是当前放行的聊天，另有磁盘上已经写了档案的聊天：
  * 后者可能还没放行，页面标出来，档案本身不动。
+ * 正文只给放行的聊天看：没放行的档案只报元信息。
  */
 export async function listUserMd(runtime: PanelRuntime): Promise<UserMdListView> {
   const secrets = knownSecrets(runtime.config)
@@ -137,13 +144,18 @@ export async function listUserMd(runtime: PanelRuntime): Promise<UserMdListView>
       bytes: info?.size ?? 0,
       admitted: isTargetAllowed(runtime.config.access, target, runtime.config.ownerQQ),
     }
-    if (exists) {
-      const text = await readFile(path, "utf8").catch(() => undefined)
-      if (text !== undefined) view.content = maskKnownSecrets(text, secrets)
+    if (exists && view.admitted) {
+      if ((info?.size ?? 0) > MAX_USER_MD_BYTES) {
+        // 手写的大档案不整份读进内存：列表只给元信息。
+        view.oversized = true
+      } else {
+        const text = await readFile(path, "utf8").catch(() => undefined)
+        if (text !== undefined) view.content = maskKnownSecrets(text, secrets)
+      }
     }
     chats.push(view)
   }
-  return { chats }
+  return { chats, maxBytes: MAX_USER_MD_BYTES }
 }
 
 /**
@@ -200,6 +212,7 @@ export async function saveUserMd(
       bytes,
       note: "已保存档案：新会话开始时会带上它，进行中的会话可以用 qq_read_user_md 读取。",
       chats: list.chats,
+      maxBytes: MAX_USER_MD_BYTES,
     },
   }
 }

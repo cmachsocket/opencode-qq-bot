@@ -97,20 +97,44 @@ describe("ConfigStore", () => {
 })
 
 describe("ConfigController", () => {
-  it("配置文件不存在时生成一份默认配置并落盘", async () => {
+  it("配置文件不存在时生成一份最小模板并落盘", async () => {
     const store = new ConfigStore(path, logger)
     const warnings: string[] = []
     const controller = new ConfigController({ store, logger, warn: (m) => warnings.push(m) })
     const config = await controller.load()
     expect(config.napcat.url).toBe("ws://127.0.0.1:3001")
     const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>
-    expect(saved).toMatchObject({
-      napcat: { url: "ws://127.0.0.1:3001" },
-      panel: { enabled: true },
-    })
+    // 只有主人要填的那几项进文件：其余字段跟随默认值。
+    expect(saved.ownerQQ).toBeNull()
+    expect(saved.napcat).toEqual({ url: "ws://127.0.0.1:3001" })
+    expect(saved.access).toEqual({ allow: { groups: [], users: [] } })
+    expect(saved.diary).toBeUndefined()
+    expect(saved.proactive).toBeUndefined()
+    // 面板令牌是唯一被补进文件的东西：它得留在文件里，重启后不变。
+    expect(saved.panel).toEqual({ token: expect.any(String), tokenRevoked: false })
     const info = await stat(path)
     expect(info.mode & 0o777).toBe(0o600)
     expect(warnings.some((message) => message.includes("已生成默认配置"))).toBe(true)
+  })
+
+  it("启动时把文件里与默认值相同的项删掉", async () => {
+    const store = new ConfigStore(path, logger)
+    await store.write({
+      napcat: { url: "ws://127.0.0.1:3001" },
+      ownerQQ: 123456,
+      panel: { enabled: true, port: 7391 },
+      diary: { enabled: true },
+    })
+    const controller = new ConfigController({ store, logger })
+    const config = await controller.load()
+    // 与默认值相同的多余项被清掉：改了默认值之后已经装好的机器也会跟着变。
+    expect(config.panel.enabled).toBe(true)
+    expect(config.diary.enabled).toBe(true)
+    const saved = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>
+    expect((saved.panel as Record<string, unknown>).enabled).toBeUndefined()
+    expect((saved.panel as Record<string, unknown>).port).toBeUndefined()
+    expect(saved.diary).toBeUndefined()
+    expect(saved.ownerQQ).toBe(123456)
   })
 
   it("已存在的配置文件不会被生成的内容覆盖", async () => {

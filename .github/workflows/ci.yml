@@ -63,5 +63,7 @@ jobs:
       - name: 测试
         run: bun run test
 
+      # tar 7 的 9 条通告已记录在 docs/reference/known-issues.md：tar 8 是破坏性重写，
+      # pacote 还在用 v7 的 tar.x 流式接口，强行覆盖会打断 npm 安装链路。
       - name: 依赖漏洞扫描（只查运行时依赖，高危及以上）
-        run: bun audit --production --audit-level=high
+        run: bun run audit:prod

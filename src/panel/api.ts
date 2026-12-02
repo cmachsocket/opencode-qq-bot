@@ -6,6 +6,7 @@ import { getCookie, setCookie } from "hono/cookie"
 import { csrf } from "hono/csrf"
 import { secureHeaders } from "hono/secure-headers"
 import { streamSSE } from "hono/streaming"
+import { isTargetAllowed } from "../access"
 import { parseTargetKey } from "../chat"
 import type { ConfigController } from "../config/live"
 import { CONFIG_FIELDS, CONFIG_GROUPS } from "../config/fields"
@@ -272,6 +273,13 @@ export function createPanelApp(options: PanelAppOptions): Hono {
           fields: [{ path: "chat", message: "聊天键必须是 group:<群号> 或 private:<账号>" }],
         },
         400,
+      )
+    }
+    // 和上传一样只认已放行的聊天：写不进去的聊天也读不出来。
+    if (!isTargetAllowed(runtime.config.access, target, runtime.config.ownerQQ)) {
+      return c.json(
+        { error: "forbidden", message: "这个聊天还没放行：先在准入名单里放行，再下载档案" },
+        403,
       )
     }
     const text = await readUserMdText(runtime, target)

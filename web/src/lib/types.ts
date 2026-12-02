@@ -190,14 +190,18 @@ export interface UserMdView {
   bytes: number
   /** 这个聊天当前是否放行。 */
   admitted: boolean
-  /** 档案正文；命中已知凭证时已掩码。 */
+  /** 档案正文；命中已知凭证时已掩码。没放行或超限时不返回。 */
   content?: string
+  /** 档案超过大小上限：正文不回传。 */
+  oversized?: boolean
 }
 
 /** 用户档案列表的接口返回。 */
 export interface UserMdListResponse {
   /** 每个聊天一条。 */
   chats: UserMdView[]
+  /** 单份档案的大小上限（字节）。 */
+  maxBytes: number
 }
 
 /** 上传用户档案的接口返回。 */
@@ -214,6 +218,8 @@ export interface UserMdSaveResponse {
   note: string
   /** 保存后的档案列表。 */
   chats: UserMdView[]
+  /** 上传时接受的最大字节数。 */
+  maxBytes: number
 }
 
 /** 保存独立配置文件的返回。 */

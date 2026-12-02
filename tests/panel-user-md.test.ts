@@ -70,6 +70,7 @@ interface ArchiveView {
   bytes: number
   admitted: boolean
   content?: string
+  oversized?: boolean
 }
 
 async function list(): Promise<ArchiveView[]> {
@@ -102,14 +103,29 @@ describe("用户档案列表", () => {
     expect(chats.every((item) => !item.exists)).toBe(true)
   })
 
-  it("磁盘上已经写好的档案原样列出，没放行的只标出来", async () => {
+  it("磁盘上已经写好的档案原样列出，没放行的只标出来、不给正文", async () => {
     await mkdir(join(root, "chats", "group-999"), { recursive: true })
     await writeFile(join(root, "chats", "group-999", "USER.md"), "手写的档案", "utf8")
     const chats = await list()
     const parked = chats.find((item) => item.chat === "group:999")
     expect(parked?.exists).toBe(true)
     expect(parked?.admitted).toBe(false)
-    expect(parked?.content).toBe("手写的档案")
+    // 没放行的聊天只报元信息：正文不给。
+    expect(parked?.content).toBeUndefined()
+  })
+
+  it("过大的档案只报元信息，不回传正文", async () => {
+    await mkdir(join(root, "chats", "group-100"), { recursive: true })
+    await writeFile(join(root, "chats", "group-100", "USER.md"), "字".repeat(64 * 1024 + 1), "utf8")
+    const item = (await list()).find((entry) => entry.chat === "group:100")
+    expect(item?.oversized).toBe(true)
+    expect(item?.content).toBeUndefined()
+  })
+
+  it("列表里带上单份档案的上限", async () => {
+    const response = await app.request("/api/user-md", { headers: auth })
+    const body = (await response.json()) as { maxBytes: number }
+    expect(body.maxBytes).toBe(64 * 1024)
   })
 
   it("档案里的已知凭证不回显", async () => {
@@ -155,6 +171,16 @@ describe("下载用户档案", () => {
   it("未授权时不给出档案", async () => {
     const response = await app.request("/api/user-md/file?chat=group:100")
     expect(response.status).toBe(401)
+  })
+
+  it("没放行的聊天不给下载", async () => {
+    await mkdir(join(root, "chats", "group-999"), { recursive: true })
+    await writeFile(join(root, "chats", "group-999", "USER.md"), "手写的档案", "utf8")
+    const response = await app.request("/api/user-md/file?chat=group:999", { headers: auth })
+    expect(response.status).toBe(403)
+    const body = (await response.json()) as { error: string; message: string }
+    expect(body.error).toBe("forbidden")
+    expect(body.message).toContain("还没放行")
   })
 })
 

@@ -121,20 +121,29 @@
   async function loadArchives(): Promise<void> {
     try {
       const result = await api.userMd()
-      archives = { chats: result.chats ?? [] }
+      archives = { chats: result.chats ?? [], maxBytes: result.maxBytes }
     } catch {
-      archives = { chats: [] }
+      archives = undefined
     }
   }
 
-  /** 读一个本地文件的内容。 */
-  function readFileText(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result ?? ""))
-      reader.onerror = () => reject(new Error("读取文件失败"))
-      reader.readAsText(file)
-    })
+  /**
+   * 读一个本地文件的内容。
+   *
+   * 档案必须是 UTF-8 文本：按 UTF-8 严格解码，遇到非法字节直接报错，
+   * 不然上传上去的是一份被替换字符污染过的文件。
+   */
+  async function readFileText(file: File): Promise<string> {
+    const limit = archives?.maxBytes
+    if (limit !== undefined && file.size > limit) {
+      throw new Error(`档案太大：最多 ${Math.floor(limit / 1024)} KiB`)
+    }
+    const buffer = await file.arrayBuffer()
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer)
+    } catch {
+      throw new Error("档案必须是 UTF-8 文本")
+    }
   }
 
   /** 上传一份档案：整份覆盖。 */
@@ -142,7 +151,7 @@
     busy = true
     try {
       const result = await api.saveUserMd(chat, content)
-      archives = { chats: result.chats ?? [] }
+      archives = { chats: result.chats ?? [], maxBytes: result.maxBytes }
       tone = "ok"
       message = `已上传 ${chat} 的 USER.md（${result.bytes} 字节）。${result.note}`
     } catch (cause) {
@@ -159,9 +168,11 @@
     if (!file) return
     try {
       await sendArchive(chat, await readFileText(file))
-      input.value = ""
     } catch (cause) {
       fail(cause)
+    } finally {
+      // 失败也要清空：不然重新选同一个文件不会再触发 change，没法重试。
+      input.value = ""
     }
   }
 
@@ -173,10 +184,11 @@
     if (!file || !chat) return
     try {
       await sendArchive(chat, await readFileText(file))
-      input.value = ""
       archiveKey = ""
     } catch (cause) {
       fail(cause)
+    } finally {
+      input.value = ""
     }
   }
 
@@ -478,7 +490,7 @@
     <section class="space-y-3 rounded-lg border p-4">
       <h2 class="text-sm font-semibold">聊天覆盖</h2>
       <p class="text-muted-foreground text-xs">
-        会话覆盖只对准入放行的聊天生效；还没放行的条目原样留着，等这个聊天放行时自然生效。
+        会话覆盖只对准入放行的聊天生效：没放行的聊天改不了覆盖，已经写好的条目原样留着，等这个聊天放行时自然生效。
       </p>
       {#if Object.keys(chats).length === 0}
         <p class="text-muted-foreground text-sm">还没有任何覆盖，全部按默认行为走。</p>
@@ -537,7 +549,13 @@
                 </Table.Cell>
                 <Table.Cell>
                   <div class="flex items-center gap-1">
-                    <Button variant="ghost" size="sm" onclick={() => edit(key)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={notAdmitted(key)}
+                      title={notAdmitted(key) ? "这个聊天还没放行，放行后才能改覆盖" : ""}
+                      onclick={() => edit(key)}
+                    >
                       <Pencil class="size-4" />
                       编辑
                     </Button>
@@ -696,8 +714,7 @@
       <h2 class="text-sm font-semibold">用户档案（USER.md）</h2>
       <p class="text-muted-foreground text-xs">
         每个聊天一份档案，写在 chats/&lt;kind&gt;-&lt;id&gt;/USER.md：上传的文件整份覆盖它，模型只读不改。
-        没放行的聊天不能上传，已经写好的档案原样留着，等这个聊天放行时自然生效。
-        已经写好的档案可以下载原文。
+        没放行的聊天不能上传，也不能下载，已经写好的档案原样留着，等这个聊天放行时自然生效。
       </p>
       <div class="flex flex-wrap items-end gap-2">
         <div class="space-y-1.5">
@@ -753,12 +770,14 @@
                       <summary class="cursor-pointer">查看内容</summary>
                       <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap">{item.content}</pre>
                     </details>
+                  {:else if item.oversized}
+                    过大，不回传正文
                   {:else}
                     -
                   {/if}
                 </Table.Cell>
                 <Table.Cell>
-                  {#if item.exists}
+                  {#if item.exists && item.admitted}
                     <a
                       class="text-primary inline-flex items-center gap-1 text-xs underline"
                       href={`/api/user-md/file?chat=${encodeURIComponent(item.chat)}`}

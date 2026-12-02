@@ -489,12 +489,23 @@ export class SessionManager {
     private readonly canWrite?: () => boolean,
   ) {}
 
-  /** 每个聊天的会话各自落在自己的工作目录里。 */
-  /** 聊天目录是会话的工作目录，创建会话之前必须先落到磁盘上。 */
+  /**
+   * 聊天目录是会话的工作目录，创建会话之前必须先落到磁盘上。
+   *
+   * 目录建过一次就不再重复建：消息热路径上不再有文件系统调用，
+   * 只有这个聊天第一次用到时才落一次盘。
+   */
   private ensureChatDirectory(target: ChatTarget): void {
-    mkdirSync(this.locationFor(target).directory as string, { recursive: true, mode: 0o700 })
+    const directory = this.locationFor(target).directory
+    if (this.ensuredDirectories.has(directory)) return
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    this.ensuredDirectories.add(directory)
   }
 
+  /** 已经建好的聊天目录。 */
+  private readonly ensuredDirectories = new Set<string>()
+
+  /** 每个聊天的会话各自落在自己的工作目录里。 */
   private locationFor(target: ChatTarget): Location.PublicRef {
     const { directory } = chatWorkspace(this.home.directory, target)
     // 目录由聊天目标拼出来，这里只是把字符串还原成品牌类型。
@@ -2187,7 +2198,7 @@ export class SessionManager {
       }
     }
 
-    const created = await this.ctx.session.create({
+    const createOptions = {
       title: targetSessionTitle(target),
       location: this.locationFor(target),
       ...(agent ? { agent } : {}),
@@ -2196,7 +2207,16 @@ export class SessionManager {
         qqTargetKind: target.kind,
         qqTargetId: target.id,
       },
-    })
+    }
+    let created: Awaited<ReturnType<typeof this.ctx.session.create>>
+    try {
+      created = await this.ctx.session.create(createOptions)
+    } catch {
+      // 聊天目录可能在运行期间被手工删掉：补建一次再试。
+      this.ensuredDirectories.delete(createOptions.location.directory)
+      this.ensureChatDirectory(target)
+      created = await this.ctx.session.create(createOptions)
+    }
     if (!this.bindSession(state, created.id)) {
       this.logger.error(`${label} 新建会话 ${created.id} 已被其他目标占用`)
       await this.ctx.session.remove({ sessionID: created.id }).catch((error: unknown) => {

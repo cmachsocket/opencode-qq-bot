@@ -22,13 +22,14 @@ function documentResponse(overrides: Record<string, unknown> = {}) {
     },
     warnings: [],
     masked: [],
+    admitted: { keys: [], allowAll: true },
     ...overrides,
   }
 }
 
 /** 用户档案列表的接口返回。 */
 function archiveResponse(chats: Array<Record<string, unknown>> = []) {
-  return { chats }
+  return { chats, maxBytes: 64 * 1024 }
 }
 
 /** 找到某个聊天键所在的表格行。 */
@@ -173,6 +174,20 @@ describe("会话覆盖页", () => {
     expect(within(row).getByText("未放行")).toBeTruthy()
   })
 
+  it("没放行的聊天改不了覆盖，但还能删掉旧条目", async () => {
+    stubFetch(() => ({
+      body: documentResponse({ admitted: { keys: ["group:100"], allowAll: false } }),
+    }))
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getAllByText("group:100").length).toBeGreaterThan(0))
+    const row = rowOf("private:200")
+    const edit = within(row).getByText("编辑").closest("button") as HTMLButtonElement
+    expect(edit.disabled).toBe(true)
+    // 删除不受放行限制：没放行的旧条目要能清理掉。
+    const remove = within(row).getByText("删除").closest("button") as HTMLButtonElement
+    expect(remove.disabled).toBe(false)
+  })
+
   it("从放行列表里新建覆盖时预填聊天键", async () => {
     stubFetch(() => ({
       body: documentResponse({ admitted: { keys: ["group:300"], allowAll: false } }),
@@ -236,7 +251,7 @@ describe("会话覆盖页", () => {
 })
 
 describe("用户档案上传", () => {
-  it("列出各聊天的档案状态，没放行的聊天不给上传", async () => {
+  it("列出各聊天的档案状态，没放行的聊天不给上传也不给正文", async () => {
     stubFetch((request) => {
       if (request.url === "/api/user-md") {
         return {
@@ -255,7 +270,6 @@ describe("用户档案上传", () => {
               exists: true,
               bytes: 6,
               admitted: false,
-              content: "先放着",
             },
           ]),
         }
@@ -265,9 +279,33 @@ describe("用户档案上传", () => {
     render(ChatOverridesPage, { props: {} })
     await waitFor(() => expect(screen.getByLabelText("上传 group:100 的 USER.md")).toBeTruthy())
     expect(screen.getByText("称呼：老王")).toBeTruthy()
-    expect(screen.getByText("先放着")).toBeTruthy()
     const parked = screen.getByLabelText("上传 group:999 的 USER.md") as HTMLInputElement
     expect(parked.disabled).toBe(true)
+    // 没放行的聊天不给正文，也不给下载入口。
+    expect(screen.queryByText("先放着")).toBeNull()
+    expect(screen.queryByLabelText("下载 group:999 的 USER.md")).toBeNull()
+  })
+
+  it("过大的档案只报元信息", async () => {
+    stubFetch((request) => {
+      if (request.url === "/api/user-md") {
+        return {
+          body: archiveResponse([
+            {
+              chat: "group:100",
+              path: "/workspace/chats/group-100/USER.md",
+              exists: true,
+              bytes: 102400,
+              admitted: true,
+              oversized: true,
+            },
+          ]),
+        }
+      }
+      return { body: documentResponse() }
+    })
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByText("过大，不回传正文")).toBeTruthy())
   })
 
   it("选中文件后整份上传这个聊天的档案", async () => {
@@ -398,6 +436,112 @@ describe("用户档案上传", () => {
     expect(link.getAttribute("download")).toBe("group-100-USER.md")
     // 没有档案的聊天不给下载入口。
     expect(screen.queryByLabelText("下载 group:200 的 USER.md")).toBeNull()
+  })
+
+  it("上传失败后文件输入框清空，同一个文件能重试", async () => {
+    let attempts = 0
+    const requests = stubFetch((request) => {
+      if (request.url === "/api/user-md" && request.method === "PUT") {
+        attempts += 1
+        if (attempts === 1) {
+          return {
+            status: 400,
+            body: {
+              error: "validation_failed",
+              message: "档案校验不通过",
+              fields: [{ path: "content", message: "档案太大：最多 64 KiB" }],
+            },
+          }
+        }
+        return {
+          body: {
+            ok: true,
+            chat: "group:100",
+            path: "/workspace/chats/group-100/USER.md",
+            bytes: 12,
+            note: "新会话开始时会带上它。",
+            maxBytes: 64 * 1024,
+            chats: [],
+          },
+        }
+      }
+      if (request.url === "/api/user-md") {
+        return {
+          body: archiveResponse([
+            {
+              chat: "group:100",
+              path: "/workspace/chats/group-100/USER.md",
+              exists: false,
+              bytes: 0,
+              admitted: true,
+            },
+          ]),
+        }
+      }
+      return { body: documentResponse() }
+    })
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByLabelText("上传 group:100 的 USER.md")).toBeTruthy())
+
+    const input = screen.getByLabelText("上传 group:100 的 USER.md") as HTMLInputElement
+    // 记录文件输入框有没有被清空：不然同一个文件再选一次不会触发 change。
+    let cleared = false
+    Object.defineProperty(input, "value", {
+      get: () => "",
+      set: () => {
+        cleared = true
+      },
+      configurable: true,
+    })
+    const file = new File(["称呼：老王"], "USER.md", { type: "text/markdown" })
+    Object.defineProperty(input, "files", { value: [file], configurable: true })
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+
+    await waitFor(() => expect(attempts).toBe(1))
+    await waitFor(() =>
+      expect(screen.getAllByText("档案太大：最多 64 KiB").length).toBeGreaterThan(0),
+    )
+    expect(cleared).toBe(true)
+
+    // 同一个文件再来一次：这次能发出去。
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+    await waitFor(() => expect(attempts).toBe(2))
+    expect(
+      requests.filter((item) => item.method === "PUT" && item.url === "/api/user-md").length,
+    ).toBe(2)
+  })
+
+  it("非 UTF-8 的档案被拒绝，不会上传", async () => {
+    const requests = stubFetch((request) => {
+      if (request.url === "/api/user-md") {
+        return {
+          body: archiveResponse([
+            {
+              chat: "group:100",
+              path: "/workspace/chats/group-100/USER.md",
+              exists: false,
+              bytes: 0,
+              admitted: true,
+            },
+          ]),
+        }
+      }
+      return { body: documentResponse() }
+    })
+    render(ChatOverridesPage, { props: {} })
+    await waitFor(() => expect(screen.getByLabelText("上传 group:100 的 USER.md")).toBeTruthy())
+
+    const input = screen.getByLabelText("上传 group:100 的 USER.md") as HTMLInputElement
+    const file = new File([new Uint8Array([0xff, 0xfe, 0x41]).buffer], "USER.md", {
+      type: "text/markdown",
+    })
+    Object.defineProperty(input, "files", { value: [file] })
+    input.dispatchEvent(new Event("change", { bubbles: true }))
+
+    await waitFor(() => expect(screen.getByText("档案必须是 UTF-8 文本")).toBeTruthy())
+    expect(requests.some((item) => item.method === "PUT" && item.url === "/api/user-md")).toBe(
+      false,
+    )
   })
 
   it("填了聊天键就能上传到指定聊天", async () => {

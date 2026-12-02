@@ -1,6 +1,6 @@
 import { mkdir, readFile, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import { allowedTargets } from "../access"
+import { allowedTargets, isTargetAllowed } from "../access"
 import { parseTargetKey, targetKey } from "../chat"
 import { backupFile, DIR_MODE, writeJsonAtomic } from "../fs/atomic"
 import { knownSecrets } from "../known-secrets"
@@ -346,8 +346,9 @@ export async function saveChatOverrides(
     const chats = isPlainObject(patch) ? patch : {}
     const warnings: string[] = []
     // 配置档名字来自 config/tool-profiles.json：写进去的档位必须真的存在。
-    const policyFile = await runtime.policy?.current()
-    const profileNames = policyFile ? Object.keys(policyFile.profiles) : []
+    // 直接读文件，不依赖运行时：面板比运行时先监听，不能因为还没接好就拒绝写入。
+    const { raw: policyRaw } = await readJsonFile(toolProfilesPath(runtime))
+    const profileNames = Object.keys(parseToolPolicy(policyRaw, () => undefined).profiles)
     for (const key of Object.keys(body)) {
       if (!(CHAT_OVERRIDE_KEYS as readonly string[]).includes(key)) {
         warnings.push(`未知字段 ${key}，已忽略`)
@@ -356,7 +357,8 @@ export async function saveChatOverrides(
 
     for (const [key, entry] of Object.entries(chats)) {
       const field = `chats.${key}`
-      if (!parseTargetKey(key)) {
+      const target = parseTargetKey(key)
+      if (!target) {
         problems.push({ path: field, message: "聊天键必须是 group:<群号> 或 private:<账号>" })
         continue
       }
@@ -366,6 +368,15 @@ export async function saveChatOverrides(
           continue
         }
         delete base[key]
+        continue
+      }
+      // 覆盖只对已放行的聊天有效：和档案上传一样，没放行的聊天先放行再配。
+      // 删掉旧条目不受这条限制：清理不需要放行。
+      if (!isTargetAllowed(runtime.config.access, target, runtime.config.ownerQQ)) {
+        problems.push({
+          path: field,
+          message: "这个聊天还没放行：先在准入名单里放行，再配置会话覆盖",
+        })
         continue
       }
       if (!isPlainObject(entry)) {
@@ -435,10 +446,7 @@ export async function saveChatOverrides(
       if (normalized.profile && !profileNames.includes(normalized.profile)) {
         problems.push({
           path: `${field}.profile`,
-          message:
-            profileNames.length > 0
-              ? `配置档 ${normalized.profile} 不存在`
-              : `读不到工具配置，无法确认配置档 ${normalized.profile} 是否存在`,
+          message: `配置档 ${normalized.profile} 不存在`,
         })
         continue
       }

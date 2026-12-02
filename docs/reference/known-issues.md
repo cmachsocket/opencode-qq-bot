@@ -247,3 +247,44 @@
 ### 相关代码位置
 
 - `src/session/manager.ts`：`parseBindings()`、`writeBindings()`。
+
+## 依赖树里的 tar 7.x 有已知漏洞，暂不升级
+
+### 现象
+
+- `bun audit --production --audit-level=high` 报出 9 条 high 级别的 `tar` 通告，全部落在 `tar@7.5.24`。
+- CI 改用 `bun run audit:prod`：同一条审计命令，额外逐条 `--ignore` 上面这些通告，才走得过去。
+
+### 触发条件
+
+1. 依赖树里有 `tar@7.x`：`@opencode/plugin > @opencode/util > @npmcli/arborist > ... > tar`。
+2. 跑不带 `--ignore` 的 `bun audit --production --audit-level=high`。
+
+### 根因
+
+- 通告覆盖 `tar >= 7.5.22, < 8.0.0`；`tar@8` 是破坏性重写：`tar.x` 变成 `extract` 的别名并返回 Promise，不再是流。
+- `pacote@21.5.1` 还在用流式接口（`tar.x(...)` 加 `extractor.on("end")`），强行换成 8.x 会让
+  `@opencode/util` 的 npm 安装路径直接崩掉。
+- 降到 `tar@7.5.21` 也不干净：那个版本上另有 6 条通告。
+
+### 影响
+
+- 插件自身不直接调用 `tar`：受影响的是 `@opencode/util` 用 npm 风格安装扩展时的解包环节，属上游的传递依赖。
+- 通告针对的是 tar 的解析器（PAX / GNU 长名、超长路径的内存上限等），要在解压不可信归档时才谈得上被利用；
+  这条路径由上游触发，不在插件的输入面内。
+
+### 诊断要点
+
+- `bun audit --production --audit-level=high` 输出里的 `tar` 一栏。
+- `bun why tar` 看清楚是哪条依赖链把它拉进来的。
+
+### 处理
+
+- 暂不升级 tar：等上游 `@opencode/util` 换到兼容 tar 8 的 `pacote` 版本再一起升。
+- CI 改用 `bun run audit:prod`：被忽略的通告逐条写在 `package.json` 的脚本里，
+  其余任何新通告仍然会让 CI 变红。上游修好后把这个脚本改回原样。
+
+### 相关代码位置
+
+- `package.json`：`audit:prod` 脚本。
+- `.github/workflows/ci.yml`：审计步骤。

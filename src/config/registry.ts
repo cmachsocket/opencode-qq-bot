@@ -462,6 +462,60 @@ export function warnUnknownFileKeys(raw: Record<string, unknown>, warn: ConfigWa
   walk(raw, "")
 }
 
+/**
+ * 删掉配置文件里与默认值相同的项。
+ *
+ * 配置文件只保留主人改过的值：默认值以后调整，已经装好的机器也跟着变。
+ * `keep` 里的路径原样留下，首次启动生成的模板就靠它们提示主人该填哪几项。
+ */
+export function pruneDefaultEntries(
+  raw: Record<string, unknown>,
+  keep: readonly string[] = [],
+): Record<string, unknown> {
+  const kept = new Set(keep)
+  const result = structuredClone(raw) as Record<string, unknown>
+  for (const field of CONFIG_FIELDS) {
+    if (field.default === undefined) continue
+    if (kept.has(field.path)) continue
+    const value = getConfigValue(result, field.path)
+    if (value === undefined) continue
+    if (!sameValue(value, field.default)) continue
+    deletePath(result, field.path)
+  }
+  return result
+}
+
+/** 值是否与默认值相同：数组逐项比较，其余按引用比。 */
+function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (!Array.isArray(left) || !Array.isArray(right)) return false
+  return left.length === right.length && left.every((item, index) => sameValue(item, right[index]))
+}
+
+/** 删掉一个路径，顺手清掉因此变空的上层对象。 */
+function deletePath(target: Record<string, unknown>, path: string): void {
+  const segments = path.split(".")
+  const parents: Array<{ parent: Record<string, unknown>; key: string }> = []
+  let current = target
+  for (const segment of segments.slice(0, -1)) {
+    const child = current[segment]
+    if (!child || typeof child !== "object" || Array.isArray(child)) return
+    parents.push({ parent: current, key: segment })
+    current = child as Record<string, unknown>
+  }
+  const leaf = segments[segments.length - 1]
+  if (leaf === undefined) return
+  delete current[leaf]
+  for (let index = parents.length - 1; index >= 0; index -= 1) {
+    const entry = parents[index]
+    if (!entry) continue
+    const child = entry.parent[entry.key]
+    if (!child || typeof child !== "object" || Array.isArray(child)) break
+    if (Object.keys(child).length > 0) break
+    delete entry.parent[entry.key]
+  }
+}
+
 /** 注册表里声明为热更新的字段。 */
 export const HOT_FIELDS: readonly ConfigField[] = CONFIG_FIELDS.filter((field) => field.hot)
 

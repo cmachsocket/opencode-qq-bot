@@ -49,6 +49,8 @@ beforeEach(async () => {
     home: root,
   })
   runtime.policy = new ToolPolicy(join(root, "config", "tool-profiles.json"), logger)
+  // 会话覆盖只对放行的聊天可写：默认放行这两个聊天，其余测试另说。
+  setAccess([100], [200])
   app = createPanelApp({
     auth: new PanelAuth(TOKEN),
     controller,
@@ -57,6 +59,18 @@ beforeEach(async () => {
     tools: { list: async () => [] },
   })
 })
+
+/** 把准入名单换成给定的放行目标。 */
+function setAccess(groups: number[], users: number[], allowAllWhenEmpty = false): void {
+  runtime.config = {
+    ...runtime.config,
+    access: {
+      allow: { groups, users },
+      deny: { groups: [], users: [] },
+      allowAllWhenEmpty,
+    },
+  }
+}
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true })
@@ -319,18 +333,6 @@ describe("会话覆盖", () => {
 })
 
 describe("会话覆盖与准入放行", () => {
-  /** 把准入名单换成给定的放行目标。 */
-  function setAccess(groups: number[], users: number[], allowAllWhenEmpty = false): void {
-    runtime.config = {
-      ...runtime.config,
-      access: {
-        allow: { groups, users },
-        deny: { groups: [], users: [] },
-        allowAllWhenEmpty,
-      },
-    }
-  }
-
   it("返回当前放行的聊天", async () => {
     setAccess([100], [200])
     const response = await app.request("/api/chat-overrides", { headers: auth })
@@ -355,6 +357,32 @@ describe("会话覆盖与准入放行", () => {
     expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({
       chats: { "private:999": { wake: "all" }, "group:100": { wake: "mention" } },
     })
+  })
+
+  it("没放行的聊天拒绝写入覆盖", async () => {
+    setAccess([100], [])
+    const response = await put("/api/chat-overrides", {
+      chats: { "private:200": { wake: "mention" } },
+    })
+    expect(response.status).toBe(400)
+    const body = (await response.json()) as {
+      fields: Array<{ path: string; message: string }>
+    }
+    expect(body.fields[0]?.path).toBe("chats.private:200")
+    expect(body.fields[0]?.message).toContain("还没放行")
+  })
+
+  it("删掉没放行的条目不受放行限制", async () => {
+    setAccess([100], [])
+    await writeFile(
+      join(root, "config", "chat-overrides.json"),
+      JSON.stringify({ chats: { "private:999": { wake: "all" } } }),
+    )
+    const response = await put("/api/chat-overrides", {
+      chats: { "private:999": null },
+    })
+    expect(response.status).toBe(200)
+    expect(await readJson(join(root, "config", "chat-overrides.json"))).toEqual({ chats: {} })
   })
 
   it("名单为空且允许全部放行时，放行范围不做枚举", async () => {
@@ -444,18 +472,26 @@ describe("工具档案", () => {
     expect(saved).toMatchObject({ chats: { "group:100": { profile: "readonly" } } })
   })
 
-  it("读不到工具配置时拒绝写入配置档", async () => {
-    // 没有工具配置就没法确认档名存不存在：这时一律拒绝，不放行任意档名。
+  it("运行时还没接好时也能写入配置档", async () => {
+    // 档名直接读工具配置文件确认：面板比运行时先监听，不能因为还没接好就拒绝写入。
     runtime.policy = undefined
     const response = await put("/api/chat-overrides", {
       chats: { "group:100": { profile: "readonly" } },
+    })
+    expect(response.status).toBe(200)
+  })
+
+  it("配置档不存在时一律拒绝写入", async () => {
+    runtime.policy = undefined
+    const response = await put("/api/chat-overrides", {
+      chats: { "group:100": { profile: "没有这一档" } },
     })
     expect(response.status).toBe(400)
     const body = (await response.json()) as {
       fields: Array<{ path: string; message: string }>
     }
     expect(body.fields[0]?.path).toBe("chats.group:100.profile")
-    expect(body.fields[0]?.message).toContain("读不到工具配置")
+    expect(body.fields[0]?.message).toContain("没有这一档")
   })
 
   it("默认配置档不存在时被拒绝", async () => {

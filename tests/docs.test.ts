@@ -55,9 +55,9 @@ describe("配置来源", () => {
     expect(configuration).toContain("$XDG_DATA_HOME/opencode-qq-bot")
   })
 
-  it("文档写明主配置文件缺失时会生成一份", () => {
-    expect(configuration).toContain("生成一份默认配置")
-    expect(readme).toContain("生成一份默认配置")
+  it("文档写明主配置文件缺失时会生成一份最小模板", () => {
+    expect(configuration).toContain("生成一份最小模板")
+    expect(readme).toContain("生成一份最小模板")
     expect(changelog).toContain("生成一份")
   })
 })

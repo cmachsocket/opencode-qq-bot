@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto"
 import { applyHotFields, resolveConfig, type ConfigWarning, type QQBotConfig } from "../config"
 import { CONFIG_FIELDS } from "../config/fields"
-import { requiredFieldProblem } from "../config/registry"
-import { initialConfig } from "./initial"
+import { pruneDefaultEntries, requiredFieldProblem } from "../config/registry"
+import { initialConfig, TEMPLATE_PATHS } from "./initial"
 import type { Logger } from "../logger"
 import { ConfigMissingError, type ConfigPatch, type ConfigStore } from "./store"
 
@@ -74,9 +74,30 @@ export class ConfigController {
    */
   async load(): Promise<QQBotConfig> {
     this.raw = await this.readOrCreate()
+    this.raw = await this.pruneDefaults(this.raw)
     this.config = this.resolve(this.raw)
     await this.ensureSecrets()
     return this.config
+  }
+
+  /**
+   * 把配置文件里与默认值相同的项删掉并落盘。
+   *
+   * 配置文件只留主人改过的值：默认值以后调整，已经装好的机器也跟着变。
+   * 写不进去只告警：这一份配置照常用，只是默认值暂时传不过来。
+   */
+  private async pruneDefaults(raw: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const pruned = pruneDefaultEntries(raw, TEMPLATE_PATHS)
+    if (JSON.stringify(pruned) === JSON.stringify(raw)) return raw
+    try {
+      await this.options.store.write(pruned)
+    } catch (error) {
+      this.warn(
+        `配置文件精简失败，继续沿用原文件：${error instanceof Error ? error.message : String(error)}`,
+      )
+      return raw
+    }
+    return pruned
   }
 
   /**
