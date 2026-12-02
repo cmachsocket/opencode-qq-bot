@@ -92,6 +92,8 @@ opencode-qq-bot/
 做成软链接的用户在面板保存时会撞上这个错误。
 
 面板默认开启：首次启动会在 `config.json` 里写入 `panel.token`，并在 `127.0.0.1:7391` 起一个只监听本机的面板服务。
+面板跟着运行时走，只有**持有机器级锁**的实例才会起：同一台机器上跑着第二个 opencode 进程时，那个进程没有面板
+（见[已知限制](../reference/known-issues.md)）。
 不想要面板就设 `panel.enabled: false`。令牌在 `config.json` 的 `panel.token` 里，可以随时改成一个新值来轮换；
 要彻底吊销就把 `panel.tokenRevoked` 设为 `true`，旧令牌与已登录会话立即作废，面板不再对外服务，也不会再自动补新令牌
 （改回 `false` 即可恢复，令牌会重新生成）。不要把 `panel.host` 改成 `0.0.0.0`，那会把面板暴露到网络上。

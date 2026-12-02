@@ -125,4 +125,77 @@ describe("共享运行时的协调", () => {
 
     expect(registered).toEqual([])
   })
+
+  it("注册失败后换运行时能补注册", async () => {
+    resetChannel()
+    const channel = runtimeChannel<string>()
+    const registered: string[] = []
+    const errors: unknown[] = []
+    const share = createRuntimeShare<string>({
+      channel,
+      register: async (runtime) => {
+        if (runtime === "runtime-a") throw new Error("boom")
+        registered.push(runtime)
+        return async () => {}
+      },
+      onError: (error) => errors.push(error),
+    })
+
+    await share.start()
+    channel.publish("runtime-a")
+    await share.whenSettled().catch(() => {})
+    expect(registered).toEqual([])
+    expect(errors.length).toBe(1)
+
+    // 一次失败不能把后面的注册一起废掉。
+    channel.publish("runtime-b")
+    await share.whenSettled().catch(() => {})
+    expect(registered).toEqual(["runtime-b"])
+
+    await share.stop()
+  })
+
+  it("注册失败后撤下本地服务不抛错", async () => {
+    resetChannel()
+    const channel = runtimeChannel<string>()
+    const share = createRuntimeShare<string>({
+      channel,
+      register: async () => {
+        throw new Error("boom")
+      },
+      onError: () => {},
+    })
+
+    await share.start()
+    channel.publish("runtime-a")
+    await share.whenSettled().catch(() => {})
+
+    await expect(share.stop()).resolves.toBeUndefined()
+  })
+
+  it("注册失败后同一个运行时还能重试", async () => {
+    resetChannel()
+    const channel = runtimeChannel<string>()
+    let attempts = 0
+    const share = createRuntimeShare<string>({
+      channel,
+      register: async () => {
+        attempts += 1
+        throw new Error("boom")
+      },
+      onError: () => {},
+    })
+
+    await share.start()
+    channel.publish("runtime-a")
+    await share.whenSettled().catch(() => {})
+    expect(attempts).toBe(1)
+
+    // 注册失败不算数：同一个运行时再发布一次要重新注册。
+    channel.publish("runtime-a")
+    await share.whenSettled().catch(() => {})
+    expect(attempts).toBe(2)
+
+    await share.stop()
+  })
 })

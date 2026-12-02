@@ -18,12 +18,12 @@ import { DiarySummarizer } from "./diary/summary"
 import { resolveHome } from "./home"
 import {
   claimInstance,
-  hasOtherLockWaiter,
+  hasOtherInstance,
   napcatOwner,
   notifyLockReleased,
   onLockReleased,
   publishHandover,
-  registerLockWaiter,
+  registerInstance,
   runtimeChannel,
   takeHandover,
 } from "./instance"
@@ -49,6 +49,7 @@ import { createToolNameProvider } from "./panel/tools"
 import { RestartableSetup, type SetupGeneration } from "./restartable"
 import { SendRateLimiter } from "./rate-limit"
 import { startClaimTimer } from "./runtime/claim"
+import { subscribeSessionEvents } from "./runtime/events"
 import { registerLocalServices, type QQBotRuntime } from "./runtime/local"
 import { createRuntimeShare } from "./runtime/share"
 import { RuntimeStart } from "./runtime/start"
@@ -87,6 +88,14 @@ import { ChatWorkspaces } from "./workspace"
 
 /** 机器人连接被别的实例占用时，多久重试一次接管。 */
 const CLAIM_RETRY_MS = 30_000
+
+/**
+ * 运行时交给下一任持有者后，多久撤掉它。
+ *
+ * 交接期间运行时留在通道上：撤掉它会让所有 location 的工具凭空消失。
+ * 宽限期是兜底：没人接手的话不能让陈旧的运行时一直挂着。
+ */
+const RUNTIME_HANDOVER_GRACE_MS = 60_000
 
 /**
  * 从插件选项里取 agent。
@@ -252,22 +261,26 @@ const initializer = {
     // 卸载步骤随资源一起登记：初始化还没结束时新实例就会来要清理函数，
     // 那时 dispose 必须已经可用，否则两份实例并存，谁的工具生效全看谁后注册。
     const cleanup = new Cleanup()
-    // 等锁登记：持锁者卸载时据此判断有没有人接手连接。
-    const waiterToken = {}
-    const unregisterWaiter = registerLockWaiter(waiterToken)
-    cleanup.add("注销等锁登记", () => unregisterWaiter(), CleanupOrder.lease)
+    // 实例登记：持锁者卸载时据此判断进程里还有没有别人。
+    const instanceToken = {}
+    const unregisterInstance = registerInstance(instanceToken)
+    cleanup.add("注销实例登记", () => unregisterInstance(), CleanupOrder.lease)
     // 连接属主：机器级锁决定谁能消费消息，属主决定谁负责这条连接。
     const owner = napcatOwner<QQClient>()
     // 这个实例手上的连接：交接时交给下一任持有者。
     let activeClient: QQClient | undefined
+    // 运行时交给了下一任持有者：撤不掉了，只能等它被顶掉。
+    let runtimeHandedOver = false
+    // 撤掉已交出的运行时：延迟到宽限期后再做，通道里若已是新运行时则空转。
+    let clearHandedOverRuntime: (() => void) | undefined
     cleanup.add(
       "断开 NapCat",
       () => {
         const client = activeClient
         activeClient = undefined
         if (!client) return
-        // 还有别的实例在等锁：连接交出去，别关。
-        if (hasOtherLockWaiter(waiterToken)) {
+        // 进程里还有别的实例：连接交出去，别关。
+        if (hasOtherInstance(instanceToken)) {
           client.clearSubscriptions()
           owner.release()
           return
@@ -317,6 +330,15 @@ const initializer = {
           botLock = undefined
           // 锁空出来了：同进程里的其它实例可以立刻来接手。
           notifyLockReleased()
+          // 运行时留给了下一任持有者。没人接手的话不能让陈旧的运行时一直挂着：
+          // 宽限期后撤掉它。撤的时候通道里若已是新运行时，这一步是空操作。
+          if (runtimeHandedOver) {
+            unrefTimer(
+              setTimeout(() => {
+                clearHandedOverRuntime?.()
+              }, RUNTIME_HANDOVER_GRACE_MS),
+            )
+          }
         }
       },
       CleanupOrder.lock,
@@ -558,13 +580,16 @@ const initializer = {
         await manager.load()
         // 接管上一实例留下的在途状态：那一轮还在上游跑，丢掉的话这轮的回复就没了。
         // 来源有两个：别的实例接管本实例时留下的，面板重启时上一代交出来的。
-        const handover = [...takeHandover(), ...(carry?.handover ?? [])]
+        const handover = [...takeHandover(ctx.location.directory), ...(carry?.handover ?? [])]
         if (handover.length > 0) {
           const adopted = await manager.adoptHandover(handover)
           logger.info(`已接管上一实例的 ${adopted} 个聊天状态`)
         }
         // 进程重启时上游可能还在跑上一轮；恢复它的状态，否则模型调用 QQ 工具会被拒绝。
         await manager.restoreInflight()
+        // 上游事件流是全局的，整条链路只订阅一份：订阅放在持锁的实例里。
+        const stopEvents = subscribeSessionEvents(ctx, manager, logger)
+        cleanup.add("停止会话事件订阅", () => stopEvents(), CleanupOrder.events)
         const mediaCleanup = setInterval(
           () => {
             void media.cleanup()
@@ -681,13 +706,30 @@ const initializer = {
           diarySummarizer,
           commands,
           // 机器级锁失效后就不能发送了：独占已经没了。
+          // 这个闭包来自持有者：其它 location 的工具读到的也是持有者的锁状态，
+          // 机器锁全机器一把，这样才是对的。
           canSend: () => botLock?.isHeld() ?? false,
         }
         // 发布运行时：同进程里其它 location 的实例会复用它，
         // 并各自在那一侧注册工具与钩子。
+        runtimeHandedOver = false
+        clearHandedOverRuntime = undefined
         channel.publish(runtime)
         // 卸载时把运行时撤掉：其它实例会重新搭一份。
-        cleanup.add("撤销共享运行时", () => channel.clear(runtime), CleanupOrder.runtime)
+        cleanup.add(
+          "撤销共享运行时",
+          () => {
+            // 进程里还有别的实例：运行时先留着。撤掉它会让所有 location 的
+            // 工具凭空消失，下一任持有者接手前谁都没有 qq_* 工具。
+            if (hasOtherInstance(instanceToken)) {
+              runtimeHandedOver = true
+              clearHandedOverRuntime = () => channel.clear(runtime)
+              return
+            }
+            channel.clear(runtime)
+          },
+          CleanupOrder.runtime,
+        )
         // 状态面板跟着运行时走：只有持有者对外服务面板。
         await panel.start().catch((error: unknown) => {
           logger.error("启动状态面板失败", error)

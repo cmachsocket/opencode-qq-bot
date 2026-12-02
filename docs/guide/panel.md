@@ -279,6 +279,8 @@ export type FieldType =
 面板默认开启，只监听 `127.0.0.1`。令牌留空时自动生成并落盘；令牌改动属于热更新，但会立刻作废已签发的会话 Cookie。
 
 首次启动会在 `config.json` 里写入 `panel.token`，并在 `127.0.0.1:7391` 起一个只监听本机的面板服务。
+面板跟着运行时走，只有**持有机器级锁**的实例才会起：同一台机器上跑着第二个 opencode 进程时，
+那个进程没有面板（见[已知限制](../reference/known-issues.md)）。
 不需要面板就把 `panel.enabled` 设成 `false`。令牌在 `config.json` 的 `panel.token` 里：
 
 - **轮换**：改成一个新的字符串即可，旧令牌与已登录会话立即作废。

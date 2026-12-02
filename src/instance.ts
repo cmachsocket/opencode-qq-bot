@@ -60,8 +60,10 @@ export interface RuntimeChannel<T> {
 interface Host {
   /** location → 该 location 当前占用的实例。 */
   slots: Map<string, { instance: PluginInstance }>
-  /** 上一实例留下的在途状态，由接管它的新实例取走。 */
+  /** 上一任持有者留下的在途状态，由下一任持有者取走。 */
   handover?: HandoverState[]
+  /** location → 同一 location 被接管时留下的在途状态。 */
+  locationHandover?: Map<string, HandoverState[]>
   /** 共享运行时：持有者发布，其它 location 的实例复用。 */
   runtime?: unknown
   /** 运行时变化的通知列表。 */
@@ -70,8 +72,8 @@ interface Host {
   lockListeners: Set<() => void>
   /** NapCat 连接的属主：同一进程里唯一。 */
   napcatOwner?: unknown
-  /** 正在等机器级锁的实例。 */
-  waiters: Set<object>
+  /** 同一进程里活着的实例。 */
+  instances: Set<object>
 }
 
 const HOST_KEY = "__opencodeQQBotHost__"
@@ -85,33 +87,40 @@ function host(): Host {
     state.slots ??= new Map()
     state.listeners ??= new Set()
     state.lockListeners ??= new Set()
-    state.waiters ??= new Set()
+    state.instances ??= new Set()
     return state as Host
   }
   const created: Host = {
     slots: new Map(),
     listeners: new Set(),
     lockListeners: new Set(),
-    waiters: new Set(),
+    instances: new Set(),
   }
   global[HOST_KEY] = created
   return created
 }
 
 /**
- * 取走上一实例留下的在途状态。
+ * 取走上一任留下的在途状态。
  *
  * 取走即清空，避免陈旧的状态被后来的实例误当成自己的。
+ *
+ * 运行时交接的在途状态是全局的：下一任持有者可能在别的 location。
+ * 同一 location 被接管时留下的状态只归那个 location，不会被别人捡走。
+ *
+ * @param location 取走状态的实例所属的 location 目录。
  */
-export function takeHandover(): HandoverState[] {
+export function takeHandover(location: string): HandoverState[] {
   const state = host()
   const handover = state.handover ?? []
+  const scoped = state.locationHandover?.get(location) ?? []
   state.handover = undefined
-  return handover
+  state.locationHandover?.delete(location)
+  return [...handover, ...scoped]
 }
 
 /**
- * 把在途状态留给同一进程里的下一任持有者。
+ * 把在途状态留给下一任持有者。
  *
  * 持有者所在的 location 被卸载时，运行时整体换人：在途的那一轮还在上游跑，
  * 状态得留下来给新的持有者接手。
@@ -152,7 +161,10 @@ export function claimInstance(location: string, label: string): InstanceClaim {
         if (!current || current === instance) return
         // 空状态不用覆盖：前面可能有别的实例已经留下了要交接的东西。
         if (states.length === 0) return
-        state.handover = [...(state.handover ?? []), ...states]
+        // 同一 location 的在途状态只归这个 location：别的 location 不捡。
+        const scoped = state.locationHandover ?? new Map<string, HandoverState[]>()
+        state.locationHandover = scoped
+        scoped.set(location, [...(scoped.get(location) ?? []), ...states])
       },
     },
   }
@@ -223,26 +235,27 @@ export function napcatOwner<T extends NapCatConnection>(): NapCatOwner<T> {
 }
 
 /**
- * 登记一个正在等机器级锁的实例。
+ * 登记一个活着的实例。
  *
- * 持锁者卸载时要先看有没有人接手：有就把连接交出去，没有才关掉。
+ * 持锁者卸载时要先看进程里还有没有别的实例：有就把连接交出去，没有才关掉。
+ * 交接期间还要靠它判断运行时能不能撤——撤了所有 location 的工具就都没了。
  *
  * @param token 用来区分实例的凭据，一般用实例自己的对象。
  * @returns 注销函数。
  */
-export function registerLockWaiter(token: object): () => void {
+export function registerInstance(token: object): () => void {
   const state = host()
-  state.waiters.add(token)
+  state.instances.add(token)
   return () => {
-    state.waiters.delete(token)
+    state.instances.delete(token)
   }
 }
 
-/** 除自己之外还有没有别的实例在等锁。 */
-export function hasOtherLockWaiter(token: object): boolean {
+/** 除自己之外，同一进程里还有没有别的实例。 */
+export function hasOtherInstance(token: object): boolean {
   const state = host()
-  for (const waiter of state.waiters) {
-    if (waiter !== token) return true
+  for (const instance of state.instances) {
+    if (instance !== token) return true
   }
   return false
 }

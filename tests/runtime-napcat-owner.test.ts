@@ -130,4 +130,26 @@ describe("NapCat 事件订阅的交接", () => {
 
     client.dispose()
   })
+
+  it("交出去再接手之后消息仍然能收到", () => {
+    const client = new QQClient({ url: "ws://127.0.0.1:1" }, logger)
+    const owner = createNapCatOwner()
+    owner.adopt(client)
+
+    // 旧持有者交出连接：摘掉自己的订阅，连接留着不关。
+    expect(owner.release()).toBe(client)
+    client.clearSubscriptions()
+
+    // 新持有者接手同一条连接并重新订阅。
+    owner.adopt(owner.current() as NapCatConnection)
+    const seen: unknown[] = []
+    client.onGroupMessage((event) => seen.push(event))
+
+    const link = (client as unknown as { link: { emit(event: string, payload: unknown): boolean } })
+      .link
+    link.emit("message.group.normal", { message_id: 1 })
+    expect(seen).toHaveLength(1)
+
+    owner.dispose()
+  })
 })

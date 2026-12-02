@@ -2,6 +2,34 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [Unreleased]
+
+### Fixed
+
+- 共享运行时的注册链不再被一次失败毒死：注册成功才算「已经注册」，
+  同一个运行时还能重试，换一个运行时也能补注册；链上兜住异常之后，
+  后面的注册不会被一起废掉。插件加载也不再因为一次注册失败而失败——
+  失败会记一条日志，等运行时下次变化再试。
+- 本地服务注册到一半失败时，已经注册的工具、TUI 命令与守卫会先撤掉再抛错，
+  不再留下半套注册（工具在、守卫不在）。
+- 运行时换代期间不再出现「全进程没有 `qq_*` 工具」的空窗：进程里还有别的实例时，
+  共享运行时先留着，别的 location 的工具不会凭空消失；没人接手时 60 秒后兜底撤掉。
+- 上游会话事件只订阅一份：原来每个 location 各开一条全局 SSE 连接，
+  同一份事件被处理 N 遍；现在只在持锁的实例里订阅一次。
+
+### Changed
+
+- 同一 location 被接管时留下的在途轮次状态按 location 分桶，别的 location 不会再捡走。
+- 「等锁登记」改名成「实例登记」：`hasOtherLockWaiter()` 改名 `hasOtherInstance()`，
+  语义如实反映「同一进程里还有别的实例」。
+
+### Documentation
+
+- 状态面板只由持锁的实例起：`docs/guide/panel.md` 与 `docs/guide/configuration.md` 补上这条限制。
+- 交接瞬间到达的消息会丢：`docs/reviews/runtime-handover-plan.md` 的风险表改成真实行为，
+  `docs/reference/known-issues.md` 新增对应条目。
+- `docs/guide/release.md` 的 npm 现状改成 `2.1.0`；`docs/README.md` 的交接方案索引改成「（已实现）」。
+
 ## [2.1.0] - 2026-12-02
 
 ### Added

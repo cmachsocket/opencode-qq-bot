@@ -65,10 +65,17 @@
 - 同进程换手时 NapCat 连接直接交给下一任持有者，不断开重连（已实现，见
   [运行时交接方案 (b′)](../reviews/runtime-handover-plan.md)）；跨进程换手仍要重连。
 
+### 交接瞬间的消息会丢
+
+- 同进程换手时，旧持有者交出连接前会先摘掉自己的消息订阅（`QQClient.clearSubscriptions()`），
+  新持有者要等运行时搭好才接手并重新订阅。这中间推给 NapCat 的消息**没有消费者，会直接丢**：
+  OneBot 的事件帧不是队列，不会留在 NapCat 侧等下一次订阅。
+- 窗口很短（毫秒到秒级），但它确实存在。跨进程换手要重连，窗口更长。
+
 ### 相关代码位置
 
 - `src/instance.ts`：`runtimeChannel()`（进程内发布通道）、`onLockReleased()`（锁释放通知）、
-  `napcatOwner()`（连接属主）、`registerLockWaiter()`/`hasOtherLockWaiter()`（等锁登记）。
+  `napcatOwner()`（连接属主）、`registerInstance()`/`hasOtherInstance()`（进程内实例登记）。
 - `src/runtime/share.ts`：共享运行时的注册与注销。
 - `src/runtime/napcat-owner.ts`：NapCat 连接属主。
 - `src/runtime/claim.ts`：接管重试定时器，`wake()` 供锁释放通知触发。

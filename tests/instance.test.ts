@@ -115,7 +115,7 @@ describe("实例交接", () => {
   it("正常卸载时不留在途状态", () => {
     const first = claimInstance(home, nextLabel())
     first.lease.handover([handoverState])
-    expect(takeHandover()).toEqual([])
+    expect(takeHandover(home)).toEqual([])
     first.lease.release()
   })
 
@@ -126,9 +126,9 @@ describe("实例交接", () => {
 
     // 旧实例卸载时把还在跑的那一轮交出来。
     first.lease.handover([handoverState])
-    expect(takeHandover()).toEqual([handoverState])
+    expect(takeHandover(home)).toEqual([handoverState])
     // 取走即清空，后来的实例不会捡到陈旧的状态。
-    expect(takeHandover()).toEqual([])
+    expect(takeHandover(home)).toEqual([])
 
     second.lease.release()
   })
@@ -140,20 +140,35 @@ describe("实例交接", () => {
     first.lease.handover([handoverState])
     // 第二个旧实例没有在途状态，不能把前面留下的那份清掉。
     second.lease.handover([])
-    expect(takeHandover()).toEqual([handoverState])
+    expect(takeHandover(home)).toEqual([handoverState])
 
     second.lease.release()
   })
 
   it("发布给下一任持有者的状态由后来者取走", () => {
     publishHandover([handoverState])
-    expect(takeHandover()).toEqual([handoverState])
-    expect(takeHandover()).toEqual([])
+    expect(takeHandover(home)).toEqual([handoverState])
+    expect(takeHandover(home)).toEqual([])
   })
 
   it("没有状态时不发布", () => {
     publishHandover([])
-    expect(takeHandover()).toEqual([])
+    expect(takeHandover(home)).toEqual([])
+  })
+
+  it("同一 location 的在途状态不会被别的 location 取走", () => {
+    const other = "/work/qq-bot-other"
+    const first = claimInstance(home, nextLabel())
+    const second = claimInstance(home, nextLabel())
+
+    first.lease.handover([handoverState])
+
+    // 别的 location 取不到这份状态。
+    expect(takeHandover(other)).toEqual([])
+    // 自己那份还在。
+    expect(takeHandover(home)).toEqual([handoverState])
+
+    second.lease.release()
   })
 })
 

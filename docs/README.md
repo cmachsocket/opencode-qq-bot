@@ -36,7 +36,7 @@
 | 文档                                                    | 审计范围与结论                                                     |
 | ------------------------------------------------------- | ------------------------------------------------------------------ |
 | [设计审查](reviews/design-review.md)                    | 早期 `src/` 全量设计审查：核心 P0/P1 已修                          |
-| [运行时交接方案 (b′)](reviews/runtime-handover-plan.md) | 把 NapCat 连接交给下一任持有者的方案、改动清单与验收标准（设计中） |
+| [运行时交接方案 (b′)](reviews/runtime-handover-plan.md) | 把 NapCat 连接交给下一任持有者的方案、改动清单与验收标准（已实现） |
 | [安全审计报告](reviews/security-audit.md)               | 2026-11-09 的全量安全审计与后续修复记录                            |
 | [会话管理专项审计](reviews/session-audit.md)            | 会话绑定 / 共享状态 / 上游轮次判定 / 消息队列，10 条疑点逐条结论   |
 | [提交审计 cb7bb0b](reviews/commit-audit-cb7bb0b.md)     | 10 个提交：3 中危、5 低危，未改动代码                              |
@@ -51,7 +51,7 @@
 | [提交审计 5744ec3](reviews/commit-audit-5744ec3.md)     | 7 个提交：1 高危、2 中危、1 低危，另 1 条提示（已全部修复）        |
 | [提交审计 e2f2dd6](reviews/commit-audit-e2f2dd6.md)     | 18 个提交：2 高危、7 中危、7 低危，未改动代码                      |
 | [提交审计 f631781](reviews/commit-audit-f631781.md)     | 14 个提交：0 高危、3 中危、8 低危，11 条已处置                     |
-| [提交审计 ebaebb3](reviews/commit-audit-ebaebb3.md)     | 7 个提交：2 高危、4 中危、6 低危，未改动代码                       |
+| [提交审计 ebaebb3](reviews/commit-audit-ebaebb3.md)     | 7 个提交：2 高危、4 中危、6 低危，12 条已处置                      |
 
 ## 竞品对比（`comparisons/`）
 

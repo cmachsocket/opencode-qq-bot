@@ -4,7 +4,8 @@
 > NapCat 连接交棒），发现 2 个高危、4 个中危、6 个低危问题。
 > 复现方式：高危 1 用真实模块（`runtimeChannel` + `createRuntimeShare`）实测复现，三个用例全部失败；
 > 其余各条给出了可复现的代码路径与位置。
-> 修复状态：本轮是审计，**未改动任何生产代码**；所有条目都留给维护者裁定。
+> 修复状态：12 条已全部处理，做法见下文「修复状态」表与各节的「已修」说明；
+> 遗留风险见文末「遗留风险」一节。
 
 审计范围：`ebaebb3` 之后的全部提交，直到 `bd2847a`。
 
@@ -32,6 +33,28 @@
 - `bun run typecheck`（`tsc --noEmit` + `tsc -p tests/web/tsconfig.json`）通过，无输出。
 - `bun run lint`（`eslint .`）通过，无告警。
 - `bunx vitest run` 61 个文件 / 1223 个用例全绿（4.79s）。
+
+---
+
+## 修复状态
+
+| 编号   | 问题                                                         | 状态     | 做法                                                                           |
+| ------ | ------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------ |
+| 高危 1 | 一次注册失败永久毒化该 location 的本地服务                   | 已修复   | `applied` 只在注册成功后置位；注册链上补 `.catch`；`start()`/`stop()` 不再抛错 |
+| 高危 2 | 注册中途失败泄漏已注册的 tools/hooks                         | 已修复   | 注册体拆出 `registerLocal()`；异常路径先 `cleanup.run(logger)` 再抛            |
+| 中危 1 | 面板只在持锁实例起，用户手册仍写「首次启动就起面板」         | 已修复   | `panel.md` 与 `configuration.md` 补「需要持有机器级锁」                        |
+| 中危 2 | 交接方案文档称「消息在 NapCat 侧排队，不会丢」               | 已修文档 | 风险表改成真实行为；`known-issues.md` 新增「交接瞬间的消息会丢」               |
+| 中危 3 | 运行时先撤、连接后交，中间有「全进程没有 `qq_*` 工具」的空窗 | 已修复   | 进程里还有别的实例时不撤运行时；没人接手时 60 秒宽限期后兜底撤掉               |
+| 中危 4 | 每个 location 各订阅一份全局事件，却共用一个 manager         | 已修复   | 事件订阅挪到 `src/runtime/events.ts`，只在持锁实例订阅一次                     |
+| 低危 1 | `docs/guide/release.md` 的 npm 现状过期                      | 已修复   | 改成 npm 最新 `2.1.0`                                                          |
+| 低危 2 | `docs/README.md` 标「（设计中）」，文档自身写「已实现」      | 已修复   | 索引改成「（已实现）」                                                         |
+| 低危 3 | `publishHandover` 无条件追加到全局不分 location 的列表       | 已修复   | 同一 location 的在途状态按 location 分桶；运行时易主的仍在全局桶               |
+| 低危 4 | `hasOtherLockWaiter` 把持锁者自己也算进「等锁」集合          | 已修复   | 改名 `hasOtherInstance`，语义改为「同一进程里还有别的实例」，注释同步          |
+| 低危 5 | `canSend` 闭包捕获持有者的锁句柄，缺注释                     | 已修复   | `src/index.ts` 与 `src/runtime/local.ts` 补注释                                |
+| 低危 6 | 新增的两个运行时模块没有覆盖失败路径                         | 已修复   | 补 5 条回归用例（注册失败三条 + location 分桶 + 交出去再接手）                 |
+
+中危 2 只改了文档，实现侧没有动：交棒瞬间丢消息是 OneBot 事件流的固有行为，
+彻底消掉要改交棒顺序（先交连接、新持有者接上后再摘旧订阅），涉及连接属主的生命周期，留待后续。
 
 ---
 
@@ -111,6 +134,17 @@ attempts = 1                       ← 期望 2
 4. `src/index.ts:357` 的 `await share.start()` 包一层 try/catch + 日志，不要让插件加载直接失败。
 5. 补回归用例：注册失败 → 换运行时能补注册；注册失败 → `stop()` 不抛；注册失败 → 同一个运行时重试。
 
+**已修**：`src/runtime/share.ts` 的 `apply()` 重写成三段式——先在链上跑注册（`chain.then(...)`），
+注册成功后才写 `applied` 与 `appliedSet`，然后 `chain = run.catch(report)` 把异常从链上摘掉
+（`report` 走 `options.onError`，并且自己也兜一层异常，不会把异常带进链里）。
+失败时 `appliedSet` 保持 `false`，于是**同一个运行时下次还会重试**，
+**换一个运行时也会补注册**——链不再是被毒死的。
+`start()` 与 `stop()` 改成 `await apply(...).catch(() => {})`，插件加载不再因为一次注册失败而失败；
+`onError` 现在在 `start()` 那条路径上也生效（有日志）。
+`whenSettled()` 返回最近一次 `apply` 的原始 promise（可能 reject），调用方仍能判断成败。
+回归用例见 `tests/runtime-share.test.ts`：「注册失败后换运行时能补注册」
+「注册失败后撤下本地服务不抛错」「注册失败后同一个运行时还能重试」。
+
 ---
 
 ### 高危 2：`registerLocalServices` 中途抛错会泄漏已注册的 tools/hooks
@@ -176,6 +210,23 @@ export async function registerLocalServices(...): Promise<() => Promise<void>> {
 2. 或者把 `cleanup` 提到参数里由调用方持有，异常路径也由调用方兜底。
 3. 补回归用例：让 `registerTuiCommands` 抛错，断言工具表已经回到注册前的样子。
 
+**已修**：`src/runtime/local.ts` 的注册体拆成私有函数 `registerLocal(ctx, config, logger, runtime, cleanup)`，
+`cleanup` 由外层创建并传进去；`registerLocalServices()` 现在是：
+
+```ts
+const cleanup = new Cleanup()
+try {
+  await registerLocal(ctx, config, logger, runtime, cleanup)
+} catch (error) {
+  // 注册中途失败：已经注册成功的部分先撤掉，不能留在这一侧。
+  await cleanup.run(logger)
+  throw error
+}
+return () => cleanup.run(logger)
+```
+
+异常路径先把已注册的工具、TUI 命令、守卫与会话钩子撤掉再抛，不再留半套注册。
+
 ---
 
 ## 中危
@@ -216,6 +267,11 @@ await panel.start().catch((error: unknown) => {
    另一个进程起不来面板」。
 2. 或者换个实现：面板跟锁解耦，谁都能起（面板本身是本机只读 + 令牌鉴权，不消费 QQ 消息）。
    这一点需要维护者裁定。
+
+**已修（只改文档）**：`docs/guide/panel.md` 与 `docs/guide/configuration.md` 里那两句后面补上
+「面板跟着运行时走，只有**持有机器级锁**的实例才会起：同一台机器上跑着第二个 opencode 进程时，
+那个进程没有面板」，并链到 `docs/reference/known-issues.md`。
+「让面板脱离锁」属于行为变更，本轮没动实现，仍是需要维护者裁定的可选项。
 
 ---
 
@@ -262,6 +318,14 @@ QQ 消息后往 WebSocket 写事件帧，帧写出去就没人消费了；不会
    顺序是「先交连接 → 新持有者接上并注册自己的订阅 → 旧持有者摘订阅」。
 3. 补一条用例覆盖「交棒窗口内到达的消息」。
 
+**已修（只改文档）**：`docs/reviews/runtime-handover-plan.md` 的风险表那一格改成
+「**会丢**：旧持有者已摘订阅、新持有者尚未接管，OneBot 事件不在 NapCat 侧排队」；
+`docs/reference/known-issues.md` 新增小节「交接瞬间的消息会丢」，
+写清旧持有者交出前先 `clearSubscriptions()`、新持有者接手后才重新订阅、
+这段窗口里到达的消息直接丢，跨进程换手的窗口更长。
+实现侧没有动——彻底消掉要改交棒顺序（先交连接、新持有者接上并注册自己的订阅之后，
+旧持有者才摘订阅），涉及连接属主的生命周期与孤儿定时器，留待后续。
+
 ---
 
 ### 中危 3：运行时先撤、连接后交，中间存在一段「全进程没有 `qq_*` 工具」的空窗
@@ -303,6 +367,38 @@ QQ 消息后往 WebSocket 写事件帧，帧写出去就没人消费了；不会
 2. 或者：新持有者接管时**不先 clear**，改成「先 publish 新运行时 → 再 clear 旧运行时」，
    通道侧也允许短暂存在两份运行时（按代次区分）。
 3. 补一条集成用例：换代期间任意时刻查询工具表，不应出现空表。
+
+**已修**：没有调整 `CleanupOrder`（`runtime` 仍在 `napcat` 之前），
+而是改「撤销共享运行时」这一步的判断：进程里**还有别的实例**时**不撤**运行时。
+
+```ts
+cleanup.add(
+  "撤销共享运行时",
+  () => {
+    // 进程里还有别的实例：运行时先留着。撤掉它会让所有 location 的
+    // 工具凭空消失，下一任持有者接手前谁都没有 qq_* 工具。
+    if (hasOtherInstance(instanceToken)) {
+      runtimeHandedOver = true
+      clearHandedOverRuntime = () => channel.clear(runtime)
+      return
+    }
+    channel.clear(runtime)
+  },
+  CleanupOrder.runtime,
+)
+```
+
+运行时留在通道上，其它 location 已注册的 `qq_*` 工具不会凭空消失；
+下一任持有者 `channel.publish(新运行时)` 之后，各 location 自动换注册
+（`apply(新运行时)` 先撤旧注册再注册新的）。
+没人接手时不能一直挂着陈旧的运行时，所以在「释放机器人连接锁」那一步起一个
+`RUNTIME_HANDOVER_GRACE_MS = 60_000` 的宽限期定时器，到点再撤；
+`channel.clear(runtime)` 自带 `state.runtime !== runtime` 的守卫，
+届时通道里若已是新运行时，这一步是空操作。
+
+**遗留**：交接窗口内工具还在，但 `canSend()` 为 false（机器锁已释放、新持有者尚未拿到），
+所以发送会被明确拒绝，而不是「工具不存在」——这是诚实的结果。
+窗口期从「秒级没有任何工具」变成「秒级能看见工具但发不出去」。
 
 ---
 
@@ -358,6 +454,15 @@ void (async () => {
 2. 或者在 manager 里加一道「同一 `sessionID` 的事件只处理一次」的显式去重（按事件 id / 时间戳），
    不依赖 `idleIsStale` 之类的间接判定。
 
+**已修**：走了建议 1。上游事件订阅从 `src/runtime/local.ts` 里整段挪到新文件
+`src/runtime/events.ts`，导出 `subscribeSessionEvents(ctx, manager, logger)`；
+`registerLocalServices` 不再订阅任何事件。
+订阅改由持锁的实例在 `src/index.ts` 的 `setup()` 里启动一次
+（`manager` 建好、`restoreInflight()` 之后），并登记清理步骤
+`cleanup.add("停止会话事件订阅", () => stopEvents(), CleanupOrder.events)`。
+`context` 与 `experimental.idle` 这两个 `ctx.session.hook` 仍按 location 各注册一份——
+它们是按会话触发的钩子，与全局事件流不是一回事。
+
 ---
 
 ## 低危
@@ -383,6 +488,9 @@ versions 包含 2.1.0
 
 **建议**：把这一节改成与 npm 现状一致（「npm 最新：`2.1.0`」）。
 
+**已修**：`docs/guide/release.md` 的「## 版本现状」第一条改成
+「npm 最新：`2.1.0`（`@cmach_socket/opencode-qq-bot`），`latest` 指向 `2.1.0`（2026-12-02 已上线）。」
+
 ### 低危 2：`docs/README.md` 把交接方案标成「（设计中）」，文档自身写「状态：已实现」
 
 **本范围引入**（`bd2847a`）。`docs/README.md:39`：
@@ -394,6 +502,8 @@ versions 包含 2.1.0
 而 `docs/reviews/runtime-handover-plan.md:3`：「状态：**已实现**。」
 
 同一个提交里的两处状态互相矛盾。**建议**：把索引里的「（设计中）」改成「（已实现）」。
+
+**已修**：`docs/README.md` 的索引行改成「（已实现）」。
 
 ### 低危 3：`publishHandover` 无条件追加到全局列表，且列表不分 location
 
@@ -420,6 +530,14 @@ export function publishHandover(states: readonly HandoverState[]): void {
 
 **建议**：给 `publishHandover` 加 location 参数，在途状态按 location 分桶；
 `takeHandover(location)` 只取自己那份。
+
+**已修**：在途状态分成两个桶。同一 location 被接管时留下的状态写进
+`state.locationHandover` 里该 location 自己的桶（`lease.handover(states)` 改成写这个桶）；
+运行时易主时留下的状态仍走 `publishHandover(states)` 写全局桶——
+下一任持有者可能在别的 location，那条路径必须跨 location。
+`takeHandover(location)` 取走全局桶 + 自己 location 的桶，其余 location 的桶不动。
+调用处改成 `takeHandover(ctx.location.directory)`。
+用例见 `tests/instance.test.ts`：「同一 location 的在途状态不会被别的 location 取走」。
 
 ### 低危 4：`hasOtherLockWaiter` 把持锁者自己也算进「等锁」集合
 
@@ -467,6 +585,14 @@ const unregisterWaiter = registerLockWaiter(waiterToken)
    且仅在 `claimed === false` 时登记）。
 2. 或者把 `hasOtherLockWaiter` 改名成 `hasOtherInstance`，并在注释里写清「同进程里还有别的实例」。
 
+**已修**：走了建议 2。`registerLockWaiter()` 改名 `registerInstance()`，
+`hasOtherLockWaiter()` 改名 `hasOtherInstance()`，注册集合 `state.waiters` 改名 `state.instances`；
+注释改成「登记一个活着的实例」「除自己之外，同一进程里还有没有别的实例」——
+名字与实际语义对齐（这个集合里确实包含持锁者）。
+`src/index.ts` 的调用处跟着改名，清理步骤名从「注销等锁登记」改成「注销实例登记」，
+`docs/reference/known-issues.md` 的「相关代码位置」同步。
+行为不变（进程内 ≥2 个实例时连接照旧交出去），变的只是说法与注释。
+
 ### 低危 5：`canSend` 闭包捕获的是持有者的锁句柄
 
 **本范围引入**（`5e3c9d7`）。`src/index.ts:684`：
@@ -486,6 +612,10 @@ canSend: () => botLock?.isHeld() ?? false,
 **建议**：在 `src/index.ts:683-684` 的注释里点明「这个闭包来自持有者：其它 location 的工具
 读的是持有者的机器锁状态」，并在 `src/runtime/local.ts` 的 `canSend` 字段注释里补一句。
 
+**已修**：两处注释都补上了。`src/index.ts` 的运行时快照里写明
+「这个闭包来自持有者：其它 location 的工具读到的也是持有者的锁状态，机器锁全机器一把，这样才是对的」；
+`src/runtime/local.ts` 的 `QQBotRuntime.canSend` 字段注释同样点明这一点。
+
 ### 低危 6：新增的两个运行时模块没有覆盖失败路径
 
 **本范围引入**（`5e3c9d7` / `0d848c2`）。
@@ -499,6 +629,17 @@ canSend: () => botLock?.isHeld() ?? false,
 
 **建议**：补三条用例（注册失败后换运行时能补注册 / 注册失败后 `stop()` 不抛 /
 注册失败后同一个运行时能重试），这三条正好把高危 1 钉死。
+
+**已修**：补了 5 条用例。
+
+- `tests/runtime-share.test.ts`：「注册失败后换运行时能补注册」「注册失败后撤下本地服务不抛错」
+  「注册失败后同一个运行时还能重试」——这三条把高危 1 钉死。
+- `tests/instance.test.ts`：「同一 location 的在途状态不会被别的 location 取走」——钉住低危 3。
+- `tests/runtime-napcat-owner.test.ts`：「交出去再接手之后消息仍然能收到」——
+  真实 `QQClient` 走一遍「交出去 → 摘订阅 → 重新接手 → 重新订阅 → 收到消息」。
+
+两个 location 之间换手的集成用例仍未覆盖（需要完整的插件宿主，成本高），
+`docs/reviews/runtime-handover-plan.md` 里的同一句保留。
 
 ---
 
@@ -560,4 +701,19 @@ canSend: () => botLock?.isHeld() ?? false,
 10. **低危 5 / 6**：补 `canSend` 的注释；补上低危 6 里列的三条用例。
 11. 修完后把这份文档的「修复状态」表填上，并按仓库约定补 `CHANGELOG.md`。
 
-以上各条本轮**均未执行**，等维护者裁定后再动手。
+以上 11 步已全部执行，结果见开头「修复状态」表、各节的「已修」说明与 `CHANGELOG.md`。
+
+---
+
+## 遗留风险
+
+- **交接瞬间到达的消息仍然会丢**（中危 2）：本轮只改了文档。OneBot 的事件不是队列，
+  旧持有者摘掉订阅、新持有者接管之前的消息没有任何消费者。
+  彻底消掉要改交棒顺序，涉及连接属主的生命周期与孤儿定时器，留待后续。
+- **交接窗口内工具可见但发不出去**（中危 3）：窗口期从「秒级没有任何 `qq_*` 工具」
+  变成「秒级能看见工具但 `canSend()` 为 false，发送被明确拒绝」。
+  这是诚实的状态，但用户仍会看到一轮失败的回复。
+- **面板仍只在持锁实例里起**（中危 1）：用户手册已与实现对齐，
+  但「让面板脱离锁」这个可选项还没做。
+- **跨进程共享运行时仍未实现**：`known-issues.md` 记着这条，本轮没有触及。
+- **两个 location 之间换手的集成用例仍未覆盖**：需要完整的插件宿主。
