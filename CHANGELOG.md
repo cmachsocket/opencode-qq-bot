@@ -2,7 +2,7 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
-## [Unreleased]
+## [2.1.0] - 2026-12-02
 
 ### Added
 
