@@ -62,11 +62,15 @@
 
 - 同一进程内：持锁者释放锁后会立刻通知其它实例去抢，接管几乎无延迟。
 - 跨进程：收不到通知，等不到锁的那一方仍按 30 秒一轮的周期重试。
+- 同进程换手时 NapCat 连接直接交给下一任持有者，不断开重连（已实现，见
+  [运行时交接方案 (b′)](../reviews/runtime-handover-plan.md)）；跨进程换手仍要重连。
 
 ### 相关代码位置
 
-- `src/instance.ts`：`runtimeChannel()`（进程内发布通道）、`onLockReleased()`（锁释放通知）。
+- `src/instance.ts`：`runtimeChannel()`（进程内发布通道）、`onLockReleased()`（锁释放通知）、
+  `napcatOwner()`（连接属主）、`registerLockWaiter()`/`hasOtherLockWaiter()`（等锁登记）。
 - `src/runtime/share.ts`：共享运行时的注册与注销。
+- `src/runtime/napcat-owner.ts`：NapCat 连接属主。
 - `src/runtime/claim.ts`：接管重试定时器，`wake()` 供锁释放通知触发。
 - `src/bot-lock.ts`：机器级锁。
 
