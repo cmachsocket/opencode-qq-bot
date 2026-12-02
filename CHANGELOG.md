@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- 补上两个 location 之间换手的集成用例（`tests/runtime-handover.test.ts`）：
+  真的插件入口起两个 location 的实例，断言全程只有一条 NapCat 连接、
+  持锁者换人后连接不重连、换手期间另一个 location 的工具不消失、
+  最后一个实例卸载后连接被关掉。
+
 ### Fixed
 
 - 共享运行时的注册链不再被一次失败毒死：注册成功才算「已经注册」，

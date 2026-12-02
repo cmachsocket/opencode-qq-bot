@@ -140,8 +140,18 @@ export interface NapCatOwner<T extends NapCatConnection = NapCatConnection> {
 - 彻底关闭时把手里的连接都关掉；顶掉旧连接时把旧的关掉；
 - `QQClient.clearSubscriptions()` 之后不再收到消息。
 
-未覆盖：两个 location 之间换手的集成用例（需要完整的插件宿主，成本高）；
-真机验证依赖部署机上的插件重载。
+未覆盖：真机验证依赖部署机上的插件重载。
+
+两个 location 之间换手的集成用例已补在 `tests/runtime-handover.test.ts`：
+用真的插件入口（`src/index.ts` 的 setup）起两个 location 的实例，
+只有传输层（`@naplink/naplink`）换成进程内的假 NapLink，其余全是真代码。
+覆盖的断言：
+
+- 两个 location 共用一条 NapCat 连接与一份运行时（第二个 location 抢不到机器级锁，
+  但照样按自己这一侧注册工具）；
+- 持锁者卸载后另一个 location 接手，连接不重连（连接没被关，新运行时绑的还是同一条连接）；
+- 换手期间运行时留在通道上，另一个 location 的工具不会凭空消失；
+- 最后一个实例卸载后连接由属主关掉。
 
 ## 风险
 
@@ -169,6 +179,9 @@ export interface NapCatOwner<T extends NapCatConnection = NapCatConnection> {
 - 偏差三：owner 的单例放在 `src/instance.ts`（进程内注册表），`src/runtime/napcat-owner.ts` 只放纯实现，
   避免注册表与属主互相依赖。
 - 已知限制：跨进程仍是两套运行时（另一个进程的会话仍缺 qq 工具），见 `known-issues.md`。
+- 补测：两个 location 之间换手的集成用例见 `tests/runtime-handover.test.ts`
+  （真的插件入口，只有传输层是假的）。验收标准里的第 1、2、3 条由它覆盖；
+  第 4 条（心跳失效后拒发）仍靠 `canSend` 读锁实时状态的实现与单元用例。
 
 ## 验收标准
 

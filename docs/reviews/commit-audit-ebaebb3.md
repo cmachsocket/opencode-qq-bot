@@ -638,8 +638,10 @@ canSend: () => botLock?.isHeld() ?? false,
 - `tests/runtime-napcat-owner.test.ts`：「交出去再接手之后消息仍然能收到」——
   真实 `QQClient` 走一遍「交出去 → 摘订阅 → 重新接手 → 重新订阅 → 收到消息」。
 
-两个 location 之间换手的集成用例仍未覆盖（需要完整的插件宿主，成本高），
-`docs/reviews/runtime-handover-plan.md` 里的同一句保留。
+两个 location 之间换手的集成用例后来也补上了：`tests/runtime-handover.test.ts`
+用真的插件入口（`src/index.ts` 的 setup）起两个 location 的实例，
+把「全程只有一条连接」「换手不重连」「换手期间工具不消失」「最后一个实例卸载后连接被关掉」
+这几条钉死；`docs/reviews/runtime-handover-plan.md` 里的同一句同步改成已覆盖。
 
 ---
 
@@ -716,4 +718,6 @@ canSend: () => botLock?.isHeld() ?? false,
 - **面板仍只在持锁实例里起**（中危 1）：用户手册已与实现对齐，
   但「让面板脱离锁」这个可选项还没做。
 - **跨进程共享运行时仍未实现**：`known-issues.md` 记着这条，本轮没有触及。
-- **两个 location 之间换手的集成用例仍未覆盖**：需要完整的插件宿主。
+- **两个 location 之间换手的集成用例**：已补在 `tests/runtime-handover.test.ts`：
+  真的插件入口起两个 location 的实例，断言全程只有一条 NapCat 连接、换手不重连、
+  换手期间另一个 location 的工具不消失、最后一个实例卸载后连接被关掉。
