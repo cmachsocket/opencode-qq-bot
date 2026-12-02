@@ -18,9 +18,12 @@ import { DiarySummarizer } from "./diary/summary"
 import { resolveHome } from "./home"
 import {
   claimInstance,
+  hasOtherLockWaiter,
+  napcatOwner,
   notifyLockReleased,
   onLockReleased,
   publishHandover,
+  registerLockWaiter,
   runtimeChannel,
   takeHandover,
 } from "./instance"
@@ -249,6 +252,32 @@ const initializer = {
     // 卸载步骤随资源一起登记：初始化还没结束时新实例就会来要清理函数，
     // 那时 dispose 必须已经可用，否则两份实例并存，谁的工具生效全看谁后注册。
     const cleanup = new Cleanup()
+    // 等锁登记：持锁者卸载时据此判断有没有人接手连接。
+    const waiterToken = {}
+    const unregisterWaiter = registerLockWaiter(waiterToken)
+    cleanup.add("注销等锁登记", () => unregisterWaiter(), CleanupOrder.lease)
+    // 连接属主：机器级锁决定谁能消费消息，属主决定谁负责这条连接。
+    const owner = napcatOwner<QQClient>()
+    // 这个实例手上的连接：交接时交给下一任持有者。
+    let activeClient: QQClient | undefined
+    cleanup.add(
+      "断开 NapCat",
+      () => {
+        const client = activeClient
+        activeClient = undefined
+        if (!client) return
+        // 还有别的实例在等锁：连接交出去，别关。
+        if (hasOtherLockWaiter(waiterToken)) {
+          client.clearSubscriptions()
+          owner.release()
+          return
+        }
+        // 没人接手：连接由属主关掉，只关一次。
+        if (owner.current() === client) owner.dispose()
+        else client.dispose()
+      },
+      CleanupOrder.napcat,
+    )
     let disposeStarted = false
     const dispose = async () => {
       if (disposeStarted) return
@@ -406,8 +435,14 @@ const initializer = {
         cleanup.add("停止角色设定热重载", () => souls.dispose(), CleanupOrder.souls)
         await souls.loadDefault()
 
-        const client = new QQClient(config.napcat, logger)
-        cleanup.add("断开 NapCat", () => client.dispose(), CleanupOrder.napcat)
+        // 连接属主：上一任交出来的连接直接接手，不必断开重连。
+        const handed = owner.current()
+        const client =
+          handed && handed.connected !== false ? handed : new QQClient(config.napcat, logger)
+        // 上一任订阅的消息事件要摘掉：留着就会重复消费同一条消息。
+        client.clearSubscriptions()
+        owner.adopt(client)
+        activeClient = client
         panelRuntime.client = client
         // 每个聊天各自的工作目录：会话与入站媒体都按聊天隔离，出站白名单也按角色收窄。
         const workspaces = new ChatWorkspaces(home.directory, logger, config.media.allowedDirs)

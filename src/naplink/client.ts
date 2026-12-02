@@ -12,6 +12,9 @@ import { redactUrl } from "../sensitive"
 
 const MEDIA_SEGMENT_TYPES = ["image", "video", "record", "audio", "file"] as const
 
+/** SDK 事件监听器的类型。 */
+type NapCatListener = Parameters<NapLink["on"]>[1]
+
 type MediaSegmentType = (typeof MEDIA_SEGMENT_TYPES)[number]
 
 interface MediaSegmentData {
@@ -147,6 +150,8 @@ export class QQClient {
   private reconnectCount = 0
   /** 最后一次重连的时间（毫秒）。 */
   private lastReconnect: number | undefined
+  /** 自己订阅的消息事件：连接交出去时要摘掉。 */
+  private readonly subscriptions: Array<{ event: string; handler: NapCatListener }> = []
 
   constructor(
     private readonly config: NapcatConfig,
@@ -281,17 +286,39 @@ export class QQClient {
 
   /** 订阅群消息事件。 */
   onGroupMessage(handler: (event: GroupMessageEvent) => void): void {
-    this.link.on("message.group.normal", handler)
+    this.subscribe("message.group.normal", handler)
   }
 
   /** 订阅私聊消息事件（好友、临时会话等）。 */
   onPrivateMessage(handler: (event: PrivateMessageEvent) => void): void {
-    this.link.on("message.private", handler)
+    this.subscribe("message.private", handler)
   }
 
   /** 订阅通知类事件（撤回、进退群、戳一戳等）。 */
   onNotice(handler: (event: NoticeEvent) => void): void {
-    this.link.on("notice", handler)
+    this.subscribe("notice", handler)
+  }
+
+  /**
+   * 摘掉自己订阅的消息事件。
+   *
+   * 连接交给下一任持有者时用：上一任的回调留着就会重复消费同一条消息。
+   * 只摘自己订阅的，SDK 自己的连接监听不动。
+   */
+  clearSubscriptions(): void {
+    for (const { event, handler } of this.subscriptions.splice(0)) {
+      try {
+        this.link.off(event, handler)
+      } catch (error) {
+        this.logger.warn("摘除 NapCat 事件订阅失败", error)
+      }
+    }
+  }
+
+  /** 订阅消息事件并记下来，方便交接时摘掉。 */
+  private subscribe(event: string, handler: NapCatListener): void {
+    this.link.on(event, handler)
+    this.subscriptions.push({ event, handler })
   }
 
   /** 机器人自己的 QQ 号，未连接时返回 undefined。 */

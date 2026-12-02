@@ -15,6 +15,7 @@
  * 免得正在跑的那一轮在上游白跑、回复丢掉。
  */
 
+import { createNapCatOwner, type NapCatConnection, type NapCatOwner } from "./runtime/napcat-owner"
 import type { HandoverState } from "./session/manager"
 
 export interface PluginInstance {
@@ -67,6 +68,10 @@ interface Host {
   listeners: Set<(runtime: unknown) => void>
   /** 机器级锁释放的通知列表。 */
   lockListeners: Set<() => void>
+  /** NapCat 连接的属主：同一进程里唯一。 */
+  napcatOwner?: unknown
+  /** 正在等机器级锁的实例。 */
+  waiters: Set<object>
 }
 
 const HOST_KEY = "__opencodeQQBotHost__"
@@ -80,9 +85,15 @@ function host(): Host {
     state.slots ??= new Map()
     state.listeners ??= new Set()
     state.lockListeners ??= new Set()
+    state.waiters ??= new Set()
     return state as Host
   }
-  const created: Host = { slots: new Map(), listeners: new Set(), lockListeners: new Set() }
+  const created: Host = {
+    slots: new Map(),
+    listeners: new Set(),
+    lockListeners: new Set(),
+    waiters: new Set(),
+  }
   global[HOST_KEY] = created
   return created
 }
@@ -197,4 +208,41 @@ export function onLockReleased(listener: () => void): () => void {
 export function notifyLockReleased(): void {
   const state = host()
   for (const listener of [...state.lockListeners]) listener()
+}
+
+/**
+ * 取进程内的 NapCat 连接属主。
+ *
+ * 属主跟着进程走，不跟着模块走：模块热重载后仍是同一个属主，
+ * 连接才不会因为重新加载插件而被丢掉。
+ */
+export function napcatOwner<T extends NapCatConnection>(): NapCatOwner<T> {
+  const state = host()
+  state.napcatOwner ??= createNapCatOwner()
+  return state.napcatOwner as NapCatOwner<T>
+}
+
+/**
+ * 登记一个正在等机器级锁的实例。
+ *
+ * 持锁者卸载时要先看有没有人接手：有就把连接交出去，没有才关掉。
+ *
+ * @param token 用来区分实例的凭据，一般用实例自己的对象。
+ * @returns 注销函数。
+ */
+export function registerLockWaiter(token: object): () => void {
+  const state = host()
+  state.waiters.add(token)
+  return () => {
+    state.waiters.delete(token)
+  }
+}
+
+/** 除自己之外还有没有别的实例在等锁。 */
+export function hasOtherLockWaiter(token: object): boolean {
+  const state = host()
+  for (const waiter of state.waiters) {
+    if (waiter !== token) return true
+  }
+  return false
 }
