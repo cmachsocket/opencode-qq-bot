@@ -155,4 +155,71 @@ describe("接管重试定时器", () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(claim).not.toHaveBeenCalled()
   })
+
+  it("被唤醒时立刻试一次，不必等下一个周期", async () => {
+    vi.useFakeTimers()
+    const claim = vi.fn(async () => false)
+    const timer = startClaimTimer({
+      intervalMs: 1000,
+      shouldTry: () => true,
+      claim,
+      onClaimed: async () => {},
+      onError: () => {},
+    })
+
+    timer.wake()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(claim).toHaveBeenCalledTimes(1)
+
+    timer.stop()
+  })
+
+  it("不该试的时候唤醒也不试", async () => {
+    vi.useFakeTimers()
+    const claim = vi.fn(async () => false)
+    const timer = startClaimTimer({
+      intervalMs: 1000,
+      shouldTry: () => false,
+      claim,
+      onClaimed: async () => {},
+      onError: () => {},
+    })
+
+    timer.wake()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(claim).not.toHaveBeenCalled()
+
+    timer.stop()
+  })
+
+  it("上一次尝试还没结束时不再叠加一次", async () => {
+    vi.useFakeTimers()
+    let finish: (() => void) | undefined
+    const claim = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      return false
+    })
+    const timer = startClaimTimer({
+      intervalMs: 1000,
+      shouldTry: () => true,
+      claim,
+      onClaimed: async () => {},
+      onError: () => {},
+    })
+
+    timer.wake()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(claim).toHaveBeenCalledTimes(1)
+
+    // 上一次还在跑：唤醒不再叠加一次尝试。
+    timer.wake()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(claim).toHaveBeenCalledTimes(1)
+
+    finish?.()
+    await vi.advanceTimersByTimeAsync(0)
+    timer.stop()
+  })
 })

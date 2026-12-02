@@ -65,6 +65,8 @@ interface Host {
   runtime?: unknown
   /** 运行时变化的通知列表。 */
   listeners: Set<(runtime: unknown) => void>
+  /** 机器级锁释放的通知列表。 */
+  lockListeners: Set<() => void>
 }
 
 const HOST_KEY = "__opencodeQQBotHost__"
@@ -77,9 +79,10 @@ function host(): Host {
     const state = existing as Partial<Host>
     state.slots ??= new Map()
     state.listeners ??= new Set()
+    state.lockListeners ??= new Set()
     return state as Host
   }
-  const created: Host = { slots: new Map(), listeners: new Set() }
+  const created: Host = { slots: new Map(), listeners: new Set(), lockListeners: new Set() }
   global[HOST_KEY] = created
   return created
 }
@@ -171,4 +174,27 @@ export function runtimeChannel<T>(): RuntimeChannel<T> {
       }
     },
   }
+}
+
+/**
+ * 订阅「机器级锁可能空出来了」的通知。
+ *
+ * 机器级锁是跨进程的文件锁：抢不到的一方只能按自己的节奏重试（默认 30 秒一轮）。
+ * 同一进程里的实例之间可以直接通气——锁空出来时立刻通知，
+ * 接管延迟从「最长一个重试周期」降到毫秒级。
+ *
+ * 跨进程的实例收不到这个通知，仍按自己的重试周期来。
+ */
+export function onLockReleased(listener: () => void): () => void {
+  const state = host()
+  state.lockListeners.add(listener)
+  return () => {
+    state.lockListeners.delete(listener)
+  }
+}
+
+/** 通知同进程里的其它实例：机器级锁可能已经空出来了，可以立刻去抢。 */
+export function notifyLockReleased(): void {
+  const state = host()
+  for (const listener of [...state.lockListeners]) listener()
 }

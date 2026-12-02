@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   claimInstance,
+  notifyLockReleased,
+  onLockReleased,
   publishHandover,
   runtimeChannel,
   takeHandover,
@@ -200,6 +202,31 @@ describe("共享运行时的发布通道", () => {
     unsubscribe()
 
     channel.publish("runtime-a")
+    expect(listener).not.toHaveBeenCalled()
+  })
+})
+
+describe("机器级锁释放的通知", () => {
+  it("通知会送到每个订阅者", () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const unsubscribeFirst = onLockReleased(first)
+    const unsubscribeSecond = onLockReleased(second)
+
+    notifyLockReleased()
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+
+    unsubscribeFirst()
+    unsubscribeSecond()
+  })
+
+  it("退订之后不再收到通知", () => {
+    const listener = vi.fn()
+    const unsubscribe = onLockReleased(listener)
+    unsubscribe()
+
+    notifyLockReleased()
     expect(listener).not.toHaveBeenCalled()
   })
 })

@@ -16,7 +16,14 @@ import { diaryEnabled } from "./diary/scope"
 import { DiaryStore } from "./diary/store"
 import { DiarySummarizer } from "./diary/summary"
 import { resolveHome } from "./home"
-import { claimInstance, publishHandover, runtimeChannel, takeHandover } from "./instance"
+import {
+  claimInstance,
+  notifyLockReleased,
+  onLockReleased,
+  publishHandover,
+  runtimeChannel,
+  takeHandover,
+} from "./instance"
 import { KeepAlive } from "./keepalive"
 import { createLogger, closeLogger, defaultLogDir, flushLogger, setLogLevel } from "./logger"
 import { OutboundMedia } from "./media-path"
@@ -230,6 +237,8 @@ const initializer = {
 
     // 机器级锁：抢不到就保持安静，等持有者退出后再接管。
     let botLock: BotLock | undefined
+    // 失败后的冷却：运行时搭不起来时别再立刻重试，否则会原地打转。
+    let retryNotBefore = 0
     // 卸载标记：初始化途中被接管时立刻置位，让后面的初始化步骤自己停下。
     let disposed = false
     // 主动说话的定时器：初始化没走到那一步时也是 undefined。
@@ -277,6 +286,8 @@ const initializer = {
         } finally {
           // 释放失败也要清掉句柄，否则下一次接管会被自己挡住。
           botLock = undefined
+          // 锁空出来了：同进程里的其它实例可以立刻来接手。
+          notifyLockReleased()
         }
       },
       CleanupOrder.lock,
@@ -333,6 +344,10 @@ const initializer = {
             // 心跳失效意味着锁已不再独占，立刻停止投递，等重新抢到锁再消费。
             logger.error("机器人连接锁失效，停止接收 QQ 消息", error)
             botLock = undefined
+            // 锁已经易主：别立刻重抢，等一个周期再说。
+            retryNotBefore = Date.now() + CLAIM_RETRY_MS
+            // 也可能锁已经空出来了，让同进程里的其它实例试试。
+            notifyLockReleased()
           },
         })
       } catch (error) {
@@ -360,6 +375,9 @@ const initializer = {
         await lock.release()
       } catch (error) {
         logger.error("释放机器人连接锁失败", error)
+      } finally {
+        // 锁空出来了：同进程里的其它实例可以立刻来接手。
+        notifyLockReleased()
       }
     }
 
@@ -911,6 +929,8 @@ const initializer = {
       },
       // 初始化失败还占着锁的话，别的实例永远接不了手；先把锁放掉再往上抛。
       onFailure: async () => {
+        // 运行时搭不起来：冷却一个周期，别原地重试打转。
+        retryNotBefore = Date.now() + CLAIM_RETRY_MS
         await releaseBotLock()
       },
     })
@@ -920,7 +940,7 @@ const initializer = {
     // 先装定时器再抢锁：首次初始化失败时要保证后面还有重试。
     const claimTimer = startClaimTimer({
       intervalMs: CLAIM_RETRY_MS,
-      shouldTry: () => botLock === undefined,
+      shouldTry: () => botLock === undefined && Date.now() >= retryNotBefore,
       claim: claimBot,
       onClaimed: async () => {
         // 拿到锁才搭运行时：工具、钩子与 NapCat 连接都归持有者。
@@ -928,10 +948,13 @@ const initializer = {
       },
       onError: (error: unknown) => logger.error("接管机器人连接失败", error),
     })
+    // 锁空出来时同进程里的其它实例立刻去抢：不用等 30 秒一轮的轮询。
+    const unsubscribeLockReleased = onLockReleased(() => claimTimer.wake())
     cleanup.add(
       "停止接管重试定时器",
       () => {
         claimTimer.stop()
+        unsubscribeLockReleased()
         if (proactiveTimer) clearInterval(proactiveTimer)
       },
       CleanupOrder.events,

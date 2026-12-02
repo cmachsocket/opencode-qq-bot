@@ -58,10 +58,16 @@
 - 一台机器只留一个 opencode 进程；另一个停掉。
 - 跨进程共享运行时未实现。
 
+### 接管延迟
+
+- 同一进程内：持锁者释放锁后会立刻通知其它实例去抢，接管几乎无延迟。
+- 跨进程：收不到通知，等不到锁的那一方仍按 30 秒一轮的周期重试。
+
 ### 相关代码位置
 
-- `src/instance.ts`：`runtimeChannel()`（进程内发布通道）。
+- `src/instance.ts`：`runtimeChannel()`（进程内发布通道）、`onLockReleased()`（锁释放通知）。
 - `src/runtime/share.ts`：共享运行时的注册与注销。
+- `src/runtime/claim.ts`：接管重试定时器，`wake()` 供锁释放通知触发。
 - `src/bot-lock.ts`：机器级锁。
 
 ## 上游执行卡住时消息会卡在队列，上游收不到新消息
