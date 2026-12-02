@@ -15,9 +15,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 
-/** 假的 NapCat 传输层：连接与事件都留在进程内，方便数连接次数。 */
+/** 假的 NapCat 传输层：连接与事件都留在进程内，方便数连接次数、投递消息。 */
 const naplink = vi.hoisted(() => ({
   instances: [] as Array<{ connectCount: number; disposeCount: number; connected: boolean }>,
+  /** 事件订阅：事件名 → 回调。 */
+  handlers: new Map<string, Set<(event: unknown) => void>>(),
 }))
 
 vi.mock("@naplink/naplink", () => {
@@ -33,8 +35,14 @@ vi.mock("@naplink/naplink", () => {
     constructor() {
       naplink.instances.push(this)
     }
-    on(): void {}
-    off(): void {}
+    on(event: string, handler: (event: unknown) => void): void {
+      const handlers = naplink.handlers.get(event) ?? new Set()
+      handlers.add(handler)
+      naplink.handlers.set(event, handlers)
+    }
+    off(event: string, handler: (event: unknown) => void): void {
+      naplink.handlers.get(event)?.delete(handler)
+    }
     async connect(): Promise<void> {
       // 跟真 SDK 一样：已经连上了就什么都不做，不会重连。
       if (this.connected) return
@@ -74,6 +82,14 @@ interface Location {
   liveTools: number
   /** TUI 命令注册了几批。 */
   commandBatches: number
+  /** 投进上游会话的轮次。 */
+  prompts: Array<{ sessionID: string; text: string }>
+  /** 新建的会话 id。 */
+  created: string[]
+  /** 插件存储：每个 location 一份。 */
+  storage: Map<string, unknown>
+  /** 注册的会话钩子：名字 → 最后注册的那个。 */
+  sessionHooks: Map<string, (event: unknown) => Promise<void>>
 }
 
 /** 造一个 location 的假宿主。 */
@@ -84,9 +100,13 @@ function createLocation(directory: string): Location {
     batches: 0,
     liveTools: 0,
     commandBatches: 0,
+    prompts: [],
+    created: [],
+    storage: new Map<string, unknown>(),
+    sessionHooks: new Map<string, (event: unknown) => Promise<void>>(),
   }
   const sessions = new Map<string, Record<string, unknown>>()
-  const storage = new Map<string, unknown>()
+  const storage = location.storage
   const tools = new Set<string>()
   let created = 0
 
@@ -108,12 +128,17 @@ function createLocation(directory: string): Location {
         const id = `session-${created}`
         const session = { id, ...input }
         sessions.set(id, session)
+        location.created.push(id)
         return session
       },
       get: async (input: { sessionID: string }) =>
         sessions.get(input.sessionID) ?? { id: input.sessionID },
       list: async () => ({ data: [] }),
-      prompt: async () => {},
+      prompt: async (input: { sessionID: string; text?: string }) => {
+        location.prompts.push({ sessionID: input.sessionID, text: input.text ?? "" })
+        // 这一轮一直不结束：在途状态留在这一侧，等着换手。
+        await new Promise<void>(() => {})
+      },
       synthetic: async () => {},
       remove: async () => {},
       interrupt: async () => ({ interrupted: true }),
@@ -122,7 +147,10 @@ function createLocation(directory: string): Location {
       switchAgent: async () => {},
       switchModel: async () => {},
       context: async () => ({}),
-      hook: async () => ({ dispose: async () => {} }),
+      hook: async (name: string, handler: (event: unknown) => Promise<void>) => {
+        location.sessionHooks.set(name, handler)
+        return { dispose: async () => {} }
+      },
     },
     tool: {
       list: async () => [...tools].map((id) => ({ id })),
@@ -193,6 +221,28 @@ async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> 
   throw new Error("等待条件成立超时")
 }
 
+/** 往假传输层投一条 @ 机器人的群消息。 */
+function emitGroupMessage(): void {
+  const event = {
+    post_type: "message",
+    message_type: "group",
+    sub_type: "normal",
+    group_id: 100,
+    message_id: 1,
+    user_id: 10001,
+    self_id: 10000,
+    time: 1,
+    raw_message: "",
+    font: 0,
+    sender: { user_id: 10001 },
+    message: [
+      { type: "at", data: { qq: "10000" } },
+      { type: "text", data: { text: "在吗" } },
+    ],
+  }
+  for (const handler of naplink.handlers.get("message.group.normal") ?? []) handler(event)
+}
+
 describe("两个 location 之间的换手", () => {
   let root = ""
   let previousXdg: string | undefined
@@ -220,6 +270,8 @@ describe("两个 location 之间的换手", () => {
         proactive: { enabled: false },
         keepAlive: { enabled: false },
         trace: { enabled: false },
+        // 不攒消息：收到就投出去，这一轮才会真的在跑。
+        collect: { groupMs: 0, privateMs: 0 },
         log: { level: "error", dir: join(root, "logs") },
       }),
       "utf8",
@@ -322,5 +374,55 @@ describe("两个 location 之间的换手", () => {
     await disposeSecond()
     expect(naplink.instances[0]?.disposeCount).toBe(1)
     expect(naplink.instances[0]?.connected).toBe(false)
+  })
+
+  it("持锁者有在途轮次时卸载，接手方接手这一轮", async () => {
+    const first = createLocation(join(root, "location-a"))
+    const second = createLocation(join(root, "location-b"))
+
+    const disposeFirst = (await plugin.setup(first.ctx)) as () => Promise<void>
+    disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+    const channel = runtimeChannel<ObservedRuntime>()
+    const runtime = channel.current()
+
+    // 持锁的一侧收到一条 @ 机器人的群消息：这一轮投进上游会话后一直还没结束。
+    emitGroupMessage()
+    await waitFor(() => first.prompts.length === 1)
+    expect(first.prompts[0]?.sessionID).toBe("session-1")
+
+    await disposeFirst()
+
+    // 接手方拿到机器锁，也在同一轮上接手了在途状态。
+    const hookBefore = second.sessionHooks.get("context")
+    await waitFor(() => channel.current() !== runtime)
+    // 本地服务按新运行时重新注册：钩子换成了新的一份（对应接手方自己的管理器）。
+    await waitFor(() => second.sessionHooks.get("context") !== hookBefore)
+    // 接手方没有另起会话，也没有把这一轮重投一遍：它还在上游跑着。
+    expect(second.created).toEqual([])
+    expect(second.prompts).toEqual([])
+
+    // 上下文钩子按在途轮次注入提示：这一轮还在跑，回复要求也带过来了。
+    const contextHook = second.sessionHooks.get("context")
+    expect(contextHook).toBeDefined()
+    const event = {
+      sessionID: "session-1",
+      tools: { qq_send_message: {} },
+      system: [] as Array<{ type: string; text: string }>,
+    }
+    await contextHook?.(event)
+    // 只认唤醒提示这一条：人格设定里也有「必须回复」的字样，不能混在一起。
+    expect(event.system.map((item) => item.text)).toContain("你被 @ 了，必须回复。")
+
+    // 绑定与在途记录都指向原来那个会话：接手方把这一轮记成了自己的。
+    await waitFor(() => second.storage.has("inflight"), 3_000)
+    const bindings = second.storage.get("bindings") as Record<string, { sessionID: string }>
+    expect(bindings["group:100"]?.sessionID).toBe("session-1")
+    const inflight = second.storage.get("inflight") as Record<
+      string,
+      { sessionID: string; atMe: boolean; role: string }
+    >
+    expect(inflight["group:100"]?.sessionID).toBe("session-1")
+    expect(inflight["group:100"]?.atMe).toBe(true)
+    expect(inflight["group:100"]?.role).toBe("owner")
   })
 })

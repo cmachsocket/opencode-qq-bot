@@ -720,4 +720,6 @@ canSend: () => botLock?.isHeld() ?? false,
 - **跨进程共享运行时仍未实现**：`known-issues.md` 记着这条，本轮没有触及。
 - **两个 location 之间换手的集成用例**：已补在 `tests/runtime-handover.test.ts`：
   真的插件入口起两个 location 的实例，断言全程只有一条 NapCat 连接、换手不重连、
-  换手期间另一个 location 的工具不消失、最后一个实例卸载后连接被关掉。
+  换手期间另一个 location 的工具不消失、最后一个实例卸载后连接被关掉，
+  以及持锁者有在途轮次时接手方把这一轮接过去（不另起会话、不重投，上下文钩子仍按
+  在途轮次注入唤醒提示）。
