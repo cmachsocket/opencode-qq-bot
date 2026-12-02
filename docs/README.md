@@ -51,6 +51,7 @@
 | [提交审计 5744ec3](reviews/commit-audit-5744ec3.md)     | 7 个提交：1 高危、2 中危、1 低危，另 1 条提示（已全部修复）        |
 | [提交审计 e2f2dd6](reviews/commit-audit-e2f2dd6.md)     | 18 个提交：2 高危、7 中危、7 低危，未改动代码                      |
 | [提交审计 f631781](reviews/commit-audit-f631781.md)     | 14 个提交：0 高危、3 中危、8 低危，11 条已处置                     |
+| [提交审计 ebaebb3](reviews/commit-audit-ebaebb3.md)     | 7 个提交：2 高危、4 中危、6 低危，未改动代码                       |
 
 ## 竞品对比（`comparisons/`）
 
