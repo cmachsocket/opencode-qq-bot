@@ -92,8 +92,27 @@ interface Location {
   sessionHooks: Map<string, (event: unknown) => Promise<void>>
 }
 
+/** 同一台机器上共用的状态：插件存储与上游会话都在这里。 */
+interface MachineState {
+  /** 插件存储：全机器共用一份。 */
+  storage: Map<string, unknown>
+  /** 上游会话：全机器共用一份。 */
+  sessions: Map<string, Record<string, unknown>>
+  /** 还在跑轮次的会话。 */
+  busy: Set<string>
+}
+
+/** 造一份全机器共用的状态。 */
+function createMachineState(): MachineState {
+  return {
+    storage: new Map<string, unknown>(),
+    sessions: new Map<string, Record<string, unknown>>(),
+    busy: new Set<string>(),
+  }
+}
+
 /** 造一个 location 的假宿主。 */
-function createLocation(directory: string): Location {
+function createLocation(directory: string, machine?: MachineState): Location {
   const location: Location = {
     directory,
     ctx: undefined as unknown as Plugin.Context,
@@ -102,10 +121,11 @@ function createLocation(directory: string): Location {
     commandBatches: 0,
     prompts: [],
     created: [],
-    storage: new Map<string, unknown>(),
+    storage: machine?.storage ?? new Map<string, unknown>(),
     sessionHooks: new Map<string, (event: unknown) => Promise<void>>(),
   }
-  const sessions = new Map<string, Record<string, unknown>>()
+  const sessions = machine?.sessions ?? new Map<string, Record<string, unknown>>()
+  const busy = machine?.busy ?? new Set<string>()
   const storage = location.storage
   const tools = new Set<string>()
   let created = 0
@@ -131,11 +151,17 @@ function createLocation(directory: string): Location {
         location.created.push(id)
         return session
       },
-      get: async (input: { sessionID: string }) =>
-        sessions.get(input.sessionID) ?? { id: input.sessionID },
+      get: async (input: { sessionID: string }) => {
+        const session = sessions.get(input.sessionID) ?? { id: input.sessionID }
+        // 还在跑轮次时上游是忙的：接手方靠这个判断那一轮还活着。
+        return busy.has(input.sessionID)
+          ? { ...session, time: { busy: Date.now(), idle: 0 } }
+          : { ...session, time: { busy: 0, idle: Date.now() } }
+      },
       list: async () => ({ data: [] }),
       prompt: async (input: { sessionID: string; text?: string }) => {
         location.prompts.push({ sessionID: input.sessionID, text: input.text ?? "" })
+        busy.add(input.sessionID)
         // 这一轮一直不结束：在途状态留在这一侧，等着换手。
         await new Promise<void>(() => {})
       },
@@ -221,6 +247,17 @@ async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> 
   throw new Error("等待条件成立超时")
 }
 
+/**
+ * 模拟进程边界：另一个进程里没有任何进程内状态。
+ *
+ * 注册表挂在 globalThis 上，删掉它就等于换了一个进程：
+ * 内存通道、实例槽位、NapCat 连接属主全都重新开始，
+ * 只有共享存储与上游会话还留在外面。
+ */
+function resetProcessState(): void {
+  delete (globalThis as unknown as Record<string, unknown>).__opencodeQQBotHost__
+}
+
 /** 往假传输层投一条 @ 机器人的群消息。 */
 function emitGroupMessage(): void {
   const event = {
@@ -249,14 +286,8 @@ describe("两个 location 之间的换手", () => {
   let previousTmp: string | undefined
   const disposers: Array<() => Promise<void> | void> = []
 
-  beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "qq-bot-handover-"))
-    previousXdg = process.env.XDG_DATA_HOME
-    previousTmp = process.env.TMPDIR
-    // 工作目录与机器级锁都挪进临时目录：别碰真实环境里的实例。
-    process.env.XDG_DATA_HOME = root
-    process.env.TMPDIR = root
-    naplink.instances.length = 0
+  /** 写一份插件配置；测试要改配置时先写再起实例。 */
+  async function writeConfig(overrides: Record<string, unknown> = {}): Promise<void> {
     const home = join(root, "opencode-qq-bot")
     await mkdir(join(home, "config"), { recursive: true })
     await writeFile(
@@ -273,9 +304,21 @@ describe("两个 location 之间的换手", () => {
         // 不攒消息：收到就投出去，这一轮才会真的在跑。
         collect: { groupMs: 0, privateMs: 0 },
         log: { level: "error", dir: join(root, "logs") },
+        ...overrides,
       }),
       "utf8",
     )
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "qq-bot-handover-"))
+    previousXdg = process.env.XDG_DATA_HOME
+    previousTmp = process.env.TMPDIR
+    // 工作目录与机器级锁都挪进临时目录：别碰真实环境里的实例。
+    process.env.XDG_DATA_HOME = root
+    process.env.TMPDIR = root
+    naplink.instances.length = 0
+    await writeConfig()
   })
 
   afterEach(async () => {
@@ -424,5 +467,132 @@ describe("两个 location 之间的换手", () => {
     expect(inflight["group:100"]?.sessionID).toBe("session-1")
     expect(inflight["group:100"]?.atMe).toBe(true)
     expect(inflight["group:100"]?.role).toBe("owner")
+  })
+
+  it("跨进程换手时缓冲的消息交给新进程", async () => {
+    // 攒一会儿再发：消息还在收集窗口里，卸载时没投出去。
+    await writeConfig({ collect: { groupMs: 1_200, privateMs: 0 } })
+    const machine = createMachineState()
+    const first = createLocation(join(root, "location-a"), machine)
+    const second = createLocation(join(root, "location-b"), machine)
+
+    const disposeFirst = (await plugin.setup(first.ctx)) as () => Promise<void>
+
+    emitGroupMessage()
+    // 消息到了，但还在收集窗口里：没有投出去。
+    await waitFor(() => machine.storage.has("activity"))
+    expect(first.prompts).toEqual([])
+
+    await disposeFirst()
+    // 交接状态落进了共享存储：另一个进程能读到。
+    expect(machine.storage.has("handover")).toBe(true)
+
+    // 换进程：进程内的注册表、连接属主全都清空。
+    resetProcessState()
+
+    disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+    // 新进程接手后把攒着的那条消息投了出去。
+    await waitFor(() => second.prompts.length === 1)
+    expect(second.prompts[0]?.text).toContain("在吗")
+    // 取走即删：交接记录不留给下一个实例。
+    expect(machine.storage.has("handover")).toBe(false)
+  })
+
+  it("跨进程换手后在途轮次由新进程接手", async () => {
+    const machine = createMachineState()
+    const first = createLocation(join(root, "location-a"), machine)
+    const second = createLocation(join(root, "location-b"), machine)
+
+    const disposeFirst = (await plugin.setup(first.ctx)) as () => Promise<void>
+
+    // 持锁的一侧收到一条 @ 机器人的群消息：这一轮投进上游会话后一直还没结束。
+    emitGroupMessage()
+    await waitFor(() => first.prompts.length === 1)
+    expect(first.prompts[0]?.sessionID).toBe("session-1")
+
+    await disposeFirst()
+    expect(machine.storage.has("handover")).toBe(true)
+    // 交接记录里带着整个在途轮次：接手方光靠它就能接着跑。
+    const record = machine.storage.get("handover") as {
+      states: Array<{ sessionID?: string; current?: { text: string; atMe: boolean } }>
+    }
+    expect(record.states[0]?.sessionID).toBe("session-1")
+    expect(record.states[0]?.current?.text).toContain("在吗")
+    expect(record.states[0]?.current?.atMe).toBe(true)
+
+    // 换进程：另一个进程里的持有者拿不到内存通道里的状态。
+    resetProcessState()
+
+    // 删掉在途表与绑定表：这两张表是派生快照，
+    // 接手只能靠交接记录本身，否则这条用例证明不了记录是自足的。
+    machine.storage.delete("inflight")
+    machine.storage.delete("bindings")
+
+    disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+    // 新进程没有另起会话，也没有把这一轮重投一遍：它还在上游跑着。
+    expect(second.created).toEqual([])
+    expect(second.prompts).toEqual([])
+
+    // 上下文钩子按在途轮次注入提示：这一轮还在跑，回复要求也带过来了。
+    await waitFor(() => second.sessionHooks.has("context"))
+    const contextHook = second.sessionHooks.get("context")
+    expect(contextHook).toBeDefined()
+    const event = {
+      sessionID: "session-1",
+      tools: { qq_send_message: {} },
+      system: [] as Array<{ type: string; text: string }>,
+    }
+    await contextHook?.(event)
+    // 只认唤醒提示这一条：人格设定里也有「必须回复」的字样，不能混在一起。
+    expect(event.system.map((item) => item.text)).toContain("你被 @ 了，必须回复。")
+
+    // 绑定与在途记录都指向原来那个会话：接手方把这一轮记成了自己的。
+    await waitFor(() => machine.storage.has("inflight"), 3_000)
+    const bindings = machine.storage.get("bindings") as Record<string, { sessionID: string }>
+    expect(bindings["group:100"]?.sessionID).toBe("session-1")
+    const inflight = machine.storage.get("inflight") as Record<
+      string,
+      { sessionID: string; atMe: boolean; role: string }
+    >
+    expect(inflight["group:100"]?.sessionID).toBe("session-1")
+    expect(inflight["group:100"]?.atMe).toBe(true)
+    expect(inflight["group:100"]?.role).toBe("owner")
+  })
+
+  it("跨进程换手时上游已经空闲就不接那一轮", async () => {
+    const machine = createMachineState()
+    const first = createLocation(join(root, "location-a"), machine)
+    const second = createLocation(join(root, "location-b"), machine)
+
+    const disposeFirst = (await plugin.setup(first.ctx)) as () => Promise<void>
+
+    emitGroupMessage()
+    await waitFor(() => first.prompts.length === 1)
+    expect(first.prompts[0]?.sessionID).toBe("session-1")
+
+    // 上游把这一轮跑完了：会话空下来。
+    machine.busy.delete("session-1")
+
+    await disposeFirst()
+    resetProcessState()
+    machine.storage.delete("inflight")
+    machine.storage.delete("bindings")
+
+    disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+    // 那一轮已经结束：接手方不接它，也不重投一遍。
+    expect(second.created).toEqual([])
+    expect(second.prompts).toEqual([])
+
+    // 上下文钩子里没有唤醒提示：没有在途轮次可依。
+    await waitFor(() => second.sessionHooks.has("context"))
+    const contextHook = second.sessionHooks.get("context")
+    expect(contextHook).toBeDefined()
+    const event = {
+      sessionID: "session-1",
+      tools: { qq_send_message: {} },
+      system: [] as Array<{ type: string; text: string }>,
+    }
+    await contextHook?.(event)
+    expect(event.system.map((item) => item.text)).not.toContain("你被 @ 了，必须回复。")
   })
 })

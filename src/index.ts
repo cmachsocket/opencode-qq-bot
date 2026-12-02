@@ -572,6 +572,9 @@ const initializer = {
             // 否则留给下一任持有者（别的 location 的实例接手连接时用得上）。
             if (lease.superseded()) lease.handover(states)
             else publishHandover(states)
+            // 跨进程：另一个进程里的持有者拿不到内存通道里的状态，
+            // 只能从共享存储接手。
+            await manager.writeHandover(states)
           },
           CleanupOrder.handover,
         )
@@ -579,8 +582,13 @@ const initializer = {
         if (disposed) return
         await manager.load()
         // 接管上一实例留下的在途状态：那一轮还在上游跑，丢掉的话这轮的回复就没了。
-        // 来源有两个：别的实例接管本实例时留下的，面板重启时上一代交出来的。
-        const handover = [...takeHandover(ctx.location.directory), ...(carry?.handover ?? [])]
+        // 来源有三个：别的实例接管本实例时留下的，面板重启时上一代交出来的，
+        // 以及另一个进程里的持有者卸载时写进共享存储的。
+        const handover = [
+          ...takeHandover(ctx.location.directory),
+          ...(carry?.handover ?? []),
+          ...(await manager.takeHandover()),
+        ]
         if (handover.length > 0) {
           const adopted = await manager.adoptHandover(handover)
           logger.info(`已接管上一实例的 ${adopted} 个聊天状态`)

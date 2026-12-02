@@ -36,6 +36,16 @@ const POSITIONS_KEY = "positions"
 const INFLIGHT_KEY = "inflight"
 /** 插件存储里保存解绑记录的键：明确解开的绑定不会被旧实例写回来。 */
 const UNBOUND_KEY = "unbound"
+/** 插件存储里保存交接状态的键：在途状态写给下一个持锁的实例。 */
+const HANDOVER_KEY = "handover"
+/**
+ * 共享状态里的交接记录多久算过期。
+ *
+ * 记录是卸载时刚写下的，下一个持锁者通常在半分钟内接手。
+ * 机器被占住、接班进程迟迟没起来时记录会一直留着：
+ * 过期之后不能再拿，那一轮多半早就结束，接着它只会留下一个假的在途轮次。
+ */
+const HANDOVER_TTL_MS = 5 * 60_000
 /** 单个目标最多缓存的消息条数。 */
 export const MAX_BUFFER_TURNS = 100
 /** 单个目标最多缓存的文本与附件字节数。 */
@@ -217,6 +227,143 @@ function parsePosition(value: unknown): HistoryPosition | undefined {
   if (typeof record.id !== "string" || record.id.length === 0) return undefined
   if (typeof record.time !== "number" || !Number.isFinite(record.time)) return undefined
   return { id: record.id, time: record.time }
+}
+
+/** 存进共享存储的轮次：只留接手时用得到的字段。 */
+function toStoredTurn(turn: Turn): Turn {
+  return {
+    ...(turn.id ? { id: turn.id } : {}),
+    text: turn.text,
+    files: turn.files,
+    atMe: turn.atMe,
+    ...(turn.wake ? { wake: turn.wake } : {}),
+    ...(turn.proactive ? { proactive: true } : {}),
+    ...(turn.source ? { source: turn.source } : {}),
+    ...(turn.role ? { role: turn.role } : {}),
+    ...(turn.senderId ? { senderId: turn.senderId } : {}),
+    ...(turn.traceId ? { traceId: turn.traceId } : {}),
+    ...(turn.suppress ? { suppress: true } : {}),
+  }
+}
+
+/** 存进共享存储的交接状态。 */
+function toStoredState(state: HandoverState): HandoverState {
+  return {
+    target: state.target,
+    ...(state.sessionID ? { sessionID: state.sessionID } : {}),
+    ...(state.current ? { current: toStoredTurn(state.current) } : {}),
+    awaitingSend: state.awaitingSend,
+    reminders: state.reminders,
+    lastDispatchAt: state.lastDispatchAt,
+    idleAt: state.idleAt,
+    buffer: state.buffer.map(toStoredTurn),
+    ...(state.pending ? { pending: toStoredTurn(state.pending) } : {}),
+    pendingAttempts: state.pendingAttempts,
+    ...(state.collectUntil !== undefined ? { collectUntil: state.collectUntil } : {}),
+    ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
+    ...(state.historyDone !== undefined ? { historyDone: state.historyDone } : {}),
+  }
+}
+
+/** 解析存储里的轮次，格式不对时忽略。 */
+function parseStoredTurn(value: unknown): Turn | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.text !== "string" || typeof record.atMe !== "boolean") return undefined
+  const source = parsePosition(record.source)
+  return {
+    ...(typeof record.id === "string" ? { id: record.id } : {}),
+    text: record.text,
+    files: parseStoredFiles(record.files),
+    atMe: record.atMe,
+    ...(isWakeReason(record.wake) ? { wake: record.wake } : {}),
+    ...(record.proactive === true ? { proactive: true } : {}),
+    ...(source ? { source } : {}),
+    ...(isRole(record.role) ? { role: record.role } : {}),
+    ...(typeof record.senderId === "string" ? { senderId: record.senderId } : {}),
+    ...(typeof record.traceId === "string" ? { traceId: record.traceId } : {}),
+    ...(record.suppress === true ? { suppress: true } : {}),
+  }
+}
+
+/** 解析存储里的附件列表：只留有 uri 的那些。 */
+function parseStoredFiles(value: unknown): PromptFile[] {
+  if (!Array.isArray(value)) return []
+  const files: PromptFile[] = []
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (typeof record.uri !== "string" || record.uri.length === 0) continue
+    files.push(record as unknown as PromptFile)
+  }
+  return files
+}
+
+/** 解析存储里的目标，格式不对时忽略。 */
+function parseStoredTarget(value: unknown): ChatTarget | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as { kind?: unknown; id?: unknown }
+  if (record.kind !== "group" && record.kind !== "private") return undefined
+  if (typeof record.id !== "number" || !Number.isFinite(record.id)) return undefined
+  return { kind: record.kind, id: record.id }
+}
+
+/** 解析存储里的交接状态，格式不对时忽略这一条。 */
+function parseStoredState(value: unknown): HandoverState | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const target = parseStoredTarget(record.target)
+  if (!target) return undefined
+  const numbers = [record.reminders, record.lastDispatchAt, record.idleAt, record.pendingAttempts]
+  if (!numbers.every((entry) => typeof entry === "number" && Number.isFinite(entry)))
+    return undefined
+  const current = record.current === undefined ? undefined : parseStoredTurn(record.current)
+  const pending = record.pending === undefined ? undefined : parseStoredTurn(record.pending)
+  const buffer: Turn[] = []
+  if (Array.isArray(record.buffer)) {
+    for (const item of record.buffer) {
+      const turn = parseStoredTurn(item)
+      if (turn) buffer.push(turn)
+    }
+  }
+  return {
+    target,
+    ...(typeof record.sessionID === "string" ? { sessionID: record.sessionID } : {}),
+    ...(current ? { current } : {}),
+    awaitingSend: record.awaitingSend === true,
+    reminders: record.reminders as number,
+    lastDispatchAt: record.lastDispatchAt as number,
+    idleAt: record.idleAt as number,
+    buffer,
+    ...(pending ? { pending } : {}),
+    pendingAttempts: record.pendingAttempts as number,
+    ...(typeof record.collectUntil === "number" && Number.isFinite(record.collectUntil)
+      ? { collectUntil: record.collectUntil }
+      : {}),
+    ...(typeof record.turnStartedAt === "number" && Number.isFinite(record.turnStartedAt)
+      ? { turnStartedAt: record.turnStartedAt }
+      : {}),
+    ...(record.historyDone === true ? { historyDone: true } : {}),
+  }
+}
+
+/**
+ * 解析存储里的交接记录。
+ *
+ * 记录是本插件自己写下的，格式不对就整份丢掉：
+ * 半个交接状态比没有更糟，接手方会拿到对不上的会话。
+ */
+function parseHandover(stored: unknown): { at: number; states: HandoverState[] } | undefined {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return undefined
+  const record = stored as { at?: unknown; states?: unknown }
+  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return undefined
+  if (!Array.isArray(record.states)) return undefined
+  const states: HandoverState[] = []
+  for (const item of record.states) {
+    const state = parseStoredState(item)
+    if (state) states.push(state)
+  }
+  return { at: record.at, states }
 }
 
 /** 上游会话是否仍在执行；依据 `time.busy` 是否晚于 `time.idle`。 */
@@ -1124,6 +1271,77 @@ export class SessionManager {
       })
     }
     return handover
+  }
+
+  /**
+   * 把在途状态写进共享存储，让另一个进程里的持锁者接手。
+   *
+   * 进程内的交接走内存通道，跨进程只能靠共享存储：
+   * 插件存储是全机器共用的，下一个拿到机器锁的实例启动时会读走这份状态。
+   *
+   * 没有机器锁就不写：写出去会把接管者刚建的状态盖掉。
+   *
+   * @param states 导出的在途状态。
+   */
+  async writeHandover(states: readonly HandoverState[]): Promise<void> {
+    if (states.length === 0) return
+    if (!this.writable()) return
+    const record = {
+      at: Date.now(),
+      states: states.map(toStoredState),
+    }
+    try {
+      // 单键写入，不存在读-改-写，不用再拿共享状态写锁。
+      await this.ctx.storage.set(HANDOVER_KEY, record as unknown as StoredJson)
+    } catch (error) {
+      this.logger.error("保存交接状态失败", error)
+    }
+  }
+
+  /**
+   * 取走共享存储里的交接状态：跨进程接手在途轮次时用。
+   *
+   * 取走即删：这份状态只交给一个接手方，第二个来拿的只能拿到空表。
+   * 过期的那份也一并清掉，别留给后面的实例。
+   *
+   * @returns 可以接手的聊天状态。
+   */
+  async takeHandover(): Promise<HandoverState[]> {
+    let stored: unknown
+    try {
+      stored = await this.ctx.storage.get(HANDOVER_KEY)
+    } catch (error) {
+      this.logger.warn("读取交接状态失败", error)
+      return []
+    }
+    const record = parseHandover(stored)
+    await this.clearHandover()
+    if (!record) return []
+    if (Date.now() - record.at > HANDOVER_TTL_MS) {
+      this.logger.warn("共享状态里的交接状态已过期，丢弃")
+      return []
+    }
+    const states: HandoverState[] = []
+    for (const item of record.states) {
+      // 那一轮还在上游跑才接：上游已经空闲说明这轮早结束了，
+      // 接着它只会留下一个假的在途轮次，发送工具也会被白白拒掉。
+      if (item.current && item.sessionID && !(await this.sessionRunning(item.sessionID))) {
+        this.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，丢弃这一轮`)
+        states.push({ ...item, current: undefined, awaitingSend: false })
+        continue
+      }
+      states.push(item)
+    }
+    return states
+  }
+
+  /** 清掉共享存储里的交接状态。 */
+  private async clearHandover(): Promise<void> {
+    try {
+      await this.ctx.storage.remove(HANDOVER_KEY)
+    } catch (error) {
+      this.logger.warn("清理交接状态失败", error)
+    }
   }
 
   /** 等这个聊天正在进行的投递结束，最多等 HANDOVER_WAIT_MS。 */

@@ -25,7 +25,8 @@ OpenCode 为每个用到的目录各加载一次插件，同一进程里因此�
 
 非目标：
 
-- **跨进程共享**：另一个进程里的会话仍看不到 qq 工具，已在 `known-issues.md` 记录。
+- **跨进程共享运行时**：另一个进程里的会话仍看不到 qq 工具，已在 `known-issues.md` 记录。
+  在途状态与攒着的消息可以跨进程交接（走共享存储），共享运行时不行。
 - **不移交会话管理器**：`src/session/manager.ts:476` 把 `Plugin.Context` 绑死在实例上（全类 23 处使用），
   移交要重指向 ctx、重新定义持久状态的 location 归属，代价远大于收益。
 - **不改机器级锁的语义**：锁仍按「先 release 再 acquire」换手。
@@ -156,6 +157,20 @@ export interface NapCatOwner<T extends NapCatConnection = NapCatConnection> {
   这一轮一直不结束；接手方没有另起会话、也没有重投这一轮，上下文钩子按在途轮次
   注入「你被 @ 了，必须回复。」，绑定与在途记录都指向原来那个会话）。
 
+跨进程换手的用例也在同一个文件里：交接状态写进共享存储，删掉进程内注册表
+（`globalThis.__opencodeQQBotHost__`）当作换了一个进程，只有共享存储与上游会话留在外面。
+覆盖的断言：
+
+- 跨进程换手时攒着的消息交给新进程（消息在收集窗口里，卸载时没投出去；
+  新进程接手后把它投了出去；交接记录取走即删）；
+- 跨进程换手后在途轮次由新进程接手（删掉在途表与绑定表后，接手只能靠交接记录本身；
+  新进程没有另起会话、也没有重投这一轮，绑定与在途记录都指向原来那个会话）；
+- 跨进程换手时上游已经空闲就不接那一轮（不留下假的在途状态）。
+
+交接状态本身的单元用例在 `tests/handover-storage.test.ts`：写进去的状态由另一个实例
+取走并接手、导出的状态落盘再取走内容不丢、取走即删、过期与坏记录丢掉、
+上游已空闲时只留排队消息、没拿到机器锁不写。
+
 ## 风险
 
 | 风险                     | 缓解                                                                        |
@@ -163,7 +178,7 @@ export interface NapCatOwner<T extends NapCatConnection = NapCatConnection> {
 | 交接瞬间消息短暂无人消费 | **会丢**：旧持有者已摘订阅、新持有者尚未接管，OneBot 事件不在 NapCat 侧排队 |
 | 旧持有者锁已失效却还在发 | `canSend` 读锁的实时状态，锁一失效立刻拒发                                  |
 | 交出的连接没人接手而泄漏 | owner 兜底定时器                                                            |
-| 跨进程仍不解决           | 已在 `known-issues.md` 记录                                                 |
+| 跨进程仍不解决           | 共享运行时仍不跨进程，已在 `known-issues.md` 记录；在途状态可跨进程交接     |
 
 ## 为什么不直接做完整 (b)
 
@@ -181,10 +196,12 @@ export interface NapCatOwner<T extends NapCatConnection = NapCatConnection> {
   `NapCatOwner<T extends NapCatConnection>`，`src/runtime/napcat-owner.ts` 因此不依赖 QQClient，好测。
 - 偏差三：owner 的单例放在 `src/instance.ts`（进程内注册表），`src/runtime/napcat-owner.ts` 只放纯实现，
   避免注册表与属主互相依赖。
-- 已知限制：跨进程仍是两套运行时（另一个进程的会话仍缺 qq 工具），见 `known-issues.md`。
+- 已知限制：共享运行时仍是两套（另一个进程的会话仍缺 qq 工具），见 `known-issues.md`。
 - 补测：两个 location 之间换手的集成用例见 `tests/runtime-handover.test.ts`
   （真的插件入口，只有传输层是假的）。验收标准里的第 1、2、3 条由它覆盖；
   第 4 条（心跳失效后拒发）仍靠 `canSend` 读锁实时状态的实现与单元用例。
+- 补测（跨进程）：交接状态写进共享存储（`handover` 键），下一个拿到机器锁的实例
+  无论在哪个进程都能取走。进程内的内存通道仍是快路径，共享存储是跨进程的那条路。
 
 ## 验收标准
 
