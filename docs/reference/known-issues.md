@@ -309,7 +309,7 @@
 
 ### 现象
 
-- `bun audit --production --audit-level=high` 报出 9 条 high 级别的 `tar` 通告，全部落在 `tar@7.5.24`。
+- `bun audit --production --audit-level=high` 报出 16 条 high 级别的 `tar` 通告，全部落在 `tar@7.5.24`。
 - CI 改用 `bun run audit:prod`：同一条审计命令，额外逐条 `--ignore` 上面这些通告，才走得过去。
 
 ### 触发条件
@@ -319,9 +319,15 @@
 
 ### 根因
 
-- 通告覆盖 `tar >= 7.5.22, < 8.0.0`；`tar@8` 是破坏性重写：`tar.x` 变成 `extract` 的别名并返回 Promise，不再是流。
-- `pacote@21.5.1` 还在用流式接口（`tar.x(...)` 加 `extractor.on("end")`），强行换成 8.x 会让
+- 16 条通告覆盖 `tar` 7.x 的多个区间（`>= 7.5.0, < 8.0.0` 到 `< 8.0.2`），只在 `tar@8` 才修得掉。
+- `tar@8` 是破坏性重写：`x` 变成 `extract` 的别名、`c` 变成 `create` 的别名，两者都返回 Promise，不再是流。
+- `pacote@21.5.1` 还在用流式接口：`lib/fetcher.js` 里 `tar.x(...)` 之后 `tarball.pipe(extractor)`，
+  `lib/dir.js` 里 `tar.c(...).on("error", ...).pipe(stream)`，强行换成 8.x 会让
   `@opencode/util` 的 npm 安装路径直接崩掉。
+- 上游暂时给不出解法：`@opencode/plugin` 与 `@opencode/util` 的最新发布版都还是 2.4.3，
+  仍然钉住 `pacote@21.5.1` 与 `@npmcli/arborist@9.4.0`；把整条链换成大版本也没用，
+  `pacote@22.0.1` 依赖的仍是 `tar@^7.4.3`，`node-gyp@13.1.0` 依赖的仍是 `tar@^7.5.7`。
+  要清掉通告只能把 `tar` 本身覆盖成 8.x，而这条路会踩到上面 `pacote` 的流式接口。
 - 降到 `tar@7.5.21` 也不干净：那个版本上另有 6 条通告。
 
 ### 影响
@@ -338,7 +344,7 @@
 ### 处理
 
 - 暂不升级 tar：等上游 `@opencode/util` 换到兼容 tar 8 的 `pacote` 版本再一起升。
-- CI 改用 `bun run audit:prod`：被忽略的通告逐条写在 `package.json` 的脚本里，
+- CI 改用 `bun run audit:prod`：被忽略的 16 条通告逐条写在 `package.json` 的脚本里，
   其余任何新通告仍然会让 CI 变红。上游修好后把这个脚本改回原样。
 
 ### 相关代码位置
