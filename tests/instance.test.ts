@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest"
-import { claimInstance, takeHandover, type PluginInstance } from "../src/instance"
+import { describe, expect, it, vi } from "vitest"
+import {
+  claimInstance,
+  publishHandover,
+  runtimeChannel,
+  takeHandover,
+  type PluginInstance,
+} from "../src/instance"
 import type { HandoverState } from "../src/session/manager"
 
 let sequence = 0
@@ -36,10 +42,10 @@ describe("claimInstance", () => {
     second.lease.release()
   })
 
-  it("keeps the slot when the claimed working directory differs", () => {
+  it("keeps instances of different locations side by side", () => {
     const first = claimInstance("/work/a", "project-a")
     const second = claimInstance("/work/b", "project-b")
-    expect(second.occupied).toBe("/work/a")
+    // 工具表按 location 隔离：不同目录的实例要同时活着，各自注册各自的工具。
     expect(second.previous).toBeUndefined()
     second.lease.release()
 
@@ -135,5 +141,65 @@ describe("实例交接", () => {
     expect(takeHandover()).toEqual([handoverState])
 
     second.lease.release()
+  })
+
+  it("发布给下一任持有者的状态由后来者取走", () => {
+    publishHandover([handoverState])
+    expect(takeHandover()).toEqual([handoverState])
+    expect(takeHandover()).toEqual([])
+  })
+
+  it("没有状态时不发布", () => {
+    publishHandover([])
+    expect(takeHandover()).toEqual([])
+  })
+})
+
+describe("共享运行时的发布通道", () => {
+  it("发布后订阅者能看到新的运行时", () => {
+    const channel = runtimeChannel<string>()
+    const seen: Array<string | undefined> = []
+    const unsubscribe = channel.subscribe((runtime) => seen.push(runtime))
+
+    expect(channel.current()).toBeUndefined()
+    channel.publish("runtime-a")
+    expect(channel.current()).toBe("runtime-a")
+    expect(seen).toEqual(["runtime-a"])
+
+    unsubscribe()
+  })
+
+  it("撤销运行时后订阅者收到空值", () => {
+    const channel = runtimeChannel<string>()
+    const seen: Array<string | undefined> = []
+    channel.subscribe((runtime) => seen.push(runtime))
+
+    const runtime = "runtime-a"
+    channel.publish(runtime)
+    channel.clear(runtime)
+    expect(channel.current()).toBeUndefined()
+    expect(seen).toEqual(["runtime-a", undefined])
+  })
+
+  it("不会撤掉别人发布的运行时", () => {
+    const channel = runtimeChannel<string>()
+    const first = "runtime-a"
+    const second = "runtime-b"
+    channel.publish(first)
+    channel.publish(second)
+
+    // 旧持有者迟到一步的撤销不能把新持有者的运行时清掉。
+    channel.clear(first)
+    expect(channel.current()).toBe(second)
+  })
+
+  it("退订之后不再收到通知", () => {
+    const channel = runtimeChannel<string>()
+    const listener = vi.fn()
+    const unsubscribe = channel.subscribe(listener)
+    unsubscribe()
+
+    channel.publish("runtime-a")
+    expect(listener).not.toHaveBeenCalled()
   })
 })

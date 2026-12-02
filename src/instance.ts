@@ -1,12 +1,15 @@
 /**
- * 进程内单实例注册表。
+ * 进程内注册表：按 location 分槽位，另有一条共享运行时的发布通道。
  *
- * 同一台机器上只允许一个插件实例：OpenCode 可能为不同项目目录加载插件，
- * 新实例会接管旧实例并让旧实例整体卸载，避免同时存在多条 NapCat 连接
- * 与重复的消息处理。注册表挂在 globalThis 上，模块重载后依然有效。
+ * OpenCode 会为每个用到的目录各加载一次插件，同一个进程里因此会有多个实例。
+ * 工具与钩子按 location 隔离：目录里的会话只能用这一侧注册的工具，
+ * 所以每个实例都要在自己那一侧注册一份。
  *
- * 槽位绑定到机器人固定的工作目录：只有同一目录的实例才能互相接管，
- * 否则会话上下文会落在不同项目里。
+ * NapCat 连接只能有一条：运行时（连接、会话管理器这些）由抢到机器级锁的
+ * 实例搭好，再通过注册表发布给同一进程里的其它实例复用。
+ *
+ * 槽位按 location 绑定：同一目录重载时新实例接管旧实例，
+ * 其它目录的实例互不干扰。注册表挂在 globalThis 上，模块重载后依然有效。
  *
  * 接管时旧实例把在途状态留在注册表里，新实例取走并继续，
  * 免得正在跑的那一轮在上游白跑、回复丢掉。
@@ -25,7 +28,7 @@ export interface InstanceLease {
   setDispose(dispose: () => Promise<void>): void
   /** Clears the slot only when this lease still owns it. */
   release(): void
-  /** 本实例是否已经被更新的实例接管。 */
+  /** 本实例是否已经被同一 location 的新实例接管。 */
   superseded(): boolean
   /**
    * 把在途状态留给接管本实例的新实例。
@@ -36,17 +39,32 @@ export interface InstanceLease {
 }
 
 export interface InstanceClaim {
-  /** 同一工作目录下被接管的旧实例。 */
+  /** 同一 location 下被接管的旧实例。 */
   previous?: PluginInstance
-  /** 槽位已被其它工作目录占用时给出该目录，调用方应停止运行。 */
-  occupied?: string
   lease: InstanceLease
 }
 
+/** 共享运行时的发布通道。 */
+export interface RuntimeChannel<T> {
+  /** 当前的共享运行时；还没有持有者时是 undefined。 */
+  current(): T | undefined
+  /** 发布共享运行时：换代时旧运行时被顶掉。 */
+  publish(runtime: T): void
+  /** 撤销自己发布的运行时；别人发布的不会被清掉。 */
+  clear(runtime: T): void
+  /** 订阅运行时变化：发布或撤销时回调；返回退订函数。 */
+  subscribe(listener: (runtime: T | undefined) => void): () => void
+}
+
 interface Host {
-  active?: { directory: string; instance: PluginInstance }
+  /** location → 该 location 当前占用的实例。 */
+  slots: Map<string, { instance: PluginInstance }>
   /** 上一实例留下的在途状态，由接管它的新实例取走。 */
   handover?: HandoverState[]
+  /** 共享运行时：持有者发布，其它 location 的实例复用。 */
+  runtime?: unknown
+  /** 运行时变化的通知列表。 */
+  listeners: Set<(runtime: unknown) => void>
 }
 
 const HOST_KEY = "__opencodeQQBotHost__"
@@ -54,8 +72,14 @@ const HOST_KEY = "__opencodeQQBotHost__"
 function host(): Host {
   const global = globalThis as Record<string, unknown>
   const existing = global[HOST_KEY]
-  if (existing && typeof existing === "object") return existing as Host
-  const created: Host = {}
+  if (existing && typeof existing === "object") {
+    // 模块热重载后旧结构可能缺字段，补齐再用。
+    const state = existing as Partial<Host>
+    state.slots ??= new Map()
+    state.listeners ??= new Set()
+    return state as Host
+  }
+  const created: Host = { slots: new Map(), listeners: new Set() }
   global[HOST_KEY] = created
   return created
 }
@@ -73,50 +97,78 @@ export function takeHandover(): HandoverState[] {
 }
 
 /**
- * 占用进程内唯一的实例槽位。
+ * 把在途状态留给同一进程里的下一任持有者。
  *
- * @param directory 机器人固定服务的工作目录。
+ * 持有者所在的 location 被卸载时，运行时整体换人：在途的那一轮还在上游跑，
+ * 状态得留下来给新的持有者接手。
+ */
+export function publishHandover(states: readonly HandoverState[]): void {
+  if (states.length === 0) return
+  const state = host()
+  state.handover = [...(state.handover ?? []), ...states]
+}
+
+/**
+ * 占用当前 location 的实例槽位。
+ *
+ * @param location 实例所属的 location 目录。
  * @param label 实例来源描述，通常是项目目录与 NapCat 地址，仅用于日志。
  */
-export function claimInstance(directory: string, label: string): InstanceClaim {
+export function claimInstance(location: string, label: string): InstanceClaim {
   const state = host()
-  const active = state.active
-  if (active && active.directory !== directory) {
-    return {
-      occupied: active.directory,
-      lease: {
-        setDispose() {},
-        release() {},
-        superseded() {
-          return false
-        },
-        handover() {},
-      },
-    }
-  }
+  const slot = state.slots.get(location)
   const instance: PluginInstance = { label }
-  state.active = { directory, instance }
+  state.slots.set(location, { instance })
   return {
-    previous: active?.instance,
+    previous: slot?.instance,
     lease: {
       setDispose(dispose) {
         instance.dispose = dispose
       },
       release() {
-        if (state.active?.instance === instance) state.active = undefined
+        if (state.slots.get(location)?.instance === instance) state.slots.delete(location)
       },
       superseded() {
-        const active = state.active
-        return active !== undefined && active.instance !== instance
+        const current = state.slots.get(location)?.instance
+        return current !== undefined && current !== instance
       },
       handover(states) {
         // 已经有新实例接管时，这轮状态留给它；正常卸载没有接手方，留着也没用。
-        const active = state.active
-        if (!active || active.instance === instance) return
+        const current = state.slots.get(location)?.instance
+        if (!current || current === instance) return
         // 空状态不用覆盖：前面可能有别的实例已经留下了要交接的东西。
         if (states.length === 0) return
         state.handover = [...(state.handover ?? []), ...states]
       },
+    },
+  }
+}
+
+/**
+ * 共享运行时的发布通道。
+ *
+ * 拿到机器级锁的实例发布运行时，同进程里的其它实例订阅它并复用。
+ */
+export function runtimeChannel<T>(): RuntimeChannel<T> {
+  const state = host()
+  return {
+    current: () => state.runtime as T | undefined,
+    publish(runtime: T) {
+      state.runtime = runtime
+      for (const listener of [...state.listeners]) listener(runtime)
+    },
+    clear(runtime: T) {
+      // 只清自己发布的那份：别的持有者已经换人时不能把它的运行时撤掉。
+      if (state.runtime !== runtime) return
+      state.runtime = undefined
+      for (const listener of [...state.listeners]) listener(undefined)
+    },
+    subscribe(listener: (runtime: T | undefined) => void) {
+      const wrapped = listener as (runtime: unknown) => void
+      state.listeners.add(wrapped)
+      return () => {
+        state.listeners.delete(wrapped)
+      }
     },
   }
 }

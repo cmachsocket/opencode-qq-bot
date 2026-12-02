@@ -4,7 +4,7 @@ import type { GroupMessageEvent, MessageEvent, NoticeEvent } from "@naplink/napl
 import { Mutex } from "async-mutex"
 import { delay, unrefTimer } from "./async"
 import { acquireBotLock, type BotLock, botLockPath } from "./bot-lock"
-import { type ChatTarget, parseTargetKey, targetKey, targetLabel } from "./chat"
+import { type ChatTarget, targetKey, targetLabel } from "./chat"
 import { isTargetAllowed } from "./access"
 import type { QQBotConfig } from "./config"
 import { ConfigController } from "./config/live"
@@ -16,7 +16,7 @@ import { diaryEnabled } from "./diary/scope"
 import { DiaryStore } from "./diary/store"
 import { DiarySummarizer } from "./diary/summary"
 import { resolveHome } from "./home"
-import { claimInstance, takeHandover } from "./instance"
+import { claimInstance, publishHandover, runtimeChannel, takeHandover } from "./instance"
 import { KeepAlive } from "./keepalive"
 import { createLogger, closeLogger, defaultLogDir, flushLogger, setLogLevel } from "./logger"
 import { OutboundMedia } from "./media-path"
@@ -39,12 +39,14 @@ import { createToolNameProvider } from "./panel/tools"
 import { RestartableSetup, type SetupGeneration } from "./restartable"
 import { SendRateLimiter } from "./rate-limit"
 import { startClaimTimer } from "./runtime/claim"
+import { registerLocalServices, type QQBotRuntime } from "./runtime/local"
+import { createRuntimeShare } from "./runtime/share"
 import { RuntimeStart } from "./runtime/start"
 import { packageRoot, seedFile } from "./seed"
 import { redactUrl, SensitiveChecker } from "./sensitive"
 import { knownSecrets } from "./known-secrets"
 import { SessionManager, type HandoverState } from "./session/manager"
-import { currentTimeText, PROACTIVE_HINT } from "./session/prompt"
+import { PROACTIVE_HINT } from "./session/prompt"
 import { proactiveProbability } from "./session/proactive"
 import { packageDirectory, seedSouls, SoulLibrary } from "./session/soul"
 import { COMMANDS, handleCommand, isCommandChat } from "./commands"
@@ -56,25 +58,14 @@ import {
   proactiveScopeChats,
   resolveChatOverridesPath,
   wakeDecision,
-  type WakeReason,
 } from "./overrides"
 import { Tracer } from "./trace"
 import { Cleanup, CleanupOrder } from "./cleanup"
-import { registerAskGuard } from "./tools/ask-guard"
 import { resolveToolProfilesPath, roleOf, ToolPolicy } from "./tools/policy"
-import { registerToolPolicy } from "./tools/policy-guard"
-import { registerSendGuard } from "./tools/send-guard"
-import {
-  createPlainSender,
-  QQ_REQUEST_REPLY_TOOL,
-  registerTools,
-  sendPlainMessage,
-  TOOL_NAMESPACE,
-} from "./tools/qq"
+import { createPlainSender, sendPlainMessage } from "./tools/qq"
 import { createEmojiRunner, emojiCommand } from "./emoji/command"
 import { describeNotice, noticeMatches, noticeTarget } from "./events/notice"
 import { NoticeStore } from "./events/store"
-import { registerTuiCommands } from "./tui-commands"
 import { pluginVersion } from "./version"
 import { FavoriteStore } from "./emoji/favorites"
 import { FavoriteIndex } from "./emoji/favorite-index"
@@ -84,7 +75,6 @@ import { UserInjector } from "./user/inject"
 import { UserStore } from "./user/store"
 import { ChatWorkspaces } from "./workspace"
 
-const RETRY_DELAY_MS = 1000
 /** 机器人连接被别的实例占用时，多久重试一次接管。 */
 const CLAIM_RETRY_MS = 30_000
 
@@ -119,26 +109,6 @@ function messageText(event: MessageEvent): string {
     .filter((segment) => segment.type === "text")
     .map((segment) => String((segment.data as { text?: unknown }).text ?? ""))
     .join(" ")
-}
-
-/** 必回原因对应给模型的一句话。 */
-function wakeHint(reason: WakeReason | undefined): string {
-  switch (reason) {
-    case "private":
-      return "这是一条私聊消息，必须回复。"
-    case "all":
-      return "这个群要求每条消息都回复，必须回复。"
-    case "mention":
-      return "你被 @ 了，必须回复。"
-    case "prefix":
-      return "这条消息命中了唤醒前缀，必须回复。"
-    case "at_all":
-      return "这条消息 @ 了全体成员，必须回复。"
-    case "reply":
-      return "这条消息回复了你，必须回复。"
-    default:
-      return "这条消息没有要求你回复，可以选择不回复。"
-  }
 }
 
 function eventTarget(event: MessageEvent): ChatTarget {
@@ -250,20 +220,13 @@ const initializer = {
       logger.warn("监听配置文件失败，配置文件改动不会自动生效", error)
     })
 
-    // 同一台机器只允许一个插件实例：OpenCode 可能为不同项目目录加载插件，
-    // 新实例接管旧实例并让旧实例整体卸载，避免多条 NapCat 连接与重复投递。
-    const { previous, occupied, lease } = claimInstance(
-      home.directory,
+    // 实例槽位按 location 绑定：OpenCode 会为每个用到的目录各加载一次插件。
+    // 同一目录重载时新实例接管旧实例；其它目录的实例与它并存，
+    // 各自在那一侧注册工具与钩子（工具表按 location 隔离）。
+    const { previous, lease } = claimInstance(
+      ctx.location.directory,
       `${ctx.location.directory}\n${redactUrl(config.napcat.url)}`,
     )
-    if (occupied) {
-      logger.warn("本机机器人已绑定到其它工作目录，本实例不会运行", `工作目录：${occupied}`)
-      // 这个实例不会运行：把已经起来的监听停掉，别占着端口和文件监听。
-      controller.stop()
-      unsubscribeLevel()
-      await closeLogger(logger)
-      return { dispose: async () => {} }
-    }
 
     // 机器级锁：抢不到就保持安静，等持有者退出后再接管。
     let botLock: BotLock | undefined
@@ -332,26 +295,33 @@ const initializer = {
       ])
     }
 
-    // 状态面板：确认自己是有效实例、并且旧实例已经交还端口之后才监听。
-    // 面板没起来不影响机器人主体运行，这里只记日志。
-    if (!disposed) {
-      await panel.start().catch((error: unknown) => {
-        logger.error("启动状态面板失败", error)
-      })
-    }
-
     // 保活心跳先起来：等锁的实例也得活着，持有者退出后才能接管。
     // OpenCode 按 location 统计会话活动，空闲太久会把插件卸载掉。
     const keepAlive = new KeepAlive(ctx, config, logger)
     cleanup.add("停止保活心跳", () => keepAlive.dispose(), CleanupOrder.keepAlive)
     keepAlive.start()
 
+    // 共享运行时：NapCat 连接与会话管理器只能有一份，
+    // 由抢到机器级锁的实例搭好并发布，同进程里的其它 location 复用。
+    const channel = runtimeChannel<QQBotRuntime>()
+    const share = createRuntimeShare<QQBotRuntime>({
+      channel,
+      register: async (runtime) => {
+        // 卸载已经开始就不再注册：注册表里留着的是已经交棒的实例。
+        if (disposed) return async () => {}
+        return await registerLocalServices(ctx, config, logger, runtime)
+      },
+      onError: (error: unknown) => logger.error("注册本地服务失败", error),
+    })
+    cleanup.add("撤下本地服务", () => share.stop(), CleanupOrder.tools)
+    await share.start()
+
     /**
      * 抢占机器级锁。
      *
-     * 锁必须在最开始就抢：没拿到锁的实例不注册工具、不挂钩子、也不连 NapCat。
-     * 工具表在进程内共享，后注册的那份会覆盖持有者的实现，
-     * 模型就会调到没有连接的那一份。
+     * 锁管的是 NapCat 连接：全机器只能有一条连接消费 QQ 消息。
+     * 工具表按 location 隔离，每个实例都注册自己那一份；
+     * 没拿到锁的实例复用持有者的运行时，不自己连 NapCat。
      */
     const claimBot = async (): Promise<boolean> => {
       if (botLock) return true
@@ -522,8 +492,11 @@ const initializer = {
         cleanup.add(
           "交接在途状态",
           async () => {
-            // 被新实例接管时才等在途投递落地：那一次交接才有东西可交。
-            lease.handover(lease.superseded() ? await manager.exportHandover() : [])
+            const states = await manager.exportHandover()
+            // 同一 location 的新实例接管本实例时，状态留给它；
+            // 否则留给下一任持有者（别的 location 的实例接手连接时用得上）。
+            if (lease.superseded()) lease.handover(states)
+            else publishHandover(states)
           },
           CleanupOrder.handover,
         )
@@ -596,36 +569,6 @@ const initializer = {
         })
         cleanup.add("停止日记调度", () => diaryScheduler.dispose(), CleanupOrder.events)
         panelRuntime.diary = diaryScheduler
-        // QQ 工具只有持有机器级锁的实例才注册：工具表在进程内共享，
-        // 没锁的实例注册了会覆盖持有者的实现，模型就会调到没有连接的那一份。
-        let toolRegistration: { dispose(): Promise<void> } | undefined
-        const registerRuntime = async (): Promise<void> => {
-          if (toolRegistration) return
-          // 卸载已经开始就不再注册：这时注册会覆盖接管方的工具。
-          if (disposed) return
-          const registration = await registerTools({
-            ctx,
-            config,
-            logger,
-            manager,
-            client,
-            favorites,
-            favoriteIndex,
-            collection,
-            recentImages,
-            limiter,
-            sensitive,
-            workspaces,
-            diary: diaryStore,
-            users,
-            overrides,
-            tracer,
-            // 没有机器级锁的实例不能发送：那是别的实例的机器人。
-            canSend: () => botLock !== undefined,
-          })
-          toolRegistration = registration
-          cleanup.add("注销工具", () => registration.dispose(), CleanupOrder.tools)
-        }
         // 命令表：管理命令 + 表情标注 + 日记，QQ 私聊与 TUI 共用同一套实现。
         const commands = [
           ...COMMANDS,
@@ -661,219 +604,41 @@ const initializer = {
           logger,
           failure: (target) => `${targetLabel(target)} 发送命令结果失败`,
         })
-        const tuiCommandRegistration = await registerTuiCommands({
-          ctx,
-          config,
-          logger,
-          manager,
-          policy,
-          overrides,
-          client,
-          limiter,
-          commands,
-        })
-        cleanup.add("注销 TUI 命令", () => tuiCommandRegistration.dispose(), CleanupOrder.tui)
-        // QQ 会话里禁止模型调用内置 question 工具，改用 qq_send_message 询问用户。
-        const askGuardRegistration = await registerAskGuard({ ctx, logger, manager })
-        // 禁止连续调用发送工具，避免同一条消息被重复发送。
-        const sendGuardRegistration = await registerSendGuard({ ctx, logger, manager })
-        // 按聊天与角色收窄工具：上下文里先删，执行前再挡一次。
-        const toolPolicyRegistration = await registerToolPolicy({
-          ctx,
-          logger,
-          manager,
-          policy,
-          overrides,
-        })
-        cleanup.add(
-          "注销工具守卫",
-          async () => {
-            await askGuardRegistration.dispose()
-            await sendGuardRegistration.dispose()
-            await toolPolicyRegistration.dispose()
-          },
-          CleanupOrder.guards,
-        )
-
         // 系统提示：角色设定、当前时间、本轮是否必须回复。
-        const contextRegistration = await ctx.session.hook("context", async (event) => {
-          const target = manager.targetForSession(event.sessionID)
-          if (target === undefined) {
-            // 表情标签会话不绑定 QQ 目标，拿不到按聊天的工具限制；
-            // 它的输入是一张图片，工具一律摘掉，只让模型输出标签。
-            if (await labeler.isLabelSession(event.sessionID)) {
-              for (const name of Object.keys(event.tools)) delete event.tools[name]
-              return
-            }
-            // 日记生成会话的输入是群友可控的聊天记录，同样不带任何工具；
-            // 但它仍是一轮正常对话，先注入角色设定，日记才有人格。
-            if (await diarySummarizer.isSummarySession(event.sessionID)) {
-              // 人格取这个生成会话所属聊天上的覆盖，没有覆盖就用默认档。
-              const chat = await diarySummarizer.chatForSession(event.sessionID)
-              const scopeTarget = chat ? parseTargetKey(chat) : undefined
-              const override = scopeTarget ? await overrides.for(scopeTarget) : undefined
-              const soul = await souls.at(override?.soulPath, override?.soulName)
-              // 只注入角色设定正文：`soul.prompt` 还带着「必须调用 qq_send_message」
-              // 的 QQ 守则，而生成会话没有任何工具，带上会让模型无所适从。
-              const persona = soul.text.trim()
-              if (persona) event.system.push({ type: "text", text: persona })
-              for (const name of Object.keys(event.tools)) delete event.tools[name]
-            }
-            return
-          }
-          // 角色设定可以按聊天覆盖：先看覆盖里写的 soulPath / soulName，没有就用默认档。
-          const override = await overrides.for(target)
-          const soul = await souls.at(override.soulPath, override.soulName)
-          event.system.push({ type: "text", text: soul.prompt })
-          event.system.push({
-            type: "text",
-            text: `当前时间：${currentTimeText(config.timezone)}`,
-          })
-          // 用户档案与画像：每个会话只在开头注入一次，之后模型自己按需用工具取。
-          const userContext = await userInjector.injectOnce(event.sessionID, target)
-          if (userContext) {
-            event.system.push({ type: "text", text: userContext })
-          }
-          const active = manager.activeTurn(event.sessionID)
-          const turn = active?.turn
-          const role = active?.role ?? manager.currentRole(event.sessionID)
-          logger.debug(`上下文钩子：会话 ${event.sessionID}`, {
-            target: targetLabel(target),
-            role,
-            proactive: turn?.proactive === true,
-            atMe: turn?.atMe,
-            suppress: turn?.suppress,
-            tools: Object.keys(event.tools).length,
-            ...(turn?.traceId ? { trace_id: turn.traceId } : {}),
-          })
-          const destination = target.kind === "group" ? "群里" : "私聊里"
-          // 模型开始处理这一轮：记一个追踪节点。
-          if (turn?.traceId) {
-            await tracer?.record(
-              "handler_start",
-              turn.traceId,
-              { session_id: event.sessionID },
-              targetKey(target),
-            )
-          }
-          event.system.push({
-            type: "text",
-            text: turn?.proactive
-              ? `这是一次主动发起话题，必须调用 qq_send_message 把话题发到${destination}。${target.kind === "group" && config.reply.requirePermission ? "群里要先调用 qq_request_reply 说明为什么要回复，说明之后才能发送。" : ""}`
-              : turn?.atMe
-                ? wakeHint(turn.wake)
-                : turn?.suppress
-                  ? "这条消息不是在跟你说话，不要回复。"
-                  : wakeHint(undefined),
-          })
-          // 待注入的通知：作为附带信息出现，不要求模型回复。
-          const notices = noticeStore.take(target)
-          if (notices.length > 0) {
-            event.system.push({
-              type: "text",
-              text: `聊天里发生过的通知（不需要回复）：\n${notices.map((item) => `- ${item}`).join("\n")}`,
-            })
-          }
-          // 群里默认不主动发言：模型得先想清楚该不该回复，说明理由才发。
-          if (target.kind === "group" && config.reply.requirePermission) {
-            event.system.push({
-              type: "text",
-              text: `按约定，你在群里不会主动发消息。要回复，先判断该不该回复，再调用 ${QQ_REQUEST_REPLY_TOOL} 说明为什么要回复；说明之后才能调用 qq_send_message，这个约定只在本轮有效。`,
-            })
-          }
-          // 本轮发送者的角色决定工具档：owner / admin 全开，其他按聊天配置。
-          // 角色按会话保留，没有在途轮次（重启、TUI 驱动）时也照样收窄。
-          {
-            const allowed = await policy.allow(role, override.profile, Object.keys(event.tools))
-            const removed: string[] = []
-            for (const name of Object.keys(event.tools)) {
-              // 申请回复权限的工具必须一直留着：不然模型永远拿不到发送权限。
-              if (name === QQ_REQUEST_REPLY_TOOL) continue
-              if (!allowed.has(name)) {
-                removed.push(name)
-                delete event.tools[name]
-              }
-            }
-            const profile = await policy.profileOf(role, override.profile)
-            // 模型这一轮实际能用的 QQ 工具：模型只认这些名字，缺一个就发不出消息。
-            const qqTools = Object.keys(event.tools).filter((name) =>
-              name.startsWith(`${TOOL_NAMESPACE}_`),
-            )
-            logger.debug(`上下文钩子：按角色收窄工具`, {
-              target: targetLabel(target),
-              role,
-              profile,
-              removed,
-              qqTools,
-            })
-            if (!qqTools.includes("qq_send_message")) {
-              logger.warn(`${targetLabel(target)} 模型这一轮看不到 qq_send_message，发不出消息`, {
-                role,
-                profile,
-                removed,
-              })
-            }
-          }
+        // 共享运行时：本进程里只有一份，其它 location 的实例复用它。
+        const runtime: QQBotRuntime = {
+          souls,
+          client,
+          workspaces,
+          users,
+          userInjector,
+          limiter,
+          sensitive,
+          noticeStore,
+          policy,
+          overrides,
+          tracer,
+          manager,
+          favorites,
+          favoriteIndex,
+          collection,
+          recentImages,
+          labeler,
+          diaryStore,
+          diarySummarizer,
+          commands,
+          // 机器级锁失效后就不能发送了：独占已经没了。
+          canSend: () => botLock?.isHeld() ?? false,
+        }
+        // 发布运行时：同进程里其它 location 的实例会复用它，
+        // 并各自在那一侧注册工具与钩子。
+        channel.publish(runtime)
+        // 卸载时把运行时撤掉：其它实例会重新搭一份。
+        cleanup.add("撤销共享运行时", () => channel.clear(runtime), CleanupOrder.runtime)
+        // 状态面板跟着运行时走：只有持有者对外服务面板。
+        await panel.start().catch((error: unknown) => {
+          logger.error("启动状态面板失败", error)
         })
-        cleanup.add("注销上下文钩子", () => contextRegistration.dispose(), CleanupOrder.hooks)
-
-        // 会话空闲：冲刷缓存消息，或提醒模型补一次发送。
-        const idleRegistration = await ctx.session.hook("experimental.idle", async (event) => {
-          logger.debug(`experimental.idle 钩子：会话 ${event.sessionID}`, {
-            background: event.background.map((task) => task.sessionID),
-          })
-          await manager.handleIdle(event.sessionID, event.background)
-        })
-        cleanup.add("注销空闲钩子", () => idleRegistration.dispose(), CleanupOrder.hooks)
-
-        // 会话空闲后，把队列里缓存的消息合并成新的一轮。
-        // `session.status` 是官方推荐的状态信号；2.2.5 实际只在执行结束时发
-        // `session.execution.succeeded`，所以两者都要监听。失败或中断单独结束轮次。
-        // 订阅断掉后自动重连。
-        const idleAbort = new AbortController()
-        cleanup.add("中断事件订阅", () => idleAbort.abort(), CleanupOrder.events)
-        void (async () => {
-          while (!idleAbort.signal.aborted) {
-            try {
-              for await (const event of ctx.event.subscribe({
-                types: [
-                  "session.status",
-                  "session.execution.succeeded",
-                  "session.execution.failed",
-                  "session.execution.interrupted",
-                ],
-                signal: idleAbort.signal,
-              })) {
-                // 单条事件处理失败只记日志：连带把订阅循环拆掉会让缓存消息再也发不出去。
-                try {
-                  const sessionID = event.data.sessionID
-                  logger.debug(`上游事件：${event.type}`, {
-                    sessionID,
-                    ...(event.type === "session.status" ? { status: event.data.status.type } : {}),
-                  })
-                  if (event.type === "session.status") {
-                    if (event.data.status.type === "idle") await manager.flushBuffered(sessionID)
-                  } else if (event.type === "session.execution.succeeded") {
-                    await manager.flushBuffered(sessionID)
-                  } else {
-                    // 失败事件带上游错误信息，只进日志（logger 会脱敏），不进聊天。
-                    const detail =
-                      event.type === "session.execution.failed"
-                        ? event.data.error.message
-                        : undefined
-                    await manager.handleExecutionEnd(sessionID, event.type, detail)
-                  }
-                } catch (error) {
-                  logger.warn("处理会话事件失败", error)
-                }
-              }
-            } catch (error) {
-              if (idleAbort.signal.aborted) break
-              logger.error("订阅会话事件失败，稍后重试", error)
-            }
-            if (!idleAbort.signal.aborted) await delay(RETRY_DELAY_MS)
-          }
-        })()
 
         const handleMessage = async (
           event: MessageEvent,
@@ -1137,7 +902,8 @@ const initializer = {
         }
 
         // 工具先注册，模型这一轮就能看到 qq_*；再连 NapCat 开始消费。
-        await registerRuntime()
+        // 注册由共享运行时统一发起：等它落地，模型才不会在工具缺位的那一轮开口。
+        await share.whenSettled()
         // 连接前再确认一次：被接管后不能再连 NapCat，否则会有两条连接同时收消息。
         if (disposed) return
         await startConsuming()

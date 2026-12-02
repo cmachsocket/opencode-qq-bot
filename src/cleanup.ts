@@ -11,6 +11,8 @@ export const CleanupOrder = {
   keepAlive: 20,
   events: 30,
   panel: 35,
+  /** 撤销共享运行时：要早于会话管理器销毁，其它实例才不会用到死对象。 */
+  runtime: 38,
   manager: 40,
   persist: 50,
   souls: 60,
