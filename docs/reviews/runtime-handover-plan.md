@@ -200,7 +200,8 @@ export interface NapCatOwner<T extends NapCatConnection = NapCatConnection> {
 - 补测：两个 location 之间换手的集成用例见 `tests/runtime-handover.test.ts`
   （真的插件入口，只有传输层是假的）。验收标准里的第 1、2、3 条由它覆盖；
   第 4 条（心跳失效后拒发）仍靠 `canSend` 读锁实时状态的实现与单元用例。
-- 补测（跨进程）：交接状态写进共享存储（`handover` 键），下一个拿到机器锁的实例
+- 补测（跨进程）：交接状态写进共享存储（后续改为按聊天分键 `handover:<kind>:<id>`，
+  见 [`per-chat-ownership-plan.md`](./per-chat-ownership-plan.md)），下一个拿到机器锁的实例
   无论在哪个进程都能取走。进程内的内存通道仍是快路径，共享存储是跨进程的那条路。
 
 ## 验收标准

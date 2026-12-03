@@ -5,18 +5,19 @@
  * 工具与钩子按 location 隔离：目录里的会话只能用这一侧注册的工具，
  * 所以每个实例都要在自己那一侧注册一份。
  *
- * NapCat 连接只能有一条：运行时（连接、会话管理器这些）由抢到机器级锁的
- * 实例搭好，再通过注册表发布给同一进程里的其它实例复用。
+ * NapCat 连接每个实例各一条：不同聊天各归各的属主，可以同时收发。
+ * 面板是进程级单例，由进程内持有服务锁的实例对外服务。
  *
  * 槽位按 location 绑定：同一目录重载时新实例接管旧实例，
  * 其它目录的实例互不干扰。注册表挂在 globalThis 上，模块重载后依然有效。
  *
  * 接管时旧实例把在途状态留在注册表里，新实例取走并继续，
- * 免得正在跑的那一轮在上游白跑、回复丢掉。
+ * 免得正在跑的那一轮在上游白跑、回复丢掉。状态按聊天分槽，互不覆盖。
  */
 
 import { createNapCatOwner, type NapCatConnection, type NapCatOwner } from "./runtime/napcat-owner"
 import { createPanelOwner, type PanelOwner } from "./panel/owner"
+import { targetKey } from "./chat"
 import type { HandoverState } from "./session/manager"
 
 export interface PluginInstance {
@@ -61,8 +62,8 @@ export interface RuntimeChannel<T> {
 interface Host {
   /** location → 该 location 当前占用的实例。 */
   slots: Map<string, { instance: PluginInstance }>
-  /** 上一任持有者留下的在途状态，由下一任持有者取走。 */
-  handover?: HandoverState[]
+  /** 聊天键 → 该聊天上一任属主留下的在途状态，由下一任属主取走。 */
+  handover?: Map<string, HandoverState[]>
   /** location → 同一 location 被接管时留下的在途状态。 */
   locationHandover?: Map<string, HandoverState[]>
   /** 共享运行时：持有者发布，其它 location 的实例复用。 */
@@ -92,6 +93,8 @@ function host(): Host {
     state.listeners ??= new Set()
     state.lockListeners ??= new Set()
     state.instances ??= new Set()
+    // 旧版本把交接状态存成一个扁平数组；换成按聊天分槽的结构。
+    if (state.handover && !(state.handover instanceof Map)) state.handover = undefined
     return state as Host
   }
   const created: Host = {
@@ -108,15 +111,16 @@ function host(): Host {
  * 取走上一任留下的在途状态。
  *
  * 取走即清空，避免陈旧的状态被后来的实例误当成自己的。
+ * 按聊天分槽：接手方认领不到的聊天再用 {@link publishHandover} 放回去，
+ * 只会覆盖那条聊天的槽位，不会盖掉别的聊天。
  *
- * 运行时交接的在途状态是全局的：下一任持有者可能在别的 location。
  * 同一 location 被接管时留下的状态只归那个 location，不会被别人捡走。
  *
  * @param location 取走状态的实例所属的 location 目录。
  */
 export function takeHandover(location: string): HandoverState[] {
   const state = host()
-  const handover = state.handover ?? []
+  const handover = [...(state.handover?.values() ?? [])].flat()
   const scoped = state.locationHandover?.get(location) ?? []
   state.handover = undefined
   state.locationHandover?.delete(location)
@@ -124,15 +128,18 @@ export function takeHandover(location: string): HandoverState[] {
 }
 
 /**
- * 把在途状态留给下一任持有者。
+ * 把在途状态留给下一任属主。
  *
  * 持有者所在的 location 被卸载时，运行时整体换人：在途的那一轮还在上游跑，
- * 状态得留下来给新的持有者接手。
+ * 状态得留下来给新的持有者接手。按聊天分键存放：同一聊天的状态以最后一次
+ * 发布为准，不同聊天互不覆盖。
  */
 export function publishHandover(states: readonly HandoverState[]): void {
   if (states.length === 0) return
   const state = host()
-  state.handover = [...(state.handover ?? []), ...states]
+  const handover = state.handover ?? new Map<string, HandoverState[]>()
+  state.handover = handover
+  for (const item of states) handover.set(targetKey(item.target), [item])
 }
 
 /**

@@ -649,6 +649,8 @@ const initializer = {
           }
           if (rest.length > 0) {
             // 这个聊天还归别人管：在途状态放回去，别弄丢。
+            // 进程内的槽位和共享存储都按聊天分槽，放回去不会盖掉别的聊天。
+            publishHandover(rest)
             await manager.writeHandover(rest)
           }
         }

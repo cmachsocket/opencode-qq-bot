@@ -42,6 +42,17 @@ describe("交接状态写进共享存储", () => {
       remove: async (key: string) => {
         values.delete(key)
       },
+      // 按前缀翻页：和宿主的 scan 一样，after 是上一页最后一键。
+      scan: async (options: { prefix: string; after?: string; limit?: number }) => {
+        const keys = [...values.keys()]
+          .filter((key) => key.startsWith(options.prefix))
+          .filter((key) => options.after === undefined || key > options.after)
+          .sort()
+        const page = keys.slice(0, options.limit ?? 100)
+        const entries = page.map((key) => ({ key, value: values.get(key) }))
+        const next = keys.length > page.length ? page[page.length - 1] : undefined
+        return { entries, ...(next ? { next } : {}) }
+      },
     } as unknown as Plugin.Context["storage"]
     return { values, api }
   }
@@ -175,12 +186,12 @@ describe("交接状态写进共享存储", () => {
     await first.writeHandover([handoverState()])
 
     // 机器被占住、接班进程迟迟没起来：记录过期之后不能再拿。
-    const record = values.get("handover") as { at: number }
-    values.set("handover", { ...record, at: Date.now() - 6 * 60_000 })
+    const record = values.get("handover:group:100") as { at: number }
+    values.set("handover:group:100", { ...record, at: Date.now() - 6 * 60_000 })
 
     const second = createManager(api, sessions)
     expect(await second.takeHandover()).toEqual([])
-    expect(values.has("handover")).toBe(false)
+    expect(values.has("handover:group:100")).toBe(false)
   })
 
   it("格式不对的记录整份丢掉", async () => {
@@ -188,11 +199,18 @@ describe("交接状态写进共享存储", () => {
     const sessions = new Map<string, Record<string, unknown>>()
 
     // 半个交接状态比没有更糟：接过去只会拿到对不上的会话。
-    values.set("handover", { at: Date.now(), states: [{ target: { kind: "group" } }] })
+    values.set("handover:group:100", {
+      at: Date.now(),
+      state: { target: { kind: "group" } },
+    })
     const second = createManager(api, sessions)
     expect(await second.takeHandover()).toEqual([])
 
-    values.set("handover", "junk")
+    values.set("handover:group:100", "junk")
+    expect(await second.takeHandover()).toEqual([])
+
+    // 旧格式的整包记录坏掉也整份丢掉。
+    values.set("handover", { at: Date.now(), states: [{ target: { kind: "group" } }] })
     expect(await second.takeHandover()).toEqual([])
   })
 
@@ -217,13 +235,117 @@ describe("交接状态写进共享存储", () => {
     expect(taken[0]?.buffer.map((turn) => turn.text)).toEqual(["第二条"])
   })
 
+  it("不同聊天的状态各存各的，互不覆盖", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+
+    const first = createManager(api, sessions)
+    await first.writeHandover([handoverState()])
+
+    // 另一个聊天的属主也来写：只该动自己那条键。
+    const other = createManager(api, sessions)
+    await other.writeHandover([handoverState({ target: group(200) })])
+
+    expect([...values.keys()].sort()).toEqual(["handover:group:100", "handover:group:200"])
+  })
+
+  it("取走只影响被接手的聊天，其余状态写回去还在", async () => {
+    const { api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    const first = createManager(api, sessions)
+    await first.writeHandover([handoverState(), handoverState({ target: group(200) })])
+
+    // 接手方只认领得到 100，200 归别人：认清之后把 200 原样写回。
+    const second = createManager(api, sessions)
+    const taken = await second.takeHandover()
+    expect(taken.map((item) => item.target.id).sort()).toEqual([100, 200])
+    const rest = taken.filter((item) => item.target.id === 200)
+    await second.writeHandover(rest)
+
+    const third = createManager(api, sessions)
+    const left = await third.takeHandover()
+    expect(left.map((item) => item.target.id)).toEqual([200])
+  })
+
+  it("旧格式的整包记录仍能接手", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    sessions.set("session-1", { id: "session-1", time: { busy: 100, idle: 0 } })
+
+    // 升级前写下的记录：所有聊天挤在一条键里，升级后第一次启动要接得住。
+    values.set("handover", {
+      at: Date.now(),
+      states: [
+        {
+          target: { kind: "group", id: 100 },
+          sessionID: "session-1",
+          current: { text: "在吗", files: [], atMe: true, wake: "mention", role: "owner" },
+          awaitingSend: true,
+          reminders: 0,
+          lastDispatchAt: 100,
+          idleAt: 0,
+          buffer: [],
+          pendingAttempts: 0,
+        },
+      ],
+    })
+
+    const second = createManager(api, sessions)
+    const taken = await second.takeHandover()
+    expect(taken).toHaveLength(1)
+    expect(taken[0]?.current?.text).toBe("在吗")
+    expect(values.has("handover")).toBe(false)
+  })
+
+  it("按聊天分键的状态优先于旧格式里的同一条", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    sessions.set("session-1", { id: "session-1", time: { busy: 100, idle: 0 } })
+    const first = createManager(api, sessions)
+    await first.writeHandover([
+      handoverState({ current: { ...handoverState().current!, text: "新的" } }),
+    ])
+
+    values.set("handover", {
+      at: Date.now(),
+      states: [
+        {
+          target: { kind: "group", id: 100 },
+          sessionID: "session-1",
+          current: { text: "旧的", files: [], atMe: true, wake: "mention", role: "owner" },
+          awaitingSend: true,
+          reminders: 0,
+          lastDispatchAt: 100,
+          idleAt: 0,
+          buffer: [],
+          pendingAttempts: 0,
+        },
+        {
+          target: { kind: "group", id: 200 },
+          buffer: [{ text: "另一个聊天", files: [], atMe: false }],
+          awaitingSend: false,
+          reminders: 0,
+          lastDispatchAt: 100,
+          idleAt: 0,
+          pendingAttempts: 0,
+        },
+      ],
+    })
+
+    const second = createManager(api, sessions)
+    const taken = await second.takeHandover()
+    expect(taken).toHaveLength(2)
+    expect(taken.find((item) => item.target.id === 100)?.current?.text).toBe("新的")
+    expect(taken.find((item) => item.target.id === 200)?.buffer[0]?.text).toBe("另一个聊天")
+  })
+
   it("没拿到机器锁不写", async () => {
     const { values, api } = createStorage()
     const sessions = new Map<string, Record<string, unknown>>()
     const first = createManager(api, sessions, () => false)
     await first.writeHandover([handoverState()])
     // 没有锁还写，会把接管者刚建的状态盖掉。
-    expect(values.has("handover")).toBe(false)
+    expect([...values.keys()].filter((key) => key.startsWith("handover"))).toEqual([])
   })
 
   it("没有在途状态时不写", async () => {
@@ -231,6 +353,6 @@ describe("交接状态写进共享存储", () => {
     const sessions = new Map<string, Record<string, unknown>>()
     const first = createManager(api, sessions)
     await first.writeHandover([])
-    expect(values.has("handover")).toBe(false)
+    expect([...values.keys()].filter((key) => key.startsWith("handover"))).toEqual([])
   })
 })

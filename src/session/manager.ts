@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
-import type { Plugin } from "@opencode/plugin"
+import type { Plugin, StorageScanOptions, StorageScanResult } from "@opencode/plugin"
 import type { Location } from "@opencode/schema"
 import { SessionMessage } from "@opencode/schema"
 import { Mutex } from "async-mutex"
@@ -36,8 +36,19 @@ const POSITIONS_KEY = "positions"
 const INFLIGHT_KEY = "inflight"
 /** 插件存储里保存解绑记录的键：明确解开的绑定不会被旧实例写回来。 */
 const UNBOUND_KEY = "unbound"
-/** 插件存储里保存交接状态的键：在途状态写给下一个持锁的实例。 */
+/** 插件存储里保存交接状态的键：旧格式，所有聊天挤在一条记录里。 */
 const HANDOVER_KEY = "handover"
+/**
+ * 交接状态按聊天分键的键前缀：`handover:group:100` 只属于那个聊天。
+ *
+ * 分键之后各聊天的属主各写各的：谁写都不会盖掉别人的在途状态，
+ * 取走也只影响被取的那个聊天。
+ */
+const HANDOVER_PREFIX = "handover:"
+/** 扫描交接状态键时每页取多少条。 */
+const HANDOVER_SCAN_LIMIT = 100
+/** 扫描交接状态键时最多翻多少页：防止游标异常时一直翻下去。 */
+const HANDOVER_SCAN_PAGES = 50
 /**
  * 共享状态里的交接记录多久算过期。
  *
@@ -364,6 +375,31 @@ function parseHandover(stored: unknown): { at: number; states: HandoverState[] }
     if (state) states.push(state)
   }
   return { at: record.at, states }
+}
+
+/**
+ * 交接状态的键：每个聊天一条。
+ *
+ * 分键之后各聊天的属主各写各的：谁写都不会盖掉别人的在途状态，
+ * 取走也只影响被取的那个聊天。
+ */
+function handoverKey(target: ChatTarget): string {
+  return `${HANDOVER_PREFIX}${targetKey(target)}`
+}
+
+/**
+ * 解析按聊天分键的交接记录。
+ *
+ * 记录是本插件自己写下的，格式不对就整条丢掉：
+ * 半个交接状态比没有更糟，接手方会拿到对不上的会话。
+ */
+function parseHandoverEntry(value: unknown): { at: number; state: HandoverState } | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as { at?: unknown; state?: unknown }
+  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return undefined
+  const state = parseStoredState(record.state)
+  if (!state) return undefined
+  return { at: record.at, state }
 }
 
 /** 上游会话是否仍在执行；依据 `time.busy` 是否晚于 `time.idle`。 */
@@ -1286,7 +1322,23 @@ export class SessionManager {
   async writeHandover(states: readonly HandoverState[]): Promise<void> {
     if (states.length === 0) return
     if (!this.writable()) return
-    // 读-改-写：不同聊天的属主各写各的，不能互相覆盖。
+    const at = Date.now()
+    const scan = this.scanStorage()
+    if (scan) {
+      // 按聊天分键：每个聊天一条，各属主各写各的，互不覆盖。
+      for (const state of states) {
+        try {
+          await this.ctx.storage.set(handoverKey(state.target), {
+            at,
+            state: toStoredState(state),
+          } as unknown as StoredJson)
+        } catch (error) {
+          this.logger.error("保存交接状态失败", error)
+        }
+      }
+      return
+    }
+    // 宿主不支持按前缀扫描：退回整包一条，读-改-写合并。
     const merged = new Map<string, HandoverState>()
     try {
       const existing = parseHandover(await this.ctx.storage.get(HANDOVER_KEY))
@@ -1315,6 +1367,58 @@ export class SessionManager {
    * @returns 可以接手的聊天状态。
    */
   async takeHandover(): Promise<HandoverState[]> {
+    const scan = this.scanStorage()
+    if (scan) {
+      const states: HandoverState[] = []
+      const seen = new Set<string>()
+      for (const key of await this.handoverKeys(scan)) {
+        let stored: unknown
+        try {
+          stored = await this.ctx.storage.get(key)
+        } catch (error) {
+          this.logger.warn("读取交接状态失败", error)
+          continue
+        }
+        // 取走即删：只影响这一个聊天。
+        try {
+          await this.ctx.storage.remove(key)
+        } catch (error) {
+          this.logger.warn("清理交接状态失败", error)
+        }
+        const entry = parseHandoverEntry(stored)
+        if (!entry) continue
+        if (Date.now() - entry.at > HANDOVER_TTL_MS) {
+          this.logger.warn("共享状态里的交接状态已过期，丢弃")
+          continue
+        }
+        seen.add(targetKey(entry.state.target))
+        states.push(await this.settleHandoverState(entry.state))
+      }
+      // 旧版本把全部聊天挤在一条记录里：升级后的第一次启动仍要接得住。
+      // 已经按聊天分键取到的状态优先，同一聊天不重复接手。
+      let legacy: unknown
+      try {
+        legacy = await this.ctx.storage.get(HANDOVER_KEY)
+      } catch (error) {
+        this.logger.warn("读取交接状态失败", error)
+        return states
+      }
+      if (legacy === undefined) return states
+      await this.clearHandover()
+      const record = parseHandover(legacy)
+      if (!record) return states
+      if (Date.now() - record.at > HANDOVER_TTL_MS) {
+        this.logger.warn("共享状态里的交接状态已过期，丢弃")
+        return states
+      }
+      for (const item of record.states) {
+        const key = targetKey(item.target)
+        if (seen.has(key)) continue
+        seen.add(key)
+        states.push(await this.settleHandoverState(item))
+      }
+      return states
+    }
     let stored: unknown
     try {
       stored = await this.ctx.storage.get(HANDOVER_KEY)
@@ -1331,19 +1435,64 @@ export class SessionManager {
     }
     const states: HandoverState[] = []
     for (const item of record.states) {
-      // 那一轮还在上游跑才接：上游已经空闲说明这轮早结束了，
-      // 接着它只会留下一个假的在途轮次，发送工具也会被白白拒掉。
-      if (item.current && item.sessionID && !(await this.sessionRunning(item.sessionID))) {
-        this.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，丢弃这一轮`)
-        states.push({ ...item, current: undefined, awaitingSend: false })
-        continue
-      }
-      states.push(item)
+      states.push(await this.settleHandoverState(item))
     }
     return states
   }
 
-  /** 清掉共享存储里的交接状态。 */
+  /**
+   * 宿主能不能按前缀扫描存储键。
+   *
+   * 旧版本的宿主没有 scan，只能退回「所有聊天挤在一条记录里」的老格式。
+   */
+  private scanStorage(): ((options: StorageScanOptions) => Promise<StorageScanResult>) | undefined {
+    const storage = this.ctx.storage as {
+      scan?: (options: StorageScanOptions) => Promise<StorageScanResult>
+    }
+    return typeof storage.scan === "function" ? storage.scan.bind(this.ctx.storage) : undefined
+  }
+
+  /** 列出交接状态用到的键：每个聊天一条。 */
+  private async handoverKeys(
+    scan: (options: StorageScanOptions) => Promise<StorageScanResult>,
+  ): Promise<string[]> {
+    const keys: string[] = []
+    let after: string | undefined
+    for (let page = 0; page < HANDOVER_SCAN_PAGES; page++) {
+      let result: StorageScanResult
+      try {
+        result = await scan({
+          prefix: HANDOVER_PREFIX,
+          ...(after ? { after } : {}),
+          limit: HANDOVER_SCAN_LIMIT,
+        })
+      } catch (error) {
+        this.logger.warn("扫描交接状态失败", error)
+        return keys
+      }
+      for (const entry of result.entries) keys.push(entry.key)
+      const next = result.next
+      if (!next || next === after) break
+      after = next
+    }
+    return keys
+  }
+
+  /**
+   * 接上一轮之前先确认上游还在跑：跑完了就别接。
+   *
+   * 接着一个已经结束的轮次只会留下一个假的在途轮次，发送工具也会被白白拒掉；
+   * 排队的那一批不受影响，交给接手方接着投。
+   */
+  private async settleHandoverState(item: HandoverState): Promise<HandoverState> {
+    if (item.current && item.sessionID && !(await this.sessionRunning(item.sessionID))) {
+      this.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，丢弃这一轮`)
+      return { ...item, current: undefined, awaitingSend: false }
+    }
+    return item
+  }
+
+  /** 清掉共享存储里的旧格式交接状态。 */
   private async clearHandover(): Promise<void> {
     try {
       await this.ctx.storage.remove(HANDOVER_KEY)

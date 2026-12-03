@@ -151,6 +151,20 @@ describe("实例交接", () => {
     expect(takeHandover(home)).toEqual([])
   })
 
+  it("按聊天分槽：不同聊天的状态都留着，同一聊天只留最新一份", () => {
+    const other: HandoverState = { ...handoverState, target: { kind: "group", id: 200 } }
+    publishHandover([handoverState])
+    publishHandover([other])
+    expect(new Set(takeHandover(home).map((item) => item.target.id))).toEqual(new Set([100, 200]))
+
+    // 同一聊天重复发布：后一份是属主最新的导出，不该叠成两份。
+    publishHandover([handoverState])
+    publishHandover([{ ...handoverState, sessionID: "session-2" }])
+    const taken = takeHandover(home)
+    expect(taken).toHaveLength(1)
+    expect(taken[0]?.sessionID).toBe("session-2")
+  })
+
   it("没有状态时不发布", () => {
     publishHandover([])
     expect(takeHandover(home)).toEqual([])

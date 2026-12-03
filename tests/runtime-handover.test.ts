@@ -108,6 +108,11 @@ function createMachineState(): MachineState {
   }
 }
 
+/** 存储里有没有交接状态：新格式按聊天分键，旧格式是单独一条 handover。 */
+function hasHandover(storage: Map<string, unknown>): boolean {
+  return [...storage.keys()].some((key) => key === "handover" || key.startsWith("handover:"))
+}
+
 /** 造一个 location 的假宿主。 */
 function createLocation(directory: string, machine?: MachineState): Location {
   const location: Location = {
@@ -138,6 +143,17 @@ function createLocation(directory: string, machine?: MachineState): Location {
       },
       remove: async (key: string) => {
         storage.delete(key)
+      },
+      // 按前缀翻页：和宿主的 scan 一样，after 是上一页最后一键。
+      scan: async (options: { prefix: string; after?: string; limit?: number }) => {
+        const keys = [...storage.keys()]
+          .filter((key) => key.startsWith(options.prefix))
+          .filter((key) => options.after === undefined || key > options.after)
+          .sort()
+        const page = keys.slice(0, options.limit ?? 100)
+        const entries = page.map((key) => ({ key, value: storage.get(key) }))
+        const next = keys.length > page.length ? page[page.length - 1] : undefined
+        return { entries, ...(next ? { next } : {}) }
       },
     },
     session: {
@@ -493,7 +509,7 @@ describe("两个 location 之间的换手", () => {
 
     await disposeFirst()
     // 交接状态落进了共享存储：下一个实例接手时能读到。
-    expect(machine.storage.has("handover")).toBe(true)
+    expect(hasHandover(machine.storage)).toBe(true)
 
     disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
     // 接手方没有另起会话，也没有把这一轮重投一遍：它还在上游跑着。
@@ -539,20 +555,18 @@ describe("两个 location 之间的换手", () => {
 
     await disposeFirst()
     // 交接状态落进了共享存储：另一个进程能读到。
-    expect(machine.storage.has("handover")).toBe(true)
-    const record = machine.storage.get("handover") as {
-      states: Array<{ target: { kind: string; id: number } }>
+    expect(machine.storage.has("handover:group:100")).toBe(true)
+    const record = machine.storage.get("handover:group:100") as {
+      state: { target: { kind: string; id: number } }
     }
-    expect(record.states.map((state) => `${state.target.kind}:${state.target.id}`)).toContain(
-      "group:100",
-    )
+    expect(`${record.state.target.kind}:${record.state.target.id}`).toBe("group:100")
 
     // 换进程：进程内的注册表、连接属主全都清空。
     resetProcessState()
 
     disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
     // 新进程读走了交接状态：这一轮归它接着跑。
-    await waitFor(() => machine.storage.has("handover") === false, 10_000)
+    await waitFor(() => hasHandover(machine.storage) === false, 10_000)
     // 绑定与在途记录都指向原来那个会话：接手方把这一轮记成了自己的。
     await waitFor(() => machine.storage.has("inflight"), 3_000)
     const bindings = machine.storage.get("bindings") as Record<string, { sessionID: string }>
@@ -579,14 +593,14 @@ describe("两个 location 之间的换手", () => {
     expect(first.prompts[0]?.sessionID).toBe("session-1")
 
     await disposeFirst()
-    expect(machine.storage.has("handover")).toBe(true)
+    expect(machine.storage.has("handover:group:100")).toBe(true)
     // 交接记录里带着整个在途轮次：接手方光靠它就能接着跑。
-    const record = machine.storage.get("handover") as {
-      states: Array<{ sessionID?: string; current?: { text: string; atMe: boolean } }>
+    const record = machine.storage.get("handover:group:100") as {
+      state: { sessionID?: string; current?: { text: string; atMe: boolean } }
     }
-    expect(record.states[0]?.sessionID).toBe("session-1")
-    expect(record.states[0]?.current?.text).toContain("在吗")
-    expect(record.states[0]?.current?.atMe).toBe(true)
+    expect(record.state.sessionID).toBe("session-1")
+    expect(record.state.current?.text).toContain("在吗")
+    expect(record.state.current?.atMe).toBe(true)
 
     // 换进程：另一个进程里的持有者拿不到内存通道里的状态。
     resetProcessState()
