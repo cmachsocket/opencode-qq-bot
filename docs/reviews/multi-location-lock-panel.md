@@ -1,6 +1,6 @@
 # 多实例（多 location）下的机器锁与状态面板争用分析
 
-> 状态：分析完成，未改动代码。
+> 状态：已实现（M1–M5、S1、S2、S4）；S3（心跳移出阻塞的事件循环）未实现。
 
 审计对象：`src/bot-lock.ts`（机器级锁）、`src/panel/server.ts`（状态面板）、`src/index.ts`（实例的认领与接管流程）、
 `src/runtime/*`（同进程内的运行时共享），以及这些组件在「一个 opencode 进程加载多个 location」时的相互干扰。
@@ -11,7 +11,7 @@ opencode 服务日志 `~/.local/share/opencode/log/opencode.log`；以及本仓�
 
 审计时间：2026-12-03。
 
-修复时间：未修复。本文只做分析与方案，不含任何源码、测试或配置改动。
+修复时间：2026-12-03。修复记录见文末「实现结果与偏差」。
 
 补充调查：2026-12-03（设备侧根因）——针对停顿与重启两个未解项追加取证，
 结论见「设备侧根因调查」小节。
@@ -411,3 +411,34 @@ ps -ef | grep -E 'opencode serve|chromium' | head -20
 | 锁库实现（过期回收与心跳判定）                                                                                         | `node_modules/@bybrave/proper-lockfile2/lib/lockfile.js`                                      |
 | 设备侧取证（uptime / dumpsys power / deviceidle / activity processes / logcat -g / free -m / tmux list-sessions / ps） | 现场命令输出，见本文「设备侧根因调查」小节                                                    |
 | 相关不变量与历史结论                                                                                                   | `docs/reference/security-baseline.md`（不变量 #10）、`docs/reference/known-issues.md`         |
+
+## 实现结果与偏差
+
+2026-12-03 按本文的方案落地，代码与测试如下。
+
+| 方案 | 落地情况                                                                                                                      | 落点                                                                                     |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| M1   | 已做：失锁复核后一律让出面板（`panel.release()`），面板端口不再由无锁实例占着；清理顺序仍是面板先于锁释放                     | `src/runtime/lock-guard.ts`、`src/index.ts`                                              |
+| M2   | 已做：绑定重试窗口拉长到 120 × 2 秒，覆盖实测的 100–230 秒停顿；面板起不来时状态是 `unavailable` 并带原因，面板不阻断消息消费 | `src/index.ts`（`PANEL_RETRY_TIMES` / `PANEL_RETRY_INTERVAL_MS`）、`src/panel/server.ts` |
+| M3   | 已做：心跳异常先复核归属（令牌文件仍是自己的就按误报处理，交还锁后重新认领）；过期阈值从 120 秒放宽到 300 秒，心跳仍是 30 秒  | `src/runtime/lock-guard.ts`、`src/bot-lock.ts`                                           |
+| M4   | 已做：面板是进程级单例，换持有者时先关旧服务再起新服务，端口先释放再绑定                                                      | `src/panel/owner.ts`                                                                     |
+| M5   | 已做：面板状态与归属进日志（`本实例提供状态面板` / `已让出状态面板` / `机器级锁心跳误报`），面板状态也能在状态接口里看到      | `src/index.ts`、`src/panel/status.ts`                                                    |
+| S1   | 已做：面板改成进程级单例（`panelOwner()`），一个进程只有一个 `PanelServer`；实例之间不再抢端口                                | `src/panel/owner.ts`、`src/instance.ts`                                                  |
+| S2   | 已做：面板只由持锁实例提供，持锁者换手时面板跟着换（进程内瞬时，跨进程走机器锁交接）                                          | `src/index.ts`、`src/panel/owner.ts`                                                     |
+| S3   | **未做**：心跳仍在宿主事件循环上；设备上进程冻结 100–230 秒时，心跳仍会停摆，只是 300 秒的过期窗口足够容忍这一次停顿          | —                                                                                        |
+| S4   | 已做：面板状态显式化（`starting` / `ready` / `unavailable` / `disabled` + 原因 + 是否仍持锁），状态页同步显示                 | `src/panel/runtime.ts`、`src/panel/status.ts`、`web/src/routes/StatusPage.svelte`        |
+
+配套改动：
+
+- `src/bot-lock.ts`：`acquireBotLock()` 支持 `staleMs` / `updateMs` 覆盖；新增 `revalidateBotLock()`（复核归属）
+  与 `discardBotLock()`（交还仍然属于本实例的锁）。
+- `src/runtime/lock-guard.ts`：心跳异常的判定与处置抽成独立模块，便于单测。
+- 顺带修掉一个副作用：失锁后 proper-lockfile2 会把心跳停掉，原来的实现只是把 `botLock` 置空，
+  锁目录会一直留在 `/tmp` 上；现在会显式交还或清理。
+
+偏差与遗留：
+
+- S3 未做，租约仍然依赖宿主事件循环不被长时间冻结；设备上的停顿根因也只是推断（见「设备侧根因调查」）。
+- 面板改为进程级单例后，**同一进程内的多个 location 共享一个面板服务**，面板里的运行时数据取自持锁实例；
+  非持锁 location 不再各自起一份面板。
+- 放宽过期阈值到 300 秒的代价：持有者真的崩溃时，接管最多要等 300 秒。

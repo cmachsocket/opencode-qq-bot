@@ -1,7 +1,7 @@
 import { targetKey } from "../chat"
 import { defaultLogDir } from "../logger"
 import type { TraceSpan } from "../trace"
-import type { PanelRuntime } from "./runtime"
+import type { PanelRuntime, PanelState } from "./runtime"
 
 /**
  * 运行状态快照。
@@ -27,8 +27,18 @@ export interface StatusSnapshot {
     agent?: string
     /** 配置里选的模型。 */
     model?: string
-    /** 面板自身的监听信息。 */
-    panel: { enabled: boolean; host: string; port: number }
+    /** 面板自身的监听信息与对外服务状态。 */
+    panel: {
+      enabled: boolean
+      host: string
+      port: number
+      /** 面板当前的对外状态。 */
+      state: PanelState
+      /** 状态说明：不可用时说明原因。 */
+      reason?: string
+      /** 提供面板的实例是否还持有机器级锁。 */
+      lockHeld: boolean
+    }
   }
   /** 连接概览。 */
   connection: {
@@ -160,6 +170,9 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
         enabled: config.panel.enabled,
         host: config.panel.host,
         port: config.panel.port,
+        state: runtime.panelState,
+        ...(runtime.panelReason ? { reason: runtime.panelReason } : {}),
+        lockHeld: runtime.lockHeld?.() ?? false,
       },
     },
     connection: {

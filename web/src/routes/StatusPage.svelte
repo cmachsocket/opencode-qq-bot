@@ -24,6 +24,14 @@
     if (max <= 0) return 0
     return Math.min(100, Math.round((used / max) * 100))
   }
+
+  /** 面板对外服务状态的中文说法。 */
+  function panelStateLabel(state: Status["runtime"]["panel"]["state"]): string {
+    if (state === "ready") return "服务中"
+    if (state === "starting") return "启动中"
+    if (state === "disabled") return "未启用"
+    return "暂不可用"
+  }
 </script>
 
 {#if !status}
@@ -92,6 +100,8 @@
           <span class="font-mono">
             {status.runtime.panel.enabled ? "已启用" : "已关闭"}
             · {status.runtime.panel.host}:{status.runtime.panel.port}
+            · {panelStateLabel(status.runtime.panel.state)}
+            {status.runtime.panel.reason ? `· ${status.runtime.panel.reason}` : ""}
           </span>
         </div>
       </Card.Content>

@@ -9,6 +9,9 @@ import type { SessionManager } from "../session/manager"
 import type { ToolPolicy } from "../tools/policy"
 import type { Tracer } from "../trace"
 
+/** 面板对外服务状态。 */
+export type PanelState = "starting" | "ready" | "unavailable" | "disabled"
+
 /**
  * 面板能看到的运行时句柄。
  *
@@ -26,6 +29,12 @@ export class PanelRuntime {
   home: BotHome
   /** 日志器。 */
   logger: Logger
+  /** 面板对外服务状态。 */
+  panelState: PanelState = "starting"
+  /** 面板不可用的原因。 */
+  panelReason?: string
+  /** 本实例是否还持有机器级锁：面板据此说明自己是否已经不该对外服务。 */
+  lockHeld?: () => boolean
   /** `opencode.json` 里的 agent，只读展示。 */
   agent?: string
   /** NapCat 连接。 */

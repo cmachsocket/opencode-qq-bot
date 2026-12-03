@@ -296,7 +296,14 @@ export interface Status {
     logDir: string
     agent?: string
     model?: string
-    panel: { enabled: boolean; host: string; port: number }
+    panel: {
+      enabled: boolean
+      host: string
+      port: number
+      state: "starting" | "ready" | "unavailable" | "disabled"
+      reason?: string
+      lockHeld: boolean
+    }
   }
   /** 连接概览。 */
   connection: {

@@ -22,6 +22,7 @@ import {
   napcatOwner,
   notifyLockReleased,
   onLockReleased,
+  panelOwner,
   publishHandover,
   registerInstance,
   runtimeChannel,
@@ -44,13 +45,14 @@ import {
 import type { PanelAuth } from "./panel/auth"
 import { PanelRuntime } from "./panel/runtime"
 import { createModelProvider } from "./panel/models"
-import { PanelServer } from "./panel/server"
+import { PanelStoppedError } from "./panel/server"
 import { createToolNameProvider } from "./panel/tools"
 import { RestartableSetup, type SetupGeneration } from "./restartable"
 import { SendRateLimiter } from "./rate-limit"
 import { startClaimTimer } from "./runtime/claim"
 import { subscribeSessionEvents } from "./runtime/events"
 import { registerLocalServices, type QQBotRuntime } from "./runtime/local"
+import { guardLockCompromise } from "./runtime/lock-guard"
 import { createRuntimeShare } from "./runtime/share"
 import { RuntimeStart } from "./runtime/start"
 import { packageRoot, seedFile } from "./seed"
@@ -96,6 +98,23 @@ const CLAIM_RETRY_MS = 30_000
  * 宽限期是兜底：没人接手的话不能让陈旧的运行时一直挂着。
  */
 const RUNTIME_HANDOVER_GRACE_MS = 60_000
+
+/**
+ * 心跳异常后，等多久再复核锁的归属。
+ *
+ * 接管方拿到锁后会立刻覆盖持锁者标识文件，等一小会儿再复核，
+ * 才不会把"刚刚易主"误判成"还在自己手上"。
+ */
+const LOCK_RECHECK_DELAY_MS = 2_000
+
+/**
+ * 面板端口被占用时的重试次数与间隔（毫秒）。
+ *
+ * 手机这类设备上进程会冻结上百秒，重试窗口要盖得住这种停顿，
+ * 否则刚让出的端口还没被释放就被判定成"面板起不来"。
+ */
+const PANEL_RETRY_TIMES = 120
+const PANEL_RETRY_INTERVAL_MS = 2_000
 
 /**
  * 从插件选项里取 agent。
@@ -216,20 +235,13 @@ const initializer = {
     }
 
     // 状态面板：默认开启，自带 HTTP 服务，只监听本机。
+    // 面板端口是全局唯一的，面板归进程所有：只有持有机器级锁的实例对外服务。
     const panelRuntime = new PanelRuntime({ config, home, logger })
     panelRuntime.version = version
     panelRuntime.agent = config.agent
-    const panel = new PanelServer({
-      controller,
-      runtime: panelRuntime,
-      models: createModelProvider(ctx.model),
-      tools: createToolNameProvider(ctx.tool),
-      logger,
-      ...(carry?.panel ? { auth: carry.panel } : {}),
-      ...(restart ? { onRestart: restart } : {}),
-    })
+    const panel = panelOwner()
     // 交给下一代的跨重启状态：面板会话换新的，在途状态由交接回调填。
-    const carryOut: PluginCarry = { panel: panel.sessions }
+    const carryOut: PluginCarry = { panel: panel.sessions() }
 
     // 配置文件被外部改动时热更新：日志级别这类字段改完立即生效。
     const unsubscribeLevel = controller.onChange((next) => {
@@ -249,6 +261,8 @@ const initializer = {
 
     // 机器级锁：抢不到就保持安静，等持有者退出后再接管。
     let botLock: BotLock | undefined
+    // 面板状态快照用得上：说明提供面板的实例是不是还持有机器级锁。
+    panelRuntime.lockHeld = () => botLock?.isHeld() ?? false
     // 失败后的冷却：运行时搭不起来时别再立刻重试，否则会原地打转。
     let retryNotBefore = 0
     // 卸载标记：初始化途中被接管时立刻置位，让后面的初始化步骤自己停下。
@@ -300,7 +314,14 @@ const initializer = {
       await cleanup.run(logger)
     }
     lease.setDispose(dispose)
-    cleanup.add("停止状态面板", () => panel.stop(), CleanupOrder.panel)
+    // 面板归进程所有：只有当前提供面板的持有者才能把它关掉。
+    cleanup.add(
+      "停止状态面板",
+      async () => {
+        await panel.release(instanceToken)
+      },
+      CleanupOrder.panel,
+    )
     cleanup.add("停止配置监听", () => controller.stop(), CleanupOrder.panel)
     cleanup.add(
       "取消配置订阅",
@@ -379,6 +400,34 @@ const initializer = {
     await share.start()
 
     /**
+     * 心跳失效后的处理。
+     *
+     * 库判定失锁的依据是锁目录的修改时间，事件循环被冻住时这个判断会误报；
+     * 归属的凭据是持锁者标识文件，复核之后再下结论。
+     * 无论结论如何这一轮锁都不能再用了：库已经停掉心跳，留着它
+     * 只会让锁在过期之后被别人抢走，期间没有人消费消息。
+     * 这里交还锁、让出面板，重新去抢。
+     */
+    const handleCompromised = async (error: Error, lock: BotLock | undefined): Promise<void> => {
+      if (!lock) return
+      await guardLockCompromise({
+        lock,
+        error,
+        logger,
+        waitMs: LOCK_RECHECK_DELAY_MS,
+        releasePanel: async () => panel.release(instanceToken),
+        onLost: () => {
+          botLock = undefined
+          // 锁空出来了：同进程里的其它实例可以立刻接手。
+          retryNotBefore = Date.now()
+          notifyLockReleased()
+        },
+      }).catch((guardError: unknown) => {
+        logger.error("处理机器级锁心跳异常失败", guardError)
+      })
+    }
+
+    /**
      * 抢占机器级锁。
      *
      * 锁管的是 NapCat 连接：全机器只能有一条连接消费 QQ 消息。
@@ -392,13 +441,8 @@ const initializer = {
       try {
         lock = await acquireBotLock({
           onCompromised: (error) => {
-            // 心跳失效意味着锁已不再独占，立刻停止投递，等重新抢到锁再消费。
-            logger.error("机器人连接锁失效，停止接收 QQ 消息", error)
-            botLock = undefined
-            // 锁已经易主：别立刻重抢，等一个周期再说。
-            retryNotBefore = Date.now() + CLAIM_RETRY_MS
-            // 也可能锁已经空出来了，让同进程里的其它实例试试。
-            notifyLockReleased()
+            // 心跳失效：先复核归属，再决定是继续持有还是真的易主。
+            void handleCompromised(error, lock)
           },
         })
       } catch (error) {
@@ -427,8 +471,43 @@ const initializer = {
       } catch (error) {
         logger.error("释放机器人连接锁失败", error)
       } finally {
+        // 面板归持锁者：锁放掉了，面板也不能再占着端口。
+        const released = await panel.release(instanceToken).catch(() => false)
+        if (released) logger.info("已让出状态面板", "机器级锁已释放")
         // 锁空出来了：同进程里的其它实例可以立刻来接手。
         notifyLockReleased()
+      }
+    }
+
+    /**
+     * 让面板跟着机器级锁走：拿到锁的实例对外服务面板。
+     *
+     * 面板的启动不阻塞接管：端口被占着就记状态，稍后重试，
+     * 消息消费不受影响。面板是进程级的，端口只有一个归属。
+     */
+    const ensurePanel = async (): Promise<void> => {
+      if (disposed) return
+      panelRuntime.panelState = "starting"
+      try {
+        await panel.ensure(
+          {
+            controller,
+            runtime: panelRuntime,
+            models: createModelProvider(ctx.model),
+            tools: createToolNameProvider(ctx.tool),
+            logger,
+            ...(carry?.panel ? { auth: carry.panel } : {}),
+            ...(restart ? { onRestart: restart } : {}),
+            // 端口被占用时多等一会儿：手机这类设备上进程会冻结上百秒。
+            retry: { times: PANEL_RETRY_TIMES, intervalMs: PANEL_RETRY_INTERVAL_MS },
+          },
+          instanceToken,
+        )
+        logger.info("本实例提供状态面板", `机器级锁：${botLockPath()}`)
+      } catch (error) {
+        // 交接中让位是正常的：下一任持有者会接手面板。
+        if (error instanceof PanelStoppedError) return
+        logger.error("启动状态面板失败", error)
       }
     }
 
@@ -738,10 +817,8 @@ const initializer = {
           },
           CleanupOrder.runtime,
         )
-        // 状态面板跟着运行时走：只有持有者对外服务面板。
-        await panel.start().catch((error: unknown) => {
-          logger.error("启动状态面板失败", error)
-        })
+        // 状态面板跟着机器级锁走，由拿到锁的实例负责起（见 ensurePanel）。
+        // 这里不占着启动流程：面板起不来不该拖住消息消费。
 
         const handleMessage = async (
           event: MessageEvent,
@@ -1030,6 +1107,8 @@ const initializer = {
       onClaimed: async () => {
         // 拿到锁才搭运行时：工具、钩子与 NapCat 连接都归持有者。
         await setupRuntime()
+        // 面板跟着锁走：拿到锁的实例对外服务面板。
+        void ensurePanel()
       },
       onError: (error: unknown) => logger.error("接管机器人连接失败", error),
     })
@@ -1054,6 +1133,8 @@ const initializer = {
         // 初始化失败已经释放锁，交给上面的定时器重试，不让插件加载整个失败。
         logger.error("初始化机器人运行时失败，稍后重试", error)
       })
+      // 面板跟着锁走：拿到锁的实例对外服务面板。面板起不来不影响消息消费。
+      void ensurePanel()
     } else {
       logger.warn(
         "同一台机器上已有另一个实例在运行，本实例不会接收 QQ 消息",

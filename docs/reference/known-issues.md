@@ -24,6 +24,42 @@
 
 回归用例在 `tests/session-audit.test.ts`，现在按修复后的行为断言：`bunx vitest run tests/session-audit.test.ts`。
 
+## 状态面板与机器级锁在多实例下互相打架（已修复）
+
+### 现象
+
+同一个 opencode 进程加载多个 location 时，日志里交替出现两条报错：
+
+- `启动状态面板失败 Failed to start server. Is port 7391 in use?`
+- `机器人连接锁失效，停止接收 QQ 消息 Unable to update lock within the stale threshold`
+
+更隐蔽的表现是：面板还能访问，但展示的是**已经不持有机器锁**的旧实例；真正在收消息的那个实例没有面板。
+
+### 根因
+
+- 面板是「每个 location 实例一个」，端口却是全局唯一的：实例之间抢同一个 7391。
+- 机器锁的过期阈值（120 秒）小于宿主进程的冻结时长（线上实测 100–230 秒）：心跳停摆后，
+  另一个实例按过期锁回收接管，原持有者的心跳发现锁目录变了就判定失锁。
+- 失锁的处置只清了 `botLock`，**没有停面板**，于是端口继续被无锁实例占着。
+
+### 处理
+
+- 面板改成**进程级单例**（`src/panel/owner.ts`），只由持锁的实例对外服务；失锁即让出端口。
+- 心跳异常先复核归属：令牌文件还是自己的就按误报处理，交还锁后重新认领（`src/runtime/lock-guard.ts`）。
+- 过期阈值放宽到 300 秒、心跳仍是 30 秒（`src/bot-lock.ts`），容得下一次宿主冻结。
+- 面板起不来时状态显式化（`starting` / `ready` / `unavailable` / `disabled`），不再是一台服务着过期数据的孤儿服务。
+
+分析与证据见 [`multi-location-lock-panel.md`](../reviews/multi-location-lock-panel.md)。
+
+### 相关代码位置
+
+- `src/bot-lock.ts`、`src/panel/owner.ts`、`src/panel/server.ts`、`src/runtime/lock-guard.ts`、`src/index.ts`
+- 回归用例：`tests/bot-lock.test.ts`、`tests/panel-owner.test.ts`、`tests/lock-guard.test.ts`、`tests/runtime-handover.test.ts`
+
+### 残留
+
+租约心跳仍在宿主事件循环上：宿主进程长时间冻结时依旧会误判，只是现在的容忍窗口足够长。
+
 ## 另一个 opencode 进程里的会话看不到 qq_* 工具（未修）
 
 ### 现象

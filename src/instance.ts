@@ -16,6 +16,7 @@
  */
 
 import { createNapCatOwner, type NapCatConnection, type NapCatOwner } from "./runtime/napcat-owner"
+import { createPanelOwner, type PanelOwner } from "./panel/owner"
 import type { HandoverState } from "./session/manager"
 
 export interface PluginInstance {
@@ -72,6 +73,8 @@ interface Host {
   lockListeners: Set<() => void>
   /** NapCat 连接的属主：同一进程里唯一。 */
   napcatOwner?: unknown
+  /** 状态面板的属主：同一进程里唯一。 */
+  panelOwner?: unknown
   /** 同一进程里活着的实例。 */
   instances: Set<object>
 }
@@ -232,6 +235,19 @@ export function napcatOwner<T extends NapCatConnection>(): NapCatOwner<T> {
   const state = host()
   state.napcatOwner ??= createNapCatOwner()
   return state.napcatOwner as NapCatOwner<T>
+}
+
+/**
+ * 取进程内的状态面板属主。
+ *
+ * 面板端口是全局唯一的，一个进程里只能有一个面板服务：
+ * 属主跟着进程走，各 location 的实例都来这里登记，
+ * 只有持有机器级锁的实例能拿到面板的归属。
+ */
+export function panelOwner(): PanelOwner {
+  const state = host()
+  state.panelOwner ??= createPanelOwner()
+  return state.panelOwner as PanelOwner
 }
 
 /**

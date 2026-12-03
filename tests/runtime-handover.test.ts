@@ -64,7 +64,7 @@ vi.mock("@naplink/naplink", () => {
 })
 
 import plugin from "../src/index"
-import { runtimeChannel } from "../src/instance"
+import { panelOwner, runtimeChannel } from "../src/instance"
 
 /** 运行时快照里跟换手有关的部分。 */
 interface ObservedRuntime {
@@ -594,5 +594,85 @@ describe("两个 location 之间的换手", () => {
     }
     await contextHook?.(event)
     expect(event.system.map((item) => item.text)).not.toContain("你被 @ 了，必须回复。")
+  })
+
+  describe("面板跟着机器级锁换手", () => {
+    let panelPort = 0
+
+    /** 找一个没人占用的端口。 */
+    async function freePort(): Promise<number> {
+      const { createServer } = await import("node:http")
+      return await new Promise<number>((resolve, reject) => {
+        const probe = createServer()
+        probe.on("error", reject)
+        probe.listen(0, "127.0.0.1", () => {
+          const address = probe.address()
+          const port = typeof address === "object" && address !== null ? address.port : 0
+          probe.close(() => resolve(port))
+        })
+      })
+    }
+
+    /** 等面板对外服务起来。 */
+    async function waitForPanel(): Promise<void> {
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${panelPort}/`)
+          if (response.status === 200) return
+        } catch {
+          // 端口还没人监听：继续等。
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      throw new Error("等待面板就绪超时")
+    }
+
+    beforeEach(async () => {
+      panelPort = await freePort()
+      await writeConfig({
+        panel: {
+          enabled: true,
+          host: "127.0.0.1",
+          port: panelPort,
+          token: "handover-panel-token",
+        },
+      })
+    })
+
+    it("只有持锁的 location 对外服务面板", async () => {
+      const first = createLocation(join(root, "location-a"))
+      const second = createLocation(join(root, "location-b"))
+
+      disposers.push((await plugin.setup(first.ctx)) as () => Promise<void>)
+      await waitForPanel()
+      const provider = panelOwner().provider()
+      expect(provider).toBeDefined()
+
+      disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+      // 第二个 location 没有机器级锁：面板的归属不变，端口不会被抢。
+      expect(panelOwner().provider()).toBe(provider)
+      await waitForPanel()
+    })
+
+    it("持锁者卸载后另一个 location 接手面板", async () => {
+      const first = createLocation(join(root, "location-a"))
+      const second = createLocation(join(root, "location-b"))
+
+      const disposeFirst = (await plugin.setup(first.ctx)) as () => Promise<void>
+      disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+      await waitForPanel()
+      const provider = panelOwner().provider()
+      const sessions = panelOwner().sessions()
+      expect(provider).toBeDefined()
+
+      await disposeFirst()
+
+      // 旧持有者先让出面板，再交出机器级锁：端口空出来之后才有人接手。
+      await waitFor(() => panelOwner().provider() !== provider)
+      await waitForPanel()
+      // 登录会话跟着面板走：换持有者不必重新登录。
+      expect(panelOwner().sessions()).toBe(sessions)
+    })
   })
 })

@@ -7,7 +7,7 @@ import type { Logger } from "../logger"
 import { createPanelApp } from "./api"
 import { PanelAuth } from "./auth"
 import type { ModelProvider } from "./models"
-import type { PanelRuntime } from "./runtime"
+import type { PanelRuntime, PanelState } from "./runtime"
 import type { ToolNameProvider } from "./tools"
 
 /**
@@ -47,6 +47,14 @@ export function panelStaticDir(): string {
 const PORT_RETRY_TIMES = 5
 const PORT_RETRY_INTERVAL_MS = 500
 
+/** 面板服务在绑定端口的过程中被停止。 */
+export class PanelStoppedError extends Error {
+  constructor() {
+    super("面板服务已停止")
+    this.name = "PanelStoppedError"
+  }
+}
+
 export class PanelServer {
   private server: ServerType | undefined
   private auth: PanelAuth
@@ -61,6 +69,8 @@ export class PanelServer {
   private applying = false
   /** 排队中的改动：应用期间又来了新改动就再跑一轮。 */
   private queued = false
+  /** 服务已停止：绑定中的重试要立刻收手。 */
+  private stopped = false
 
   constructor(private readonly options: PanelServerOptions) {
     this.token = options.runtime.config.panel.token
@@ -74,6 +84,11 @@ export class PanelServer {
     return this.auth
   }
 
+  /** 是否已经在对外服务。 */
+  get serving(): boolean {
+    return this.listening !== undefined
+  }
+
   /**
    * 启动服务。
    *
@@ -81,6 +96,7 @@ export class PanelServer {
    * 面板关着的时候也得盯着配置，改成启用之后要能自己起来。
    */
   async start(): Promise<void> {
+    this.stopped = false
     this.unsubscribe ??= this.options.controller.onChange(() => {
       void this.reconcile().catch((error: unknown) => {
         this.options.logger.error("应用面板配置失败", error)
@@ -91,6 +107,7 @@ export class PanelServer {
 
   /** 停止服务：退订配置变化并关闭 HTTP 服务。 */
   async stop(): Promise<void> {
+    this.stopped = true
     this.unsubscribe?.()
     this.unsubscribe = undefined
     await this.closeServer()
@@ -130,15 +147,18 @@ export class PanelServer {
     if (config.panel.tokenRevoked) {
       this.auth.clear()
       await this.closeServer()
+      this.setState("unavailable", "面板令牌已被吊销")
       return
     }
     if (!config.panel.enabled) {
       await this.closeServer()
+      this.setState("disabled")
       return
     }
     // 没有令牌就登不进去：等配置控制器补一个令牌，补完会再通知一次。
     if (!config.panel.token) {
       await this.closeServer()
+      this.setState("unavailable", "尚未生成面板令牌")
       return
     }
     const host = config.panel.host
@@ -176,6 +196,7 @@ export class PanelServer {
     if (!samePort) await this.closeServer()
     this.server = server
     this.listening = { host, port }
+    this.setState("ready")
     this.options.logger.info(`状态面板已启动：http://${host}:${port}`)
     if (!existsSync(panelStaticDir())) {
       this.options.logger.warn("面板前端产物不存在，只有接口可用", "请执行 bun run web:build")
@@ -195,6 +216,12 @@ export class PanelServer {
     })
   }
 
+  /** 更新面板对外状态：状态快照按需取用。 */
+  private setState(state: PanelState, reason?: string): void {
+    this.options.runtime.panelState = state
+    this.options.runtime.panelReason = reason
+  }
+
   /**
    * 监听端口。
    *
@@ -204,6 +231,7 @@ export class PanelServer {
    */
   private async bind(app: ReturnType<typeof createPanelApp>, host: string, port: number) {
     for (let attempt = 0; ; attempt++) {
+      if (this.stopped) throw new PanelStoppedError()
       // 面板和 OpenCode 宿主同进程，不能劫持宿主的全局 Request/Response：
       // @hono/node-server 默认会用轻量版替换全局对象，宿主里的原生 HTTP 路径
       // 会因此报 "Expected a Response object, but received 'Response (lightweight)'"。
@@ -230,11 +258,15 @@ export class PanelServer {
       } catch (error) {
         server.close()
         const code = (error as NodeJS.ErrnoException).code
-        if (code !== "EADDRINUSE" || attempt >= this.retry.times) throw error
+        if (code !== "EADDRINUSE" || attempt >= this.retry.times) {
+          this.setState("unavailable", `端口 ${host}:${port} 不可用：${(error as Error).message}`)
+          throw error
+        }
         this.options.logger.warn(
           `面板端口 ${host}:${port} 被占用，稍后重试（${attempt + 1}/${this.retry.times}）`,
         )
         await delay(this.retry.intervalMs)
+        if (this.stopped) throw new PanelStoppedError()
       }
     }
   }
