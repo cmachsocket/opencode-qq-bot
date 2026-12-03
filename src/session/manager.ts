@@ -1338,24 +1338,29 @@ export class SessionManager {
       }
       return
     }
-    // 宿主不支持按前缀扫描：退回整包一条，读-改-写合并。
-    const merged = new Map<string, HandoverState>()
-    try {
-      const existing = parseHandover(await this.ctx.storage.get(HANDOVER_KEY))
-      for (const item of existing?.states ?? []) merged.set(targetKey(item.target), item)
-    } catch (error) {
-      this.logger.warn("读取交接状态失败", error)
-    }
-    for (const state of states) merged.set(targetKey(state.target), toStoredState(state))
-    const record = {
-      at: Date.now(),
-      states: [...merged.values()],
-    }
-    try {
-      await this.ctx.storage.set(HANDOVER_KEY, record as unknown as StoredJson)
-    } catch (error) {
-      this.logger.error("保存交接状态失败", error)
-    }
+    // 宿主不支持按前缀扫描：退回整包一条。多个属主同时读-改-写会互相覆盖，
+    // 用共享状态的跨进程写锁把整段串行化。
+    await this.withStateLock(async () => {
+      // 等锁期间可能已经失去聊天属主：这时写出去只会覆盖接管者的状态。
+      if (!this.writable()) return
+      const merged = new Map<string, HandoverState>()
+      try {
+        const existing = parseHandover(await this.ctx.storage.get(HANDOVER_KEY))
+        for (const item of existing?.states ?? []) merged.set(targetKey(item.target), item)
+      } catch (error) {
+        this.logger.warn("读取交接状态失败", error)
+      }
+      for (const state of states) merged.set(targetKey(state.target), toStoredState(state))
+      const record = {
+        at: Date.now(),
+        states: [...merged.values()],
+      }
+      try {
+        await this.ctx.storage.set(HANDOVER_KEY, record as unknown as StoredJson)
+      } catch (error) {
+        this.logger.error("保存交接状态失败", error)
+      }
+    })
   }
 
   /**
@@ -1419,15 +1424,24 @@ export class SessionManager {
       }
       return states
     }
-    let stored: unknown
-    try {
-      stored = await this.ctx.storage.get(HANDOVER_KEY)
-    } catch (error) {
-      this.logger.warn("读取交接状态失败", error)
-      return []
-    }
+    // 旧宿主只有一条键：取走与删除要放进写锁，否则可能删掉属主刚合并进来的记录。
+    const stored = await this.withStateLock(
+      async () => {
+        let raw: unknown
+        try {
+          raw = await this.ctx.storage.get(HANDOVER_KEY)
+        } catch (error) {
+          this.logger.warn("读取交接状态失败", error)
+          return undefined
+        }
+        await this.clearHandover()
+        return raw
+      },
+      // 拿不到锁也照读：丢一次接手比卡住启动更糟，归属认领会挡住误接。
+      "unlocked",
+    )
+    if (stored === undefined) return []
     const record = parseHandover(stored)
-    await this.clearHandover()
     if (!record) return []
     if (Date.now() - record.at > HANDOVER_TTL_MS) {
       this.logger.warn("共享状态里的交接状态已过期，丢弃")
@@ -1438,6 +1452,43 @@ export class SessionManager {
       states.push(await this.settleHandoverState(item))
     }
     return states
+  }
+
+  /**
+   * 在共享状态的跨进程写锁里跑一段读-改-写。
+   *
+   * 旧宿主的交接记录只有一条键，两个属主同时读-改-写会互相覆盖；
+   * 拿同一把写锁把整段串行化。没有配置锁路径时直接跑（测试与单机场景）。
+   *
+   * @param run 临界区。
+   * @param onLockFailure `skip` 表示拿不到锁就不跑；`unlocked` 表示照跑。
+   * @returns `run` 的返回值；按 `onLockFailure` 跳过时是 undefined。
+   */
+  private async withStateLock<T>(
+    run: () => Promise<T>,
+    onLockFailure: "skip" | "unlocked" = "skip",
+  ): Promise<T | undefined> {
+    const lockPath = this.home.lockPath
+    if (!lockPath) return run()
+    let lock: StateLock | undefined
+    try {
+      lock = await acquireStateLock(lockPath, {
+        retries: { retries: 5, factor: 2, minTimeout: 50, maxTimeout: 400 },
+        onCompromised: (error) => this.logger.error("共享状态写锁失效", error),
+      })
+    } catch (error) {
+      this.logger.error("获取共享状态写锁失败", error)
+      return onLockFailure === "unlocked" ? run() : undefined
+    }
+    if (!lock) {
+      this.logger.warn("共享状态写锁被占用，交接状态暂缓处理")
+      return onLockFailure === "unlocked" ? run() : undefined
+    }
+    try {
+      return await run()
+    } finally {
+      await lock.release()
+    }
   }
 
   /**

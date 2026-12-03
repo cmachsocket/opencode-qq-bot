@@ -29,7 +29,7 @@ describe("交接状态写进共享存储", () => {
   let root = ""
 
   /** 假插件存储：挂在一个 Map 上，两个实例共用就相当于全机器共用。 */
-  function createStorage(): {
+  function createStorage(options: { scan?: boolean } = {}): {
     values: Map<string, unknown>
     api: Plugin.Context["storage"]
   } {
@@ -42,17 +42,21 @@ describe("交接状态写进共享存储", () => {
       remove: async (key: string) => {
         values.delete(key)
       },
-      // 按前缀翻页：和宿主的 scan 一样，after 是上一页最后一键。
-      scan: async (options: { prefix: string; after?: string; limit?: number }) => {
-        const keys = [...values.keys()]
-          .filter((key) => key.startsWith(options.prefix))
-          .filter((key) => options.after === undefined || key > options.after)
-          .sort()
-        const page = keys.slice(0, options.limit ?? 100)
-        const entries = page.map((key) => ({ key, value: values.get(key) }))
-        const next = keys.length > page.length ? page[page.length - 1] : undefined
-        return { entries, ...(next ? { next } : {}) }
-      },
+      ...(options.scan === false
+        ? {}
+        : {
+            // 按前缀翻页：和宿主的 scan 一样，after 是上一页最后一键。
+            scan: async (scanOptions: { prefix: string; after?: string; limit?: number }) => {
+              const keys = [...values.keys()]
+                .filter((key) => key.startsWith(scanOptions.prefix))
+                .filter((key) => scanOptions.after === undefined || key > scanOptions.after)
+                .sort()
+              const page = keys.slice(0, scanOptions.limit ?? 100)
+              const entries = page.map((key) => ({ key, value: values.get(key) }))
+              const next = keys.length > page.length ? page[page.length - 1] : undefined
+              return { entries, ...(next ? { next } : {}) }
+            },
+          }),
     } as unknown as Plugin.Context["storage"]
     return { values, api }
   }
@@ -62,6 +66,7 @@ describe("交接状态写进共享存储", () => {
     storage: Plugin.Context["storage"],
     sessions: Map<string, Record<string, unknown>>,
     canWrite?: () => boolean,
+    lockPath?: string,
   ): SessionManager {
     const config: QQBotConfig = {
       ...DEFAULT_CONFIG,
@@ -85,7 +90,7 @@ describe("交接状态写进共享存储", () => {
       ctx,
       config,
       logger,
-      { directory: root },
+      { directory: root, ...(lockPath ? { lockPath } : {}) },
       undefined,
       undefined,
       undefined,
@@ -354,5 +359,29 @@ describe("交接状态写进共享存储", () => {
     const first = createManager(api, sessions)
     await first.writeHandover([])
     expect([...values.keys()].filter((key) => key.startsWith("handover"))).toEqual([])
+  })
+
+  it("旧宿主没有 scan 时用共享写锁合并，两个属主并发写不互相覆盖", async () => {
+    const { values, api } = createStorage({ scan: false })
+    const sessions = new Map<string, Record<string, unknown>>()
+    const lockPath = join(root, "state.lock")
+
+    const first = createManager(api, sessions, undefined, lockPath)
+    const second = createManager(api, sessions, undefined, lockPath)
+    await Promise.all([
+      first.writeHandover([handoverState()]),
+      second.writeHandover([handoverState({ target: group(200) })]),
+    ])
+
+    // 只有一条旧格式记录，但两个聊天的状态都在。
+    expect(values.has("handover")).toBe(true)
+    const record = values.get("handover") as { states: Array<{ target: { id: number } }> }
+    expect(record.states.map((state) => state.target.id).sort()).toEqual([100, 200])
+
+    // 取走即删，两个聊天都能接手。
+    const third = createManager(api, sessions, undefined, lockPath)
+    const taken = await third.takeHandover()
+    expect(taken.map((item) => item.target.id).sort()).toEqual([100, 200])
+    expect(values.has("handover")).toBe(false)
   })
 })
