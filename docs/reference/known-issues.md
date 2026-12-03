@@ -46,19 +46,56 @@
 
 - 面板改成**进程级单例**（`src/panel/owner.ts`），只由持锁的实例对外服务；失锁即让出端口。
 - 心跳异常先复核归属：令牌文件还是自己的就按误报处理，交还锁后重新认领（`src/runtime/lock-guard.ts`）。
-- 过期阈值放宽到 300 秒、心跳仍是 30 秒（`src/bot-lock.ts`），容得下一次宿主冻结。
+- 过期阈值放宽到 300 秒、心跳仍是 30 秒（`src/file-lock.ts`），容得下一次宿主冻结。
 - 面板起不来时状态显式化（`starting` / `ready` / `unavailable` / `disabled`），不再是一台服务着过期数据的孤儿服务。
 
 分析与证据见 [`multi-location-lock-panel.md`](../reviews/multi-location-lock-panel.md)。
 
 ### 相关代码位置
 
-- `src/bot-lock.ts`、`src/panel/owner.ts`、`src/panel/server.ts`、`src/runtime/lock-guard.ts`、`src/index.ts`
-- 回归用例：`tests/bot-lock.test.ts`、`tests/panel-owner.test.ts`、`tests/lock-guard.test.ts`、`tests/runtime-handover.test.ts`
+- `src/file-lock.ts`、`src/panel/owner.ts`、`src/panel/server.ts`、`src/runtime/lock-guard.ts`、`src/index.ts`
+- 回归用例：`tests/file-lock.test.ts`、`tests/panel-owner.test.ts`、`tests/lock-guard.test.ts`、`tests/runtime-handover.test.ts`
 
 ### 残留
 
 租约心跳仍在宿主事件循环上：宿主进程长时间冻结时依旧会误判，只是现在的容忍窗口足够长。
+
+## 整机一把锁让不同聊天不能同时发消息（已重构）
+
+### 现象
+
+多个 opencode 实例（线上是「一个聊天一个实例」）跑在同一台机器上时，只有拿到整机锁的那个实例能收发消息；
+其它实例调用 `qq_send_message` 直接返回「本实例没有机器人连接锁（这台机器上已有另一个实例在运行），消息未发送」。
+两个群同时有人 @ 机器人时，只有其中一个能回。
+
+### 根因
+
+整机锁承担了两件事：① 保证同机只有一条 NapCat 连接、只有一个实例消费消息；② 作为「谁能发消息」的闸门。
+线上部署是「一个聊天一个实例」，②把不同聊天串行化了——锁成了跨聊天互斥，而不是跨实例互斥。
+
+### 处理
+
+- 锁粒度降到「每个聊天一把」：锁文件放在 `<数据目录>/state/chats/<kind>-<id>.lock`
+  （`src/file-lock.ts`、`src/runtime/chat-ownership.ts`）。
+- 整机锁退化成**服务锁**，只决定谁对外服务 7391 面板。
+- 归属规则：专用实例（location 即聊天工作区）启动即认领自己的聊天；通用实例只兜底无人持有的聊天，
+  遇到接管意图主动让路；先到先得，不互相抢。
+- 消息按归属过滤后才进模型；发送与共享状态写入都按归属判定（`src/tools/qq.ts`、`src/session/manager.ts`）。
+- 每个实例保持自己的 NapCat 连接：同机允许多条连接。
+
+设计与取舍见 [`per-chat-ownership-plan.md`](../reviews/per-chat-ownership-plan.md)。
+
+### 相关代码位置
+
+- `src/file-lock.ts`、`src/runtime/chat-ownership.ts`、`src/index.ts`、`src/tools/qq.ts`、
+  `src/diary/scheduler.ts`、`src/session/manager.ts`
+- 回归用例：`tests/chat-ownership.test.ts`、`tests/file-lock.test.ts`、`tests/runtime-handover.test.ts`
+
+### 残留
+
+- N 个实例 = N 条反向 WS，同一条 QQ 消息会进来 N 次（过滤发生在模型之前，成本低）。
+- 属主崩溃后聊天锁要 300 秒才过期被接管，这期间该聊天无人应答。
+- 交接记录仍是单个全局键（已改成按聊天键合并），极端并发下仍可能丢在途状态。
 
 ## 另一个 opencode 进程里的会话看不到 qq_* 工具（未修）
 

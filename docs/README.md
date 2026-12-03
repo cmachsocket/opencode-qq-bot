@@ -40,6 +40,7 @@
 | [安全审计报告](reviews/security-audit.md)                      | 2026-11-09 的全量安全审计与后续修复记录                              |
 | [会话管理专项审计](reviews/session-audit.md)                   | 会话绑定 / 共享状态 / 上游轮次判定 / 消息队列，10 条疑点逐条结论     |
 | [多实例锁与面板争用分析](reviews/multi-location-lock-panel.md) | 多 location 实例的机器锁与状态面板争用：两条线上报错的根因与修复方案 |
+| [聊天归属方案](reviews/per-chat-ownership-plan.md)             | 把整机一把锁改成每个聊天一把锁：归属规则、消息分发与发送闸门         |
 | [提交审计 cb7bb0b](reviews/commit-audit-cb7bb0b.md)            | 10 个提交：3 中危、5 低危，未改动代码                                |
 | [提交审计 7a3a106](reviews/commit-audit-7a3a106.md)            | 7 个提交：2 高危、5 中危                                             |
 | [提交审计 c90b2bc](reviews/commit-audit-c90b2bc.md)            | 8 个提交：3 高危、3 中危                                             |

@@ -1,0 +1,160 @@
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync, utimesSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { type ChatTarget, targetKey } from "../src/chat"
+import { createLogger } from "../src/logger"
+import { ChatOwnership } from "../src/runtime/chat-ownership"
+
+const logger = createLogger("[test]", { file: false, level: "error" })
+
+const group: ChatTarget = { kind: "group", id: 100 }
+const otherGroup: ChatTarget = { kind: "group", id: 200 }
+
+describe("聊天归属", () => {
+  const homes: string[] = []
+  const owners: ChatOwnership[] = []
+
+  const makeHome = (): string => {
+    const home = mkdtempSync(path.join(tmpdir(), "opencode-qq-bot-ownership-test"))
+    homes.push(home)
+    return home
+  }
+
+  const makeOwner = (
+    home: string,
+    options: Partial<ConstructorParameters<typeof ChatOwnership>[0]> = {},
+  ) => {
+    const owner = new ChatOwnership({ home, logger, ...options })
+    owners.push(owner)
+    return owner
+  }
+
+  afterEach(async () => {
+    for (const owner of owners) await owner.releaseAll()
+    owners.length = 0
+    for (const home of homes) rmSync(home, { recursive: true, force: true })
+    homes.length = 0
+  })
+
+  it("专用实例可以认领自己的聊天", async () => {
+    const owner = makeOwner(makeHome())
+    expect(await owner.claim(group, "dedicated")).toBe(true)
+    expect(owner.owns(group)).toBe(true)
+    expect(owner.hasOwnedChat()).toBe(true)
+    expect(owner.ownedTargets().map(targetKey)).toEqual(["group:100"])
+  })
+
+  it("通用实例在聊天无人持有时兜底认领", async () => {
+    const owner = makeOwner(makeHome())
+    expect(await owner.claim(group, "generic")).toBe(true)
+    expect(owner.owns(group)).toBe(true)
+  })
+
+  it("通用实例遇到新鲜的接管意图就不认领", async () => {
+    const home = makeHome()
+    const dedicated = makeOwner(home)
+    dedicated.declareIntent(group)
+    expect(dedicated.hasFreshIntent(group)).toBe(true)
+
+    const generic = makeOwner(home)
+    expect(await generic.claim(group, "generic")).toBe(false)
+    expect(generic.owns(group)).toBe(false)
+  })
+
+  it("过期的接管意图不再挡路", async () => {
+    const home = makeHome()
+    const dedicated = makeOwner(home)
+    dedicated.declareIntent(group)
+    // 把意图文件的时间戳调老：专用实例没能起来，通用实例可以兜底。
+    const old = new Date(Date.now() - 10 * 60_000)
+    utimesSync(path.join(home, "state", "chats", "group-100.intent"), old, old)
+
+    const generic = makeOwner(home, { intentTtlMs: 1000 })
+    expect(generic.hasFreshIntent(group)).toBe(false)
+    expect(await generic.claim(group, "generic")).toBe(true)
+  })
+
+  it("同一个聊天不会被两个实例同时持有", async () => {
+    const home = makeHome()
+    const first = makeOwner(home)
+    const second = makeOwner(home)
+    expect(await first.claim(group, "dedicated")).toBe(true)
+    // 不抢占：第二个实例拿不到。
+    expect(await second.claim(group, "dedicated")).toBe(false)
+    expect(second.owns(group)).toBe(false)
+    expect(first.owns(group)).toBe(true)
+  })
+
+  it("通用实例在专用实例声明接管时让出聊天", async () => {
+    const home = makeHome()
+    const generic = makeOwner(home)
+    expect(await generic.claim(group, "generic")).toBe(true)
+
+    const dedicated = makeOwner(home)
+    dedicated.declareIntent(group)
+
+    expect(await generic.yieldToIntent(group)).toBe(true)
+    expect(generic.owns(group)).toBe(false)
+    expect(generic.hasOwnedChat()).toBe(false)
+    // 让出来之后专用实例就能接手。
+    expect(await dedicated.claim(group, "dedicated")).toBe(true)
+  })
+
+  it("没有接管意图时不让出聊天", async () => {
+    const owner = makeOwner(makeHome())
+    expect(await owner.claim(group, "generic")).toBe(true)
+    expect(await owner.yieldToIntent(group)).toBe(false)
+    expect(owner.owns(group)).toBe(true)
+  })
+
+  it("释放归属后锁目录被清掉", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    expect(await owner.claim(group, "dedicated")).toBe(true)
+    const lockPath = path.join(home, "state", "chats", "group-100.lock")
+    expect(existsSync(lockPath)).toBe(true)
+
+    await owner.release(group)
+    expect(owner.owns(group)).toBe(false)
+    expect(existsSync(lockPath)).toBe(false)
+    expect(existsSync(`${lockPath}.holder`)).toBe(false)
+  })
+
+  it("一次释放所有归属", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    expect(await owner.claim(group, "dedicated")).toBe(true)
+    expect(await owner.claim(otherGroup, "dedicated")).toBe(true)
+    expect(owner.ownedTargets()).toHaveLength(2)
+
+    await owner.releaseAll()
+    expect(owner.hasOwnedChat()).toBe(false)
+    expect(owner.ownedTargets()).toEqual([])
+    expect(existsSync(path.join(home, "state", "chats", "group-200.lock"))).toBe(false)
+  })
+
+  it("意图文件写出来后可以被清掉", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    const intentFile = path.join(home, "state", "chats", "group-100.intent")
+    owner.declareIntent(group)
+    expect(existsSync(intentFile)).toBe(true)
+    expect(statSync(intentFile).size).toBeGreaterThan(0)
+
+    owner.clearIntent(group)
+    expect(existsSync(intentFile)).toBe(false)
+    expect(owner.hasFreshIntent(group)).toBe(false)
+  })
+
+  it("意图文件写在聊天锁旁边", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    owner.declareIntent(group)
+    const dir = path.join(home, "state", "chats")
+    expect(existsSync(path.join(dir, "group-100.intent"))).toBe(true)
+    // 意图不是锁：写意图不会动锁目录。
+    writeFileSync(path.join(dir, "group-100.intent"), "1\n2\n", "utf8")
+    expect(existsSync(path.join(dir, "group-100.lock"))).toBe(false)
+  })
+})

@@ -8,7 +8,7 @@
  */
 
 import type { Plugin } from "@opencode/plugin"
-import { parseTargetKey, targetKey, targetLabel } from "../chat"
+import { parseTargetKey, targetKey, targetLabel, type ChatTarget } from "../chat"
 import { Cleanup, CleanupOrder } from "../cleanup"
 import type { CommandDefinition } from "../commands"
 import type { QQBotConfig } from "../config"
@@ -86,12 +86,12 @@ export interface QQBotRuntime {
   diarySummarizer: DiarySummarizer
   commands: readonly CommandDefinition[]
   /**
-   * 机器级锁还在不在：不在就不能发送。
+   * 这个聊天能不能由本实例发送。
    *
-   * 这个闭包来自持锁的实例：复用运行时的其它 location 读到的也是持有者的锁状态。
-   * 机器锁全机器一把，这样才是对的。
+   * 归属按聊天判定：实例持有某个聊天的锁，才有权替它发消息。
+   * 别的聊天归别的实例管。
    */
-  canSend: () => boolean
+  canSend: (target: ChatTarget) => boolean
 }
 
 /**

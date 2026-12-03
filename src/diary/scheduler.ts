@@ -33,6 +33,13 @@ export interface DiarySchedulerDeps {
   summarizer: DiarySummarizer
   /** 会话覆盖：决定哪些聊天生成日记。 */
   overrides: ChatOverrides
+  /**
+   * 聊天归属判定：不在本实例名下的聊天不生成也不推送日记。
+   *
+   * 归属按聊天判定后，日记的生命周期跟着属主走：
+   * 谁负责这个聊天，谁负责它的日记。
+   */
+  ownsChat?: (target: ChatTarget) => boolean
 }
 
 /**
@@ -156,6 +163,8 @@ export class DiaryScheduler {
   private async runFor(chat: ChatTarget, date: string): Promise<void> {
     const key = targetKey(chat)
     if (this.running.has(key)) return
+    // 归属按聊天判定：不归本实例管的聊天，日记交给属主生成与推送。
+    if (this.deps.ownsChat && !this.deps.ownsChat(chat)) return
     if (await this.deps.store.hasAuto(key, date)) return
     if (!(await this.deps.collector.has(key, date))) return
     this.running.add(key)

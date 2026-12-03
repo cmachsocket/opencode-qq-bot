@@ -6,7 +6,7 @@
  * 归属的凭据其实是持有者令牌文件——复核之后才决定要不要放手。
  */
 
-import { discardBotLock, revalidateBotLock, type BotLock } from "../bot-lock"
+import { discardFileLock, revalidateFileLock, type FileLock } from "../file-lock"
 import type { Logger } from "../logger"
 
 /** 复核结果：`held` 表示锁还在自己手上，`lost` 表示锁真的易主了。 */
@@ -14,7 +14,7 @@ export type LockCompromiseOutcome = "held" | "lost"
 
 export interface LockGuardOptions {
   /** 心跳失效时正在持有的锁。 */
-  lock: BotLock
+  lock: FileLock
   /** 心跳失效的原因。 */
   error?: Error
   /** 复核归属前等待的时间（毫秒）：给新持有者写令牌留出时间。 */
@@ -22,9 +22,9 @@ export interface LockGuardOptions {
   /** 放手时把状态面板让出去。 */
   releasePanel?: () => Promise<boolean>
   /** 复核归属。 */
-  revalidate?: (lock: BotLock, waitMs: number) => Promise<boolean>
+  revalidate?: (lock: FileLock, waitMs: number) => Promise<boolean>
   /** 交还仍然属于自己的锁。 */
-  discard?: (lock: BotLock) => Promise<boolean>
+  discard?: (lock: FileLock) => Promise<boolean>
   /** 日志。 */
   logger: Logger
   /** 确认易主之后要做的事：清掉本地状态、通知同进程里的其它实例。 */
@@ -43,8 +43,8 @@ export async function guardLockCompromise(
   options: LockGuardOptions,
 ): Promise<LockCompromiseOutcome> {
   const { lock, logger } = options
-  const revalidate = options.revalidate ?? revalidateBotLock
-  const discard = options.discard ?? discardBotLock
+  const revalidate = options.revalidate ?? revalidateFileLock
+  const discard = options.discard ?? discardFileLock
   logger.warn("机器级锁心跳异常，正在复核归属", options.error)
   const stillHeld = await revalidate(lock, options.waitMs ?? 2_000)
   if (stillHeld) {

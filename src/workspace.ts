@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises"
-import { join } from "node:path"
-import { type ChatTarget, targetKey } from "./chat"
+import { join, sep } from "node:path"
+import { type ChatTarget, parseTargetKey, targetKey } from "./chat"
 import type { Logger } from "./logger"
 import { OutboundMedia } from "./media-path"
 import { MediaStore } from "./naplink/media"
@@ -21,6 +21,21 @@ export interface ChatWorkspace {
 export function chatWorkspace(home: string, target: ChatTarget): ChatWorkspace {
   const root = join(home, "chats", `${target.kind}-${target.id}`)
   return { root, directory: join(root, "workspace"), mediaDir: join(root, "media") }
+}
+
+/**
+ * 工作区对应的聊天。
+ *
+ * location 目录就是某个聊天的工作区时返回它，否则返回 undefined：
+ * 专用实例靠它认领自己的聊天，通用实例只做兜底认领。
+ */
+export function chatTargetForWorkspace(home: string, directory: string): ChatTarget | undefined {
+  const prefix = join(home, "chats") + sep
+  if (!directory.startsWith(prefix)) return undefined
+  const rest = directory.slice(prefix.length)
+  const [name, child] = rest.split(sep)
+  if (!name || child !== "workspace") return undefined
+  return parseTargetKey(name.replace("-", ":"))
 }
 
 /** 出站媒体白名单：owner/admin 能用机器人工作目录与聊天目录，其他人只能用自己的聊天目录和全局媒体。 */

@@ -1274,24 +1274,32 @@ export class SessionManager {
   }
 
   /**
-   * 把在途状态写进共享存储，让另一个进程里的持锁者接手。
+   * 把在途状态写进共享存储，让另一个进程里的属主接手。
    *
    * 进程内的交接走内存通道，跨进程只能靠共享存储：
-   * 插件存储是全机器共用的，下一个拿到机器锁的实例启动时会读走这份状态。
+   * 插件存储是全机器共用的，接手那个聊天的实例启动时会读走这份状态。
    *
-   * 没有机器锁就不写：写出去会把接管者刚建的状态盖掉。
+   * 没有聊天属主就不写：写出去会把接管者刚建的状态盖掉。
    *
    * @param states 导出的在途状态。
    */
   async writeHandover(states: readonly HandoverState[]): Promise<void> {
     if (states.length === 0) return
     if (!this.writable()) return
+    // 读-改-写：不同聊天的属主各写各的，不能互相覆盖。
+    const merged = new Map<string, HandoverState>()
+    try {
+      const existing = parseHandover(await this.ctx.storage.get(HANDOVER_KEY))
+      for (const item of existing?.states ?? []) merged.set(targetKey(item.target), item)
+    } catch (error) {
+      this.logger.warn("读取交接状态失败", error)
+    }
+    for (const state of states) merged.set(targetKey(state.target), toStoredState(state))
     const record = {
       at: Date.now(),
-      states: states.map(toStoredState),
+      states: [...merged.values()],
     }
     try {
-      // 单键写入，不存在读-改-写，不用再拿共享状态写锁。
       await this.ctx.storage.set(HANDOVER_KEY, record as unknown as StoredJson)
     } catch (error) {
       this.logger.error("保存交接状态失败", error)

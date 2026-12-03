@@ -75,6 +75,7 @@ interface Host {
   napcatOwner?: unknown
   /** 状态面板的属主：同一进程里唯一。 */
   panelOwner?: unknown
+  /** 运行时构建器：同一进程里唯一。 */
   /** 同一进程里活着的实例。 */
   instances: Set<object>
 }

@@ -81,8 +81,8 @@ async function createHarness(
   target: ChatTarget | null = group(100),
   configOverrides: Partial<QQBotConfig> = {},
   tracer?: Tracer,
-  /** 是否持有机器人连接锁；不传表示持有。 */
-  canSend: () => boolean = () => true,
+  /** 是否是该聊天的属主；不传表示是。 */
+  canSend: (target: ChatTarget) => boolean = () => true,
   /** NapCat 是否连得上；不传表示连得上。 */
   connected: () => boolean = () => true,
   /** 从「实际注册的工具表」里藏掉几个，模拟清单漂移。 */
@@ -302,12 +302,12 @@ describe("registerTools", () => {
     expect(api["sendGroupMessage"]).toHaveBeenCalledWith(100, "第一行\n\n第二行")
   })
 
-  it("refuses to send when this instance does not hold the bot lock", async () => {
+  it("refuses to send when this instance does not own the chat", async () => {
     const { tools, api } = await createHarness(group(100), {}, undefined, () => false)
     const result = await tools
       .get(`${TOOL_NAMESPACE}_send_message`)
       ?.execute({ content: ["你好"] }, context)
-    expect(result?.content).toContain("没有机器人连接锁")
+    expect(result?.content).toContain("不是这个聊天的属主")
     expect(api["sendGroupMessage"]).not.toHaveBeenCalled()
   })
 

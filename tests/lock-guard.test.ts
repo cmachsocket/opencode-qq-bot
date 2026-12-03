@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { BotLock } from "../src/bot-lock"
+import type { FileLock } from "../src/file-lock"
 import type { Logger } from "../src/logger"
 import { guardLockCompromise } from "../src/runtime/lock-guard"
 
@@ -11,8 +11,9 @@ const logger: Logger = {
 }
 
 /** 造一把假的锁：只关心「还归不归我」。 */
-function fakeLock(held: boolean): BotLock {
+function fakeLock(held: boolean): FileLock {
   return {
+    path: "/tmp/opencode-qq-bot-test.lock",
     isHeld: () => held,
     release: async () => {},
   }
@@ -20,7 +21,7 @@ function fakeLock(held: boolean): BotLock {
 
 describe("机器级锁心跳异常的处理", () => {
   it("锁还归自己时判定为误报，并交还锁", async () => {
-    const discarded: BotLock[] = []
+    const discarded: FileLock[] = []
     const lost: string[] = []
     const outcome = await guardLockCompromise({
       lock: fakeLock(true),
@@ -40,7 +41,7 @@ describe("机器级锁心跳异常的处理", () => {
   })
 
   it("锁已经易主时不再交还锁", async () => {
-    const discarded: BotLock[] = []
+    const discarded: FileLock[] = []
     const released: string[] = []
     const lost: string[] = []
     const outcome = await guardLockCompromise({

@@ -23,7 +23,7 @@ export function defaultHome(): string {
 }
 
 /** 启动时就建好的基础目录：配置、角色设定、日记、全局媒体与各聊天目录。 */
-const BASE_DIRS = ["config", "souls", "diary", "media", "chats"] as const
+const BASE_DIRS = ["config", "souls", "diary", "media", "chats", "state"] as const
 
 /**
  * 解析机器人工作目录并确保它存在。

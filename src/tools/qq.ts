@@ -107,11 +107,11 @@ export interface ToolDeps {
   /** 调用链追踪器；不传就不记追踪。 */
   tracer?: Tracer
   /**
-   * 本实例是否持有机器人连接锁。
+   * 这个聊天能不能由本实例发送。
    *
-   * 没有锁说明机器上另一个实例在消费消息，这个实例不能发送。
+   * 归属按聊天判定：实例持有某个聊天的锁，才有权替它发消息。
    */
-  canSend?: () => boolean
+  canSend?: (target: ChatTarget) => boolean
 }
 
 interface SendMessageInput {
@@ -442,17 +442,17 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
   }
 
   /**
-   * 发送前的检查：没锁、没连接都不发。
+   * 发送前的检查：不是聊天属主、没连接都不发。
    *
-   * 没锁说明这台机器上另一个实例在消费消息，本实例的通道并没有连上 NapCat，
-   * 硬发只会得到「连接未建立」。连接断掉时先重连一次，重连不上就明确告诉模型。
+   * 不是属主说明这个聊天归别的实例管，本实例不该替它回话。
+   * 连接断掉时先重连一次，重连不上就明确告诉模型。
    *
    * @returns 可以发送时返回 undefined，否则返回给模型的错误文案。
    */
-  const checkSendable = async (): Promise<string | undefined> => {
-    if (deps.canSend && !deps.canSend()) {
-      logger.warn("本实例没有机器人连接锁，拒绝发送")
-      return "error: 本实例没有机器人连接锁（这台机器上已有另一个实例在运行），消息未发送"
+  const checkSendable = async (target: ChatTarget): Promise<string | undefined> => {
+    if (deps.canSend && !deps.canSend(target)) {
+      logger.warn(`${targetLabel(target)} 不属于本实例，拒绝发送`)
+      return "error: 本实例不是这个聊天的属主（这个聊天归另一个实例管），消息未发送"
     }
     if (!(await client.ensureConnected())) {
       logger.error("NapCat 未连接，放弃发送")
@@ -514,7 +514,7 @@ export async function registerTools(deps: ToolDeps): Promise<{ dispose(): Promis
   > => {
     const target = requireTarget(sessionID)
     if (!target) return { error: text("error: 当前会话没有绑定 QQ 群聊或私聊") }
-    const blocked = await checkSendable()
+    const blocked = await checkSendable(target)
     if (blocked) return { error: text(blocked) }
     return { target }
   }
