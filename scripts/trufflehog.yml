@@ -68,6 +68,10 @@ detectors:
       - query-token-value
       # 角色设定测试里的假令牌（掩码用例的已知凭证）。
       - panel-secret-token-123456
+      # 面板属主与换手用例里用过的假令牌：这两串值已经进了历史提交，
+      # 改写历史不值得，留在这里让扫描不再把它们当泄漏。
+      - panel-owner-token-for-tests
+      - handover-panel-token
 
   # PEM 私钥
   - name: PrivateKeyBlock
