@@ -19,7 +19,7 @@ import {
   resolveUserName,
   shouldProcess,
 } from "../src/naplink/render"
-import { createMediaStore } from "../src/naplink/media"
+import { createMediaStore, MAX_DOCUMENT_BYTES, MAX_IMAGE_BYTES } from "../src/naplink/media"
 import { type SafeFetcher, safeFetchBytes } from "../src/safe-fetch"
 import type { ChatTarget } from "../src/chat"
 import type { Logger } from "../src/logger"
@@ -62,6 +62,13 @@ function countingDownload(
     return { status: 200, contentType, bytes }
   }
   return { fetcher, downloads: () => count }
+}
+
+/** 构造一份带 PNG 魔数的指定长度内容。 */
+function pngOf(size: number): Uint8Array {
+  const bytes = new Uint8Array(size)
+  bytes.set(PNG, 0)
+  return bytes
 }
 
 /** NapCat 的 forward 段没有官方类型定义，测试里按运行时结构构造。 */
@@ -269,45 +276,65 @@ describe("resolveUserName", () => {
   })
 })
 
-describe("MediaStore.storeImage", () => {
+describe("MediaStore.receiveImage", () => {
   it("stores a base64 image as a file reference", async () => {
-    const stored = await media.storeImage(`base64://${Buffer.from(PNG).toString("base64")}`)
-    expect(stored?.uri).toMatch(/^file:/)
-    expect(stored?.name).toMatch(/\.png$/)
-    expect(stored?.bytes).toBe(PNG.byteLength)
-    expect(stored?.source).toEqual({ type: "uri", uri: stored?.uri })
+    const received = await media.receiveImage(`base64://${Buffer.from(PNG).toString("base64")}`)
+    expect(received.status).toBe("image")
+    if (received.status !== "image") return
+    expect(received.file.uri).toMatch(/^file:/)
+    expect(received.file.name).toMatch(/\.png$/)
+    expect(received.file.bytes).toBe(PNG.byteLength)
+    expect(received.file.source).toEqual({ type: "uri", uri: received.file.uri })
   })
 
   it("stores a data url as a file reference", async () => {
-    const stored = await media.storeImage(
+    const received = await media.receiveImage(
       `data:image/jpeg;base64,${Buffer.from(JPEG).toString("base64")}`,
     )
-    expect(stored?.name).toMatch(/\.jpg$/)
-    expect(stored?.bytes).toBe(JPEG.byteLength)
+    expect(received.status).toBe("image")
+    if (received.status !== "image") return
+    expect(received.file.name).toMatch(/\.jpg$/)
+    expect(received.file.bytes).toBe(JPEG.byteLength)
   })
 
   it("ignores unsupported schemes", async () => {
-    expect(await media.storeImage("/local/a.jpg")).toBeUndefined()
+    expect((await media.receiveImage("/local/a.jpg")).status).toBe("failed")
   })
 
   it("sniffs the mime type when the content type is not an image", async () => {
     fetcher = fakeDownload(JPEG, "application/octet-stream")
     try {
-      const stored = await media.storeImage("https://example.com/a.jpg")
-      expect(stored?.name).toMatch(/\.jpg$/)
+      const received = await media.receiveImage("https://example.com/a.jpg")
+      expect(received.status).toBe("image")
+      if (received.status !== "image") return
+      expect(received.file.name).toMatch(/\.jpg$/)
     } finally {
       fetcher = safeFetchBytes
     }
   })
 
   it("rejects private hosts before fetching", async () => {
-    expect(await media.storeImage("http://127.0.0.1/a.png")).toBeUndefined()
+    expect((await media.receiveImage("http://127.0.0.1/a.png")).status).toBe("failed")
   })
 
-  it("skips images larger than the limit", async () => {
-    fetcher = fakeDownload(new Uint8Array(5 * 1024 * 1024 + 1), "image/png")
+  it("keeps images within the limit as images", async () => {
+    fetcher = fakeDownload(pngOf(MAX_IMAGE_BYTES), "image/png")
     try {
-      expect(await media.storeImage("https://example.com/big.png")).toBeUndefined()
+      const received = await media.receiveImage("https://example.com/big.png")
+      expect(received.status).toBe("image")
+    } finally {
+      fetcher = safeFetchBytes
+    }
+  })
+
+  it("falls back to a file for images over the limit", async () => {
+    fetcher = fakeDownload(pngOf(MAX_IMAGE_BYTES + 1), "image/png")
+    try {
+      const received = await media.receiveImage("https://example.com/big.png")
+      expect(received.status).toBe("file")
+      if (received.status !== "file") return
+      expect(received.file.kind).toBe("file")
+      expect(received.file.id).toMatch(/^[0-9a-f]{64}$/)
     } finally {
       fetcher = safeFetchBytes
     }
@@ -504,6 +531,53 @@ describe("renderMessage", () => {
       fetcher = safeFetchBytes
     }
   })
+
+  it("keeps an image within the limit as an attachment", async () => {
+    fetcher = fakeDownload(pngOf(MAX_IMAGE_BYTES), "image/png")
+    try {
+      const rendered = await renderMessage(
+        ctx(makeApi()),
+        makeEvent([{ type: "image", data: { file: "a.jpg", url: "https://example.com/a.jpg" } }]),
+      )
+      expect(rendered.files).toHaveLength(1)
+      expect(rendered.text).not.toContain("图片过大")
+    } finally {
+      fetcher = safeFetchBytes
+    }
+  })
+
+  it("falls back to a file when the image is over the limit", async () => {
+    fetcher = fakeDownload(pngOf(MAX_IMAGE_BYTES + 1), "image/png")
+    try {
+      const rendered = await renderMessage(
+        ctx(makeApi()),
+        makeEvent([{ type: "image", data: { file: "a.jpg", url: "https://example.com/a.jpg" } }]),
+      )
+      // 模型要能感知到降级：占位文本里说明图片过大，并给出可取回的文件 id。
+      expect(rendered.text).toContain("[图片]")
+      expect(rendered.text).toContain("图片过大")
+      expect(rendered.text).toContain("qq_download_file")
+      expect(rendered.text).toMatch(/文件 id: [0-9a-f]{16}/)
+      // 超限图片不再作为图片附件交出。
+      expect(rendered.files).toEqual([])
+    } finally {
+      fetcher = safeFetchBytes
+    }
+  })
+
+  it("reports a failed image download to the model", async () => {
+    fetcher = fakeDownload(new Uint8Array([0x6e, 0x6f, 0x74, 0x20, 0x61, 0x6e]), "image/png")
+    try {
+      const rendered = await renderMessage(
+        ctx(makeApi()),
+        makeEvent([{ type: "image", data: { file: "a.jpg", url: "https://example.com/a.jpg" } }]),
+      )
+      expect(rendered.text).toContain("图片接收失败")
+      expect(rendered.files).toEqual([])
+    } finally {
+      fetcher = safeFetchBytes
+    }
+  })
 })
 
 describe("A3 群消息注入净化", () => {
@@ -696,6 +770,22 @@ describe("renderMessage 入站文件", () => {
     const rendered = await renderMessage(ctx(makeApi()), makeEvent(message))
     expect(rendered.files).toHaveLength(MAX_PROMPT_FILES)
     expect(rendered.text.match(/\[文件\]f\d+\.pdf/g)).toHaveLength(MAX_PROMPT_FILES + 2)
+  })
+
+  it("超过上限的文件降级为按 id 取回", async () => {
+    fetcher = fakeDownload(new Uint8Array(MAX_DOCUMENT_BYTES + 1), "application/pdf")
+    try {
+      const rendered = await renderMessage(
+        ctx(makeApi()),
+        makeEvent([documentSegment("big.pdf", PDF, "https://example.com/big.pdf")]),
+      )
+      expect(rendered.text).toContain("已按文件接收")
+      expect(rendered.text).toContain("qq_download_file")
+      expect(rendered.text).toMatch(/文件 id: [0-9a-f]{16}/)
+      expect(rendered.files).toEqual([])
+    } finally {
+      fetcher = safeFetchBytes
+    }
   })
 
   it("超出额度的文件不会被下载", async () => {

@@ -6,14 +6,26 @@ import type { Logger } from "../logger"
 import { type SafeFetcher, safeFetchBytes } from "../safe-fetch"
 import { truncateForLog } from "../text"
 
-/** 单张图片下载与落盘的字节上限。 */
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+/**
+ * 单张图片按图片附件接收的字节上限。
+ *
+ * 常见手机照片（12MP–108MP 的 JPEG/HEIC）落在 2–12MB，截图在 0.5–5MB，
+ * 20MB 能覆盖这些常规情况；再大的多半是原图或 ProRAW。
+ */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+/** 单个入站文件按文件附件接收的字节上限。 */
+export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+/**
+ * 内容接收的总字节上限：下载到这个大小为止。
+ *
+ * 超过附件上限的内容不算丢失——它按文件落盘，模型可以调用 `qq_download_file` 取回。
+ * 只有超过这个上限的内容才彻底拿不到。
+ */
+export const MAX_RECEIVE_BYTES = 64 * 1024 * 1024
 /** 下载远端图片的超时时间。 */
 export const IMAGE_FETCH_TIMEOUT_MS = 15_000
 /** 临时图片的保留时间。 */
 export const MEDIA_TTL_MS = 7 * 24 * 60 * 60 * 1000
-/** 单个入站文件（图片以外）的下载字节上限。 */
-export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
 export interface PromptFile {
   uri: string
@@ -44,18 +56,24 @@ export interface DocumentRead {
   text?: string
   /** 落盘后的附件；文本文件同样落盘，便于按需分页读取。 */
   file: PromptFile
+  /** 超过文件附件上限：已按文件落盘，模型按 id 取回，不再作为附件交出。 */
+  degraded?: boolean
 }
+
+/** 图片接收的结果。 */
+export type ImageReceive =
+  /** 正常图片：按图片附件交给会话。 */
+  | { status: "image"; file: StoredImage }
+  /** 超过图片上限：已按文件落盘，模型按 id 取回。 */
+  | { status: "file"; file: PromptFile; bytes: number }
+  /** 图片拿不到：下载失败或类型无法识别。 */
+  | { status: "failed"; reason: string }
 
 /** 按 id 找到的落盘文件。 */
 export interface StoredFile {
   path: string
   ext: string
   size: number
-}
-
-interface ImageBytes {
-  bytes: Uint8Array
-  mime: string
 }
 
 interface RawBytes {
@@ -124,10 +142,9 @@ function truncateCodePoints(text: string, max: number): string {
   return kept
 }
 
-function decodeBase64Bytes(value: string, maxBytes = MAX_IMAGE_BYTES): Uint8Array | undefined {
+function decodeBase64Bytes(value: string): Uint8Array | undefined {
   if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(value)) return undefined
-  const bytes = Buffer.from(value, "base64")
-  return bytes.byteLength > maxBytes ? undefined : new Uint8Array(bytes)
+  return new Uint8Array(Buffer.from(value, "base64"))
 }
 
 /**
@@ -180,10 +197,10 @@ interface ParsedDataUrl {
   declared?: string
 }
 
-function parseDataUrl(uri: string, maxBytes: number): ParsedDataUrl | undefined {
+function parseDataUrl(uri: string): ParsedDataUrl | undefined {
   const match = /^data:([^;,]+)?(?:;[^,]*)*;base64,(.*)$/s.exec(uri)
   if (!match) return undefined
-  const bytes = decodeBase64Bytes(match[2] ?? "", maxBytes)
+  const bytes = decodeBase64Bytes(match[2] ?? "")
   if (!bytes) return undefined
   const declared = match[1]?.trim()
   return declared ? { bytes, declared } : { bytes }
@@ -210,25 +227,58 @@ export class MediaStore {
     await this.ready
   }
 
-  /** 下载或解码图片并写入临时文件；失败时返回 undefined。 */
-  async storeImage(url: string): Promise<StoredImage | undefined> {
-    const image = await this.readImage(url)
-    if (!image) return undefined
-    const ext = MIME_EXTENSIONS[image.mime] ?? "bin"
-    const stored = await this.storeBytes(image.bytes, ext, "image")
-    return { ...stored, ext, kind: "image" }
+  /**
+   * 接收一张图片。
+   *
+   * 正常大小的图片按图片附件落盘；超过图片上限时不再直接丢掉，
+   * 改按文件落盘并给出文件 id，模型能感知到这次降级。
+   */
+  async receiveImage(url: string): Promise<ImageReceive> {
+    const raw = await this.readRaw(url)
+    if (!raw) return { status: "failed", reason: "下载失败" }
+    // 声明类型只能当参考：服务器可能把 HTML 标成 image/png，或返回不支持的 svg。
+    const mime = mimeFromBytes(raw.bytes)
+    if (!mime) {
+      this.logger.warn(`图片类型无法识别 url=${truncateForLog(url)} declared=${raw.mime ?? "无"}`)
+      return { status: "failed", reason: "类型无法识别" }
+    }
+    if (raw.mime?.startsWith("image/") === true && raw.mime !== mime) {
+      this.logger.warn(`图片类型与声明不一致 declared=${raw.mime} actual=${mime} url=${url}`)
+    }
+    const ext = MIME_EXTENSIONS[mime] ?? "bin"
+    if (raw.bytes.byteLength > MAX_IMAGE_BYTES) {
+      const stored = await this.storeBytes(raw.bytes, ext, "file")
+      this.logger.warn(
+        `图片超过上限，已按文件接收 bytes=${raw.bytes.byteLength} url=${truncateForLog(url)}`,
+      )
+      const id = stored.id?.slice(0, 8) ?? ""
+      return {
+        status: "file",
+        file: { ...stored, name: `qq-image-${id}.${ext}` },
+        bytes: raw.bytes.byteLength,
+      }
+    }
+    const stored = await this.storeBytes(raw.bytes, ext, "image")
+    return { status: "image", file: { ...stored, ext, kind: "image" } }
   }
 
   /**
    * 下载一条入站文件并落盘。
    *
    * 文本文件同样落盘，渲染时能内联就内联，超出额度时留 id 给 `qq_download_file` 定位。
+   * 超过文件上限的文件仍然落盘，只是降级成「按 id 取回」。
    */
   async storeDocument(url: string, name: string): Promise<DocumentRead | undefined> {
-    const raw = await this.readRaw(url, MAX_DOCUMENT_BYTES)
+    const raw = await this.readRaw(url)
     if (!raw) return undefined
-    const text = decodeTextDocument(raw.bytes)
     const safe = safeDocumentName(name)
+    if (raw.bytes.byteLength > MAX_DOCUMENT_BYTES) {
+      const ext = documentExtension(safe, raw.mime)
+      const file = await this.storeBytes(raw.bytes, ext, "file", safe)
+      this.logger.warn(`文件超过上限，已按文件接收 bytes=${raw.bytes.byteLength}`)
+      return { bytes: raw.bytes.byteLength, file, degraded: true }
+    }
+    const text = decodeTextDocument(raw.bytes)
     const ext = text === undefined ? documentExtension(safe, raw.mime) : "txt"
     const file = await this.storeBytes(raw.bytes, ext, "file", safe)
     return { bytes: raw.bytes.byteLength, file, ...(text === undefined ? {} : { text }) }
@@ -257,36 +307,28 @@ export class MediaStore {
     }
   }
 
-  private async readImage(url: string): Promise<ImageBytes | undefined> {
-    const raw = await this.readRaw(url, MAX_IMAGE_BYTES)
-    if (!raw) return undefined
-    // 声明类型只能当参考：服务器可能把 HTML 标成 image/png，或返回不支持的 svg。
-    const declared = raw.mime
-    const mime = mimeFromBytes(raw.bytes)
-    if (!mime) {
-      this.logger.warn(`图片类型无法识别 url=${truncateForLog(url)} declared=${declared ?? "无"}`)
-      return undefined
-    }
-    if (declared?.startsWith("image/") === true && declared !== mime) {
-      this.logger.warn(`图片类型与声明不一致 declared=${declared} actual=${mime} url=${url}`)
-    }
-    return { bytes: raw.bytes, mime }
-  }
-
-  /** 下载或解码一份内容，按 `maxBytes` 拦截超限内容。 */
-  private async readRaw(url: string, maxBytes: number): Promise<RawBytes | undefined> {
+  /** 下载或解码一份内容；超过接收上限的内容直接放弃。 */
+  private async readRaw(url: string): Promise<RawBytes | undefined> {
     if (url.startsWith("base64://")) {
-      const bytes = decodeBase64Bytes(url.slice("base64://".length), maxBytes)
+      const bytes = decodeBase64Bytes(url.slice("base64://".length))
       if (!bytes) {
-        this.logger.warn("base64 内容无效或超过大小上限")
+        this.logger.warn("base64 内容无效")
+        return undefined
+      }
+      if (bytes.byteLength > MAX_RECEIVE_BYTES) {
+        this.logger.warn(`base64 内容超过接收上限 bytes=${bytes.byteLength}`)
         return undefined
       }
       return { bytes }
     }
     if (url.startsWith("data:")) {
-      const parsed = parseDataUrl(url, maxBytes)
+      const parsed = parseDataUrl(url)
       if (!parsed) {
-        this.logger.warn("data URL 内容无效或超过大小上限")
+        this.logger.warn("data URL 内容无效")
+        return undefined
+      }
+      if (parsed.bytes.byteLength > MAX_RECEIVE_BYTES) {
+        this.logger.warn(`data URL 内容超过接收上限 bytes=${parsed.bytes.byteLength}`)
         return undefined
       }
       return { bytes: parsed.bytes, ...(parsed.declared ? { mime: parsed.declared } : {}) }
@@ -303,13 +345,15 @@ export class MediaStore {
       return undefined
     }
     const response = await this.fetcher(parsed, {
-      maxBytes,
+      maxBytes: MAX_RECEIVE_BYTES,
       timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
       logger: this.logger,
     })
     if (!response) return undefined
-    if (response.bytes.byteLength > maxBytes) {
-      this.logger.warn(`内容过大，跳过下载 bytes=${response.bytes.byteLength} url=${url}`)
+    if (response.bytes.byteLength > MAX_RECEIVE_BYTES) {
+      this.logger.warn(
+        `内容超过接收上限 bytes=${response.bytes.byteLength} url=${truncateForLog(url)}`,
+      )
       return undefined
     }
     return { bytes: response.bytes, mime: response.contentType?.split(";")[0]?.trim() }

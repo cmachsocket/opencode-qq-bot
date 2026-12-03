@@ -35,7 +35,7 @@ export const MAX_FORWARD_TOTAL_CHARS = 8000
 /** 单轮提示里最多引用的图片数量，超出的图片只保留占位文本。 */
 export const MAX_PROMPT_IMAGES = 8
 /** 单轮提示里引用图片的原始字节总量上限，超出的图片只保留占位文本。 */
-export const MAX_PROMPT_IMAGE_BYTES = 16 * 1024 * 1024
+export const MAX_PROMPT_IMAGE_BYTES = 32 * 1024 * 1024
 /** 单轮提示里最多附带（内联以外的）文件数量，超出的文件只保留占位文本。 */
 export const MAX_PROMPT_FILES = 4
 /** 单轮提示里附带文件的原始字节总量上限。 */
@@ -371,6 +371,52 @@ function hydrateOptions(ctx: RenderContext): { privateUserId?: number; groupId?:
 }
 
 /**
+ * 降级提示：说明内容没有按原样交出，并给出可取回的文件 id。
+ *
+ * 模型据此知道自己拿到的是文件，而不是图片或附件正文。
+ */
+function degradedHint(detail: string, id: string): string {
+  return id ? `（${detail}，文件 id: ${id}，可用 qq_download_file 获取）` : `（${detail}）`
+}
+
+/** 把字节上限换算成 MB，提示里只报整数。 */
+function megabytes(bytes: number): number {
+  return Math.floor(bytes / 1024 / 1024)
+}
+
+/**
+ * 渲染一条图片消息。
+ *
+ * 正常图片作为附件交出；超过图片上限时改按文件接收，
+ * 占位文本里说明降级并给出文件 id，模型能感知到这次降级。
+ */
+async function renderImage(
+  ctx: RenderContext,
+  segment: MessageSegment,
+  budget: PromptBudget,
+): Promise<{ text: string; file?: PromptFile }> {
+  const placeholder = imagePlaceholder(segment)
+  // 额度在下载前扣掉：额度用尽就不再下载。
+  if (!reserveImage(budget)) return { text: placeholder }
+  await hydrateSegment(ctx.api, segment, ctx.logger, hydrateOptions(ctx))
+  const data = segment.data as { url?: string; file?: string }
+  const url = data.url || data.file
+  if (!url) return { text: placeholder }
+  const received = await ctx.media.receiveImage(url)
+  if (received.status === "image") {
+    if (!settleImage(budget, received.file)) return { text: placeholder }
+    return { text: placeholder, file: received.file }
+  }
+  if (received.status === "file") {
+    const id = received.file.id?.slice(0, 16) ?? ""
+    return {
+      text: `${placeholder}${degradedHint(`图片过大，已按文件接收：${received.bytes} 字节`, id)}`,
+    }
+  }
+  return { text: `${placeholder}（图片接收失败：${received.reason}）` }
+}
+
+/**
  * 渲染一条文件消息：文本内联进提示词，其余作为附件交出。
  *
  * 文件名始终保留占位文本；额度用尽时连下载都不做，下载失败时只剩下文件名。
@@ -394,8 +440,13 @@ async function renderDocument(
   if (!document) return { text: label }
   // 落盘文件名是内容哈希；给模型看短前缀，够用也省字。
   const id = document.file.id?.slice(0, 16) ?? ""
-  const readHint = (detail: string): string =>
-    id ? `（${detail}，文件 id: ${id}，可用 qq_download_file 获取）` : `（${detail}）`
+  const readHint = (detail: string): string => degradedHint(detail, id)
+  // 超过文件上限：内容仍然落盘，只是改成按 id 取回。
+  if (document.degraded) {
+    return {
+      text: `${label}${readHint(`${document.bytes} 字节，超过 ${megabytes(MAX_DOCUMENT_BYTES)}MB 上限，已按文件接收`)}`,
+    }
+  }
   if (document.text !== undefined) {
     const text = sanitizeDocumentText(document.text).trim()
     const total = countCodePoints(text)
@@ -451,15 +502,9 @@ async function renderForwardSegments(
           parts.push(`@${segment.data.qq} `)
           break
         case "image": {
-          parts.push(imagePlaceholder(segment))
-          // 额度在下载前扣掉：额度用尽就不再下载。
-          if (!reserveImage(budget)) break
-          await hydrateSegment(ctx.api, segment, ctx.logger, hydrateOptions(ctx))
-          const url = segment.data.url || segment.data.file
-          if (!url) break
-          const stored = await ctx.media.storeImage(url)
-          if (!stored || !settleImage(budget, stored)) break
-          files.push(stored)
+          const image = await renderImage(ctx, segment, budget)
+          parts.push(image.text)
+          if (image.file) files.push(image.file)
           break
         }
         case "file": {
@@ -674,16 +719,12 @@ export async function renderMessage(
           )
           break
         case "image": {
-          textBuffer.push(`${imagePlaceholder(segment)} `)
-          // 额度在下载前扣掉：额度用尽就不再下载。
-          if (!reserveImage(budget)) break
-          await hydrateSegment(ctx.api, segment, ctx.logger, hydrateOptions(ctx))
-          const url = segment.data.url || segment.data.file
-          if (!url) break
-          const stored = await ctx.media.storeImage(url)
-          if (!stored || !settleImage(budget, stored)) break
-          fileIndex += 1
-          files.push(renumberFile(stored, "qq-image", fileIndex))
+          const image = await renderImage(ctx, segment, budget)
+          textBuffer.push(`${image.text} `)
+          if (image.file) {
+            fileIndex += 1
+            files.push(renumberFile(image.file, "qq-image", fileIndex))
+          }
           break
         }
         case "file": {

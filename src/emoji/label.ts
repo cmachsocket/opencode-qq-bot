@@ -282,11 +282,14 @@ export class EmojiLabeler {
     if (this.abort.signal.aborted) return undefined
     const url = typeof face.url === "string" ? face.url : undefined
     if (!url) return undefined
-    const stored = await this.deps.media.storeImage(url)
-    if (!stored) {
-      this.deps.logger.warn("收藏表情图片下载失败，跳过标注")
+    const received = await this.deps.media.receiveImage(url)
+    if (received.status !== "image") {
+      // 超过图片上限时图片按文件接收，不适合拿去标注。
+      const reason = received.status === "file" ? "图片过大" : received.reason
+      this.deps.logger.warn(`收藏表情图片接收失败（${reason}），跳过标注`)
       return undefined
     }
+    const stored = received.file
     this.start()
     const sessionID = await this.ensureSession()
     // 丢掉上一轮的残留文本，保证拿到的是这次提问的回复。

@@ -429,10 +429,13 @@ describe("EmojiLabeler", () => {
         error: vi.fn(),
       } as unknown as Logger,
       media: {
-        storeImage: vi.fn(async () => ({
-          uri: "file:///tmp/a.png",
-          name: "a.png",
-          ext: "png",
+        receiveImage: vi.fn(async () => ({
+          status: "image",
+          file: {
+            uri: "file:///tmp/a.png",
+            name: "a.png",
+            ext: "png",
+          },
         })),
       } as unknown as MediaStore,
       favorites: { setTag } as unknown as FavoriteStore,

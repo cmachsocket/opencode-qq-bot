@@ -3,7 +3,15 @@ import { mkdtemp, rm } from "node:fs/promises"
 import http from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createMediaStore, MAX_DOCUMENT_BYTES, safeDocumentName } from "../src/naplink/media"
+import {
+  createMediaStore,
+  MAX_DOCUMENT_BYTES,
+  MAX_IMAGE_BYTES,
+  MAX_RECEIVE_BYTES,
+  safeDocumentName,
+  type ImageReceive,
+  type StoredImage,
+} from "../src/naplink/media"
 import type { Logger } from "../src/logger"
 
 const logger: Logger = {
@@ -20,6 +28,19 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+/** 取图片接收结果里的图片文件；不是正常图片就让用例失败。 */
+function expectImage(received: ImageReceive): StoredImage {
+  if (received.status !== "image") throw new Error(`期望正常图片，实际 ${received.status}`)
+  return received.file
+}
+
+/** 构造一份带 PNG 魔数的指定长度内容。 */
+function pngOf(size: number): Uint8Array {
+  const bytes = new Uint8Array(size)
+  bytes.set(PNG, 0)
+  return bytes
+}
+
 describe("MediaStore 出站下载", () => {
   it("拒绝下载指向回环地址的图片", async () => {
     const hits: string[] = []
@@ -32,8 +53,8 @@ describe("MediaStore 出站下载", () => {
     const port = (server.address() as { port: number }).port
     try {
       const store = await createMediaStore(logger, { root, ttlMs: 0 })
-      const stored = await store.storeImage(`http://127.0.0.1:${port}/image.png`)
-      expect(stored).toBeUndefined()
+      const received = await store.receiveImage(`http://127.0.0.1:${port}/image.png`)
+      expect(received.status).toBe("failed")
       expect(hits).toEqual([])
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -44,7 +65,9 @@ describe("MediaStore 出站下载", () => {
 describe("MediaStore.cleanup", () => {
   it("removes files older than the ttl", async () => {
     const store = await createMediaStore(logger, { root, ttlMs: 0 })
-    const stored = await store.storeImage(`base64://${Buffer.from(PNG).toString("base64")}`)
+    const stored = expectImage(
+      await store.receiveImage(`base64://${Buffer.from(PNG).toString("base64")}`),
+    )
     expect(stored).toBeDefined()
     const removed = await store.cleanup(Date.now() + 1000)
     expect(removed).toBe(1)
@@ -60,7 +83,7 @@ describe("MediaStore HTTP 图片", () => {
         ttlMs: 0,
         fetcher: async () => ({ status: 200, contentType: "image/svg+xml", bytes: PNG }),
       })
-      expect((await svg.storeImage("https://example.com/a.svg"))?.ext).toBe("png")
+      expect(expectImage(await svg.receiveImage("https://example.com/a.svg")).ext).toBe("png")
 
       const fake = await createMediaStore(logger, {
         root: dir,
@@ -71,7 +94,7 @@ describe("MediaStore HTTP 图片", () => {
           bytes: Buffer.from("not an image"),
         }),
       })
-      expect(await fake.storeImage("https://example.com/b.png")).toBeUndefined()
+      expect((await fake.receiveImage("https://example.com/b.png")).status).toBe("failed")
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -84,12 +107,83 @@ describe("MediaStore data URL", () => {
     try {
       const store = await createMediaStore(logger, { root: dir, ttlMs: 0 })
       const payload = Buffer.from(PNG).toString("base64")
-      const stored = await store.storeImage(`data:image/svg+xml;base64,${payload}`)
-      expect(stored?.ext).toBe("png")
-      const invalid = await store.storeImage(
+      const stored = expectImage(await store.receiveImage(`data:image/svg+xml;base64,${payload}`))
+      expect(stored.ext).toBe("png")
+      const invalid = await store.receiveImage(
         `data:image/png;base64,${Buffer.from("not an image").toString("base64")}`,
       )
-      expect(invalid).toBeUndefined()
+      expect(invalid.status).toBe("failed")
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("MediaStore 图片大小上限", () => {
+  it("正常大小的图片照常按图片接收", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-media-size-ok-"))
+    try {
+      const store = await createMediaStore(logger, { root: dir, ttlMs: 0 })
+      const received = await store.receiveImage(
+        `base64://${Buffer.from(pngOf(1024 * 1024)).toString("base64")}`,
+      )
+      const stored = expectImage(received)
+      expect(stored.kind).toBe("image")
+      expect(stored.bytes).toBe(1024 * 1024)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("刚好等于上限的图片仍然按图片接收", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-media-size-edge-"))
+    try {
+      const store = await createMediaStore(logger, { root: dir, ttlMs: 0 })
+      const received = await store.receiveImage(
+        `base64://${Buffer.from(pngOf(MAX_IMAGE_BYTES)).toString("base64")}`,
+      )
+      const stored = expectImage(received)
+      expect(stored.kind).toBe("image")
+      expect(stored.bytes).toBe(MAX_IMAGE_BYTES)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("超过上限的图片改按文件接收，模型能按 id 取回", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-media-size-big-"))
+    try {
+      const store = await createMediaStore(logger, { root: dir, ttlMs: 0 })
+      const received = await store.receiveImage(
+        `base64://${Buffer.from(pngOf(MAX_IMAGE_BYTES + 1)).toString("base64")}`,
+      )
+      expect(received.status).toBe("file")
+      if (received.status !== "file") return
+      expect(received.bytes).toBe(MAX_IMAGE_BYTES + 1)
+      expect(received.file.kind).toBe("file")
+      expect(received.file.id).toMatch(/^[0-9a-f]{64}$/)
+      expect(received.file.uri).toMatch(/^file:/)
+      // 落盘了才能按 id 找回来。
+      const found = await store.locate(received.file.id as string)
+      expect(found?.size).toBe(MAX_IMAGE_BYTES + 1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("超过接收上限的内容彻底拿不到", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-media-size-huge-"))
+    try {
+      const store = await createMediaStore(logger, {
+        root: dir,
+        ttlMs: 0,
+        fetcher: async () => ({
+          status: 200,
+          contentType: "image/png",
+          bytes: pngOf(MAX_RECEIVE_BYTES + 1),
+        }),
+      })
+      expect((await store.receiveImage("https://example.com/huge.png")).status).toBe("failed")
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -144,7 +238,7 @@ describe("MediaStore 入站文件", () => {
     }
   })
 
-  it("超过文件上限时拒绝", async () => {
+  it("超过文件上限时仍然落盘，模型可按 id 取回", async () => {
     const dir = await mkdtemp(join(tmpdir(), "qq-media-doc-big-"))
     try {
       const store = await createMediaStore(logger, {
@@ -156,7 +250,30 @@ describe("MediaStore 入站文件", () => {
           bytes: new Uint8Array(MAX_DOCUMENT_BYTES + 1),
         }),
       })
-      expect(await store.storeDocument("https://example.com/big.bin", "big.bin")).toBeUndefined()
+      const read = await store.storeDocument("https://example.com/big.bin", "big.bin")
+      expect(read?.degraded).toBe(true)
+      expect(read?.bytes).toBe(MAX_DOCUMENT_BYTES + 1)
+      expect(read?.file.id).toMatch(/^[0-9a-f]{64}$/)
+      const found = await store.locate(read?.file.id as string)
+      expect(found?.size).toBe(MAX_DOCUMENT_BYTES + 1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("超过接收上限的文件彻底拿不到", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-media-doc-huge-"))
+    try {
+      const store = await createMediaStore(logger, {
+        root: dir,
+        ttlMs: 0,
+        fetcher: async () => ({
+          status: 200,
+          contentType: "application/octet-stream",
+          bytes: new Uint8Array(MAX_RECEIVE_BYTES + 1),
+        }),
+      })
+      expect(await store.storeDocument("https://example.com/huge.bin", "huge.bin")).toBeUndefined()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
