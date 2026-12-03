@@ -9,7 +9,7 @@ import type { Logger } from "../src/logger"
 import { createPanelOwner, type PanelOwner } from "../src/panel/owner"
 import { PanelRuntime } from "../src/panel/runtime"
 
-const TOKEN = "panel-owner-token-for-tests"
+const TOKEN = "panel-token-for-tests"
 
 const logger: Logger = {
   debug: () => {},

@@ -635,7 +635,7 @@ describe("两个 location 之间的换手", () => {
           enabled: true,
           host: "127.0.0.1",
           port: panelPort,
-          token: "handover-panel-token",
+          token: "panel-token-for-tests",
         },
       })
     })
