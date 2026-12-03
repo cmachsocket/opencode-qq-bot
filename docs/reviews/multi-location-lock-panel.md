@@ -13,6 +13,9 @@ opencode 服务日志 `~/.local/share/opencode/log/opencode.log`；以及本仓�
 
 修复时间：未修复。本文只做分析与方案，不含任何源码、测试或配置改动。
 
+补充调查：2026-12-03（设备侧根因）——针对停顿与重启两个未解项追加取证，
+结论见「设备侧根因调查」小节。
+
 ## 结论汇总
 
 | #   | 现象 / 报错                                                                           | 直接原因                                                                                           | 深层原因                                                                                                          | 处理建议                                                                               |
@@ -20,6 +23,8 @@ opencode 服务日志 `~/.local/share/opencode/log/opencode.log`；以及本仓�
 | 1   | `启动状态面板失败 Failed to start server. Is port 7391 in use?`                       | 面板端口 7391 被另一个实例占着；`PanelServer.bind()` 的 EADDRINUSE 重试（5 次 × 500 ms）耗尽后抛出 | 面板是「每个 location 实例一个」的资源，但端口是全局唯一的：面板与机器锁没有绑定生命周期，失锁的实例不会停面板    | 最小：失锁即停面板（见 M1）+ 加长绑定重试窗口（M2）；结构：面板改成进程级单例（见 S1） |
 | 2   | `机器人连接锁失效，停止接收 QQ 消息 Unable to update lock within the stale threshold` | proper-lockfile2 的心跳发现锁目录 mtime 变了，判定锁被夺走（ECOMPROMISED）                         | 设备上 opencode 进程会整体冻结 100–230 秒，30 秒心跳被饿到超过 120 秒过期阈值；另一个实例随后按「过期锁」重新接管 | 最小：以持有者令牌文件为准（M3）+ 放宽过期阈值；结构：心跳移出阻塞的事件循环（S3）     |
 | 3   | 面板能被访问，但展示的是没有机器锁的旧实例；真正收消息的实例没有面板                  | 失锁只清了 `botLock`，没有停面板（`claimBot()` 的 `onCompromised`）                                | 面板归属与锁归属是两套独立的生命周期                                                                              | 同 M1 / S1 / S4                                                                        |
+| 4   | opencode 进程整体停顿 60–200 秒（设备侧）                                             | 事件循环没有被调度：换页 / 内存回收叠加 proot 的 ptrace 拦截                                       | 推断：内存压力 + 多实例抢 CPU；宿主休眠 / doze 已排除（白天同样出现）                                             | 设备侧治理（降并发、内核日志落盘）；插件侧按 M3 容忍租约过期                           |
+| 5   | 18:46 看起来像「服务重启」                                                            | 旧进程被突然杀掉，随后新建 tmux 会话 op-11 拉起替代进程                                            | 带外（人工 / 脚本）操作，不是服务自重启；凶手疑似内存压力下的杀进程                                               | 设备侧排查，见「怎么才能把剩下的推断变成结论」                                         |
 
 ## 现象与证据
 
@@ -188,10 +193,14 @@ ssh -o BatchMode=yes -p 8022 u0_a541@home.cmach.qzz.io \
 
 已验证的事实：
 
-- 容器内只有 **一个** `opencode serve --hostname :: --port 4096`（PID 4845），NapCat/Chromium 另起进程。
-  所以「多实例」来自 **同一个 opencode 进程加载了 6 个 location**（`/home/cmach_halo`、
-  `.../opencode-qq-bot`、`.../opencode-qq-bot/workspace`、三个 `chats/<群或私聊>/workspace`），
-  它们共享一个事件循环、一个机器锁、一个面板端口——这与日志里每次出现 6 条「已注册 QQ 工具」吻合。
+- 容器内当前只有 **一个** `opencode serve --hostname :: --port 4096`（PID 4845），NapCat/Chromium 另起进程。
+  但设备上另有 **12 个 tmux 会话** `op-0` … `op-11`，每个会话原本各跑一个 opencode server（每个 location 一个），
+  目前只剩 PID 4845 活着 ⇒ 「多实例」其实有两层：
+  - **进程内**：同一个 opencode 进程加载了 6 个 location（`/home/cmach_halo`、`.../opencode-qq-bot`、
+    `.../opencode-qq-bot/workspace`、三个 `chats/<群或私聊>/workspace`），
+    共享一个事件循环、一个机器锁、一个面板端口——与日志里每次出现 6 条「已注册 QQ 工具」吻合；
+  - **跨进程**：多个 opencode server 并存（tmux 会话 op-0 … op-11），
+    它们共享同一个容器 `/tmp`，因此争的是同一把机器锁和同一个面板端口。
 - 容器内的 `os.tmpdir()` 是容器自己的 `/tmp`（与宿主 Termux 的 `/tmp` 不是同一棵树）；
   锁目录 `/tmp/opencode-qq-bot.lock` 与令牌文件 `/tmp/opencode-qq-bot.lock.holder` 都在这里。
 - **面板确实在服务，但服务它的是没有机器锁的实例**：
@@ -206,6 +215,84 @@ ssh -o BatchMode=yes -p 8022 u0_a541@home.cmach.qzz.io \
   ⇒ 实例的加载/卸载波动来自插件重装与服务重启，不是空闲超时。
 - v2.0.1 与 v2.2.0 的差异已用 `git show e0ed3e5:src/index.ts` 核对：旧版本 `panel.start()` 在初始化路径里、
   位于 `claimBot()` 之前（注释写着「面板没起来不影响机器人主体运行」），新版本挪进了 `setup()`。
+
+## 设备侧根因调查（2026-12-03 追加）
+
+针对上一版留下的两个未解项——「设备停顿的根因」与「18:46 那次重启的触发原因」——做了设备侧取证。
+
+### 停顿的性质（已验证）
+
+- 停顿是 **opencode server 进程的整进程停顿**（该进程同时承载 qq-bot 插件）：
+  停顿窗口内服务端日志与插件日志**同时**没有一行输出；停顿前已收到的请求在停顿结束后才被应答，
+  `http.span` 恰好等于停顿长度——106 377 ms（18:41:42.014→18:43:27.815Z）、
+  120 900 ms（18:51:02.336→18:52:53.566Z）、107 194 ms（18:52:53.735→18:54:40.478Z）、
+  约 111 500 ms（18:48:51.790→18:50:43.286Z）。
+  ⇒ 事件循环**没有被调度**（阻塞或被换下），既不是日志假象，也不是进程死亡后重启。
+- 2026-12-03 的停顿窗口（本地 CST）：00:28、02:31、02:34、02:41、02:43、02:45、02:46、02:47、02:48、02:51、
+  02:52、02:55、03:13、03:15、03:16、03:19、03:20、03:55、03:56、04:00、04:14 —— 密集集中在夜间 02:30–04:15，
+  之后到日志结束（05:33）不再出现。
+- 12-02 **白天**也有同类 60–200 秒间隔（本地 12:07–12:27、15:28–15:40、20:39、23:37）
+  ⇒ **宿主休眠/doze 不可能是唯一原因**。
+- 整份 11-09→12-02 日志的间隔直方图：大量 45–130 秒，另有 305–309、606–611、907–910、1208–1213、1510–1514 秒
+  的簇（约 101 秒的整数倍）——后者多是无事件的空闲期，不属于停顿。
+
+### 设备状态取证（已验证）
+
+| 检查项                       | 结果                                                                                         | 含义                                     |
+| ---------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `uptime`                     | up 96 days, 19:55                                                                            | 设备没有重启过，18:46 不是重启导致       |
+| `dumpsys power`              | `mWakefulness=Dozing`、`mUseAutoSuspend=true`、`mHalAutoSuspendModeEnabled=true`             | 开机了 suspend-to-idle（夜间会进 idle）  |
+| `dumpsys power` 唤醒锁       | `PARTIAL_WAKE_LOCK 'termux:service-wakelock'`（已持有 16 天）                                | Termux 让 CPU 不进 suspend-to-RAM        |
+| `dumpsys deviceidle`         | `mDeviceIdleWhitelist` 含 Termux uid 10541                                                   | Termux 在 Doze 白名单里，不受 idle 限制  |
+| `dumpsys activity processes` | Termux `curProcState=4`（前台服务）、`isFrozen=false`                                        | 检查时刻 Android freezer 没有冻结 Termux |
+| `free -m`                    | 总 7518 MB / 已用 4070 MB / **空闲 138 MB** / swap **已用 1533 MB**                          | 内存吃紧、已在换页                       |
+| 进程表                       | opencode PID 4845：RSS 750 MB；NapCat 的 Chromium 主进程连续 CPU 14:49:57（≈ 一个核的 88 %） | CPU 与内存都被长期占用                   |
+| `logcat -g`                  | main/system/kernel 各 256 KiB，已消耗约 250 KiB                                              | 只保留约 1 小时日志                      |
+
+⇒ **Termux 回收 / 宿主休眠被排除为主因**：Termux 持有长期 PARTIAL_WAKE_LOCK 且在 Doze 白名单内，
+检查时也没有被 freezer 冻结；而且白天同样出现同类停顿。
+⇒ 但**设备层面的内核证据已经不可恢复**：事发窗口在 02:30–04:15（约 12–15 小时前），
+logcat 缓冲区只留最近 1 小时，`logcat -b kernel` 过滤 oom/kill/suspend/freez 无结果，
+`dumpsys meminfo` 与 `dumpsys batterystats --history` 均无输出，`/proc/uptime` 对 Termux 应用不可读。
+
+### 18:46 那次「重启」的触发原因（已验证 + 推断）
+
+已验证：
+
+- 旧进程（run id `01ba4f64`）在 18:45:27.963Z 断掉，**没有** `message="shutdown started" signal=SIGINT`
+  （日志里其它正常重启都有这一行，例如 12-01T15:24:22.173Z），插件日志也没有「插件已卸载」清理行
+  ⇒ 旧进程是**被突然杀掉**的，没有走清理流程。
+- 18:46:13.369Z 出现一条新的 `message="cli starting" version=2.2.6 args="[\"serve\",\"--hostname\",\"::\",\"--port\",\"4096\"]" role=cli`，
+  run id 变为 `69a1f506`；现存的 opencode 进程 PID 4845（17:56 时 ELAPSED 15:13 ⇒ 约 02:43–02:45 CST 启动）
+  正是这个新实例，父进程是一个 16 天前的 zsh（PID 11460，在 tmux 里）。
+- tmux 会话 `op-11` 的创建时间是 **2026-12-03 02:45:51 CST**（epoch 1796237151），
+  正好在新 CLI 启动前约 20 秒；op-10 是 2026-12-02 15:26:28 创建的，其 opencode 进程死在 02:41–02:54 的停顿簇里。
+  设备上共 12 个会话 `op-0` … `op-11`（最早 11-17），每个会话都对应一个 location 的 opencode server，
+  `tmux list-panes -a` 里每个 pane 的 `pane_current_command` 都是 opencode，但目前只有 PID 4845 活着。
+
+推断：
+
+- ⇒ **这次不是「服务自己重启」**：旧进程被杀之后，是**新建了一个 tmux 会话（op-11）**把替代进程拉起来的，
+  属于冻结窗口内的**带外（人工/脚本）操作**，而不是 opencode 自身的重启逻辑，也不是插件触发的。
+- 究竟是谁/什么杀了旧进程**无法证明**（内核日志已过期回收）。目前最可能的是**内存压力下的杀进程**：
+  swap 已用 1.53 GB、空闲内存只有 138 MB、Chromium 连续 16 天占着约一个核、opencode 自身 RSS 750 MB；
+  设备主人此前专门写过 `~/mc-restart.sh`（「把 Minecraft 服务器的堆从 -Xms2G -Xmx4G 降到 -Xms1G -Xmx2G（腾内存给 NapCat）」），
+  说明这台手机的内存压力是**长期存在的已知问题**。
+- 停顿的成因同样只能给出**推断**：内存回收 / 换页导致的长阻塞，被 proot 的 ptrace 系统调用拦截放大，
+  再叠加 12 个 opencode 实例抢同一份内存与 CPU。夜间密集、白天偶发，与 Android auto-suspend
+  （suspend-to-idle）开启后的行为相符，但这只是相关性，不是因果证明。
+
+### 怎么才能把剩下的推断变成结论
+
+1. 在**容器外**（宿主 Termux）跑一个 1 秒一次的心跳并落盘：停顿时如果宿主心跳也停 ⇒ 设备级冻结；
+   只有容器内停 ⇒ 容器/进程级问题。
+2. 持久化内核日志：`logcat -b kernel -v time > ~/kernel.log`（或 `dmesg -w`）长期落盘，
+   事后可查 `lowmemorykiller`/`oom`/`suspend`/`freeze` 记录。
+3. 采集每个进程的 CPU 时间与 major fault 计数（`/proc/<pid>/stat` 的 `min_flt`/`maj_flt`），
+   停顿前后对比即可判断是不是换页拖垮的。
+4. 先把并发实例数量降下来（12 个 tmux 会话里已有 11 个是死的），减少内存与 CPU 争用，
+   再看停顿是否消失——这同时也是插件侧需要面对的现实。
+5. `experimental.location_idle_timeout` 已经是 `false`，与本次停顿无关，不必再查。
 
 ## 复现步骤
 
@@ -295,26 +382,32 @@ ps -ef | grep -E 'opencode serve|chromium' | head -20
 ## 未验证与残留风险
 
 - **未验证**：设备上没有做「故意长时间阻塞事件循环」的对照实验（复现是在本地仓库代码上做的）；
-  线上空档的具体成因（宿主休眠、Termux 被系统回收、Chromium 抢占等）没有定位到根因。
-- **未验证**：18:46:13 的 opencode 服务重启是被动发生（`run=` id 变化 + `failed to load plugin`），
-  触发重启的原因未知。
+  线上停顿的**内核级成因不可恢复**（logcat 只留约 1 小时，事故窗口已过），
+  目前只能给出推断：内存压力 / 换页 + proot 的 ptrace 拦截放大 + 多实例争抢 CPU 与内存，
+  夜间密集与 auto-suspend 开启后的行为相关，但未证明因果。
+- **已定位（部分）**：18:46 那次「重启」不是服务自重启——旧进程被突然杀掉（无 SIGINT、无清理日志），
+  随后**新建 tmux 会话 op-11**（02:45:51 CST）把替代进程拉起，属带外操作。
+  **凶手仍未证实**（内核日志已过期），内存压力下的杀进程是目前最可能的解释。
 - **残留风险**：即使做了 M1/M3，失锁窗口内仍可能出现「消息短暂无人消费」。
 - **残留风险**：放宽 `STALE_MS` 会拉长持有者真崩溃后的接管时间，需与维护者确认可接受的量级。
-- **残留风险**：6 个 location 同时加载插件本身会放大资源争用，是否需要在插件侧限制同时存活的实例数量，
-  本次没有结论。
+- **残留风险**：多 location（进程内 6 个）＋ 多 opencode 进程（tmux 会话 op-0…op-11）同时加载插件会放大资源争用，
+  是否需要在插件侧限制同时存活的实例数量，本次没有结论。
+- **残留风险**：设备上还有 11 个已死的 tmux 会话残留着旧输出，排查时要先分清「哪个会话的哪个进程」。
 - **已知边界**：`docs/reference/known-issues.md` 记录过「运行时只在进程内共享、跨进程不共享」的问题；
-  本次的现象全部发生在**同一进程内**，与那条已知问题无关，但两者叠加会让跨进程场景更难排查。
+  本次的现象发生在**同一个 opencode 进程内的多个 location**，与那条已知问题无关，
+  但设备上跨进程的多个 opencode 实例（tmux 会话）会进一步放大锁与面板的争用。
 
 ## 证据清单
 
-| 证据                                              | 位置                                                                                          |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 两条报错的原始堆栈                                | `temp.txt`                                                                                    |
-| 插件日志（v2.2.0 现场）                           | `~/.local/state/opencode-qq-bot/logs/qq-bot-2026-12-03.log`                                   |
-| 插件日志（v2.0.1 旧行为）                         | `~/.local/state/opencode-qq-bot/logs/qq-bot-2026-12-02.log`                                   |
-| opencode 服务日志（实例加载、停顿间隔、服务重启） | `~/.local/share/opencode/log/opencode.log`                                                    |
-| 面板端口冲突复现脚本                              | `/tmp/opencode/repro/panel-conflict.ts`                                                       |
-| 机器锁失效复现脚本                                | `/tmp/opencode/repro/lock-holder.ts`、`/tmp/opencode/repro/lock-stealer.ts`                   |
-| 锁与面板的实现                                    | `src/bot-lock.ts`、`src/panel/server.ts`、`src/index.ts`、`src/cleanup.ts`、`src/instance.ts` |
-| 锁库实现（过期回收与心跳判定）                    | `node_modules/@bybrave/proper-lockfile2/lib/lockfile.js`                                      |
-| 相关不变量与历史结论                              | `docs/reference/security-baseline.md`（不变量 #10）、`docs/reference/known-issues.md`         |
+| 证据                                                                                                                   | 位置                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 两条报错的原始堆栈                                                                                                     | `temp.txt`                                                                                    |
+| 插件日志（v2.2.0 现场）                                                                                                | `~/.local/state/opencode-qq-bot/logs/qq-bot-2026-12-03.log`                                   |
+| 插件日志（v2.0.1 旧行为）                                                                                              | `~/.local/state/opencode-qq-bot/logs/qq-bot-2026-12-02.log`                                   |
+| opencode 服务日志（实例加载、停顿间隔、服务重启）                                                                      | `~/.local/share/opencode/log/opencode.log`                                                    |
+| 面板端口冲突复现脚本                                                                                                   | `/tmp/opencode/repro/panel-conflict.ts`                                                       |
+| 机器锁失效复现脚本                                                                                                     | `/tmp/opencode/repro/lock-holder.ts`、`/tmp/opencode/repro/lock-stealer.ts`                   |
+| 锁与面板的实现                                                                                                         | `src/bot-lock.ts`、`src/panel/server.ts`、`src/index.ts`、`src/cleanup.ts`、`src/instance.ts` |
+| 锁库实现（过期回收与心跳判定）                                                                                         | `node_modules/@bybrave/proper-lockfile2/lib/lockfile.js`                                      |
+| 设备侧取证（uptime / dumpsys power / deviceidle / activity processes / logcat -g / free -m / tmux list-sessions / ps） | 现场命令输出，见本文「设备侧根因调查」小节                                                    |
+| 相关不变量与历史结论                                                                                                   | `docs/reference/security-baseline.md`（不变量 #10）、`docs/reference/known-issues.md`         |
