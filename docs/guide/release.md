@@ -23,8 +23,9 @@
 
 ## 版本现状
 
-- npm 最新：`2.1.0`（`@cmach_socket/opencode-qq-bot`），`latest` 指向 `2.1.0`（2026-12-02 已上线）。
-- 仓库当前：`2.2.0`（在途轮次与攒着的消息可跨进程交接、工具按 location 各注册一份、换手不再断连重连，见 CHANGELOG）。
+- npm 最新：`2.3.0`（`@cmach_socket/opencode-qq-bot`），`latest` 指向 `2.3.0`（2026-12-03 发布）。
+- 仓库当前：`2.3.0`（状态面板与机器级锁在多实例下不再互相打架：面板改成进程级单例、
+  只由持锁者对外服务、失锁即让出端口，见 CHANGELOG）。
 - `0.9.0` 起 npm 包里带上面板前端产物（`web/dist`）：发布工作流会在 `npm stage publish`
   之前构建前端，`web/dist` 与 `web/node_modules` 都在 `.gitignore` 里，打包不会带上多余文件。
 - `0.7.1` 曾打过 tag，但版本号不合上表的策略（工具入参与日记范围属于不兼容变更），
