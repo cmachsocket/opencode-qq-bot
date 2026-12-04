@@ -51,7 +51,7 @@ qq-bridge 把这些也自己做了一遍（39 个 MCP 工具 + token 台账）�
 
 | #   | 条目                                                                | 本项目现状                                                                                                                                                                                          | qq-bridge 对照                                                                                                                            | 结论 / 备注                                                                                    |
 | --- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| A1  | 出站发送无速率限制                                                  | `src/tools/qq.ts` 无频次计数，仅 `sendDelayMs=1000` 拆段间隔；主动说话也无频率上限                                                                                                                  | `maxSendPerMinute=8` / `maxSendPerHour=60` / `burstMaxMessages=8` / `maxMessageChars=500` / `gapBaseMs+gapPerCharMs`                      | **采纳**（已实现，见「A1 的落地方式」）                                                        |
+| A1  | 出站发送无速率限制                                                  | `src/tools/qq/send.ts` 无频次计数，仅 `sendDelayMs=1000` 拆段间隔；主动说话也无频率上限                                                                                                             | `maxSendPerMinute=8` / `maxSendPerHour=60` / `burstMaxMessages=8` / `maxMessageChars=500` / `gapBaseMs+gapPerCharMs`                      | **采纳**（已实现，见「A1 的落地方式」）                                                        |
 | A2  | 出站无敏感信息拦截                                                  | `src/sensitive.ts`：NFKC + 零宽归一化、base64 变体、已知凭证与 12 字符分片检测、凭证路径检测，发送前整条拦截                                                                                        | `src/sensitive.js`（NFKC+零宽归一化、base64 变体、路径/凭证赋值正则）+ `KNOWN_AGENT_TOKENS` + 12 字符分片检测 + `auditAndSend()` 整条拦截 | **采纳**（已实现，见「A2 的落地方式」）；OpenCode 的 agent token 常驻环境，注入后可外发        |
 | A3  | 群消息原文直入 prompt                                               | `src/model-view.ts` 净化后拼成 `[绝对时间] 名字(角色)?: 正文`                                                                                                                                       | `src/qq-model-view.js`：`sanitizeUntrustedText`（全角 `【】`、换行、零宽）+ `compactModelMessage`（先净化再去重 + 相对时间）              | **采纳**（已实现，见「A3 的落地方式」）                                                        |
 | A4  | QQ 会话的工具面处置未定                                             | 已有 `src/tools/ask-guard.ts` 拦内置 question——**因为它会在 TUI 弹出选择框，没有 QQ 用户能应答，整轮会卡住**；这是避免阻塞，不是安全闸门。其余工具（bash/write/edit/webfetch/subagent）当前一律放开 | 注册期 `tools.restrict` + 执行期白名单（仅 MCP 白名单前缀 + `ask_user_question`/`todo_write`）                                            | **采纳（已实现，见「A4 / B3 / B4 的落地方式」）**：question 继续保留；其余工具按角色与聊天收敛 |
@@ -175,7 +175,7 @@ qq-bridge 把这些也自己做了一遍（39 个 MCP 工具 + token 台账）�
 - 新增配置项 `media.allowedDirs`（`QQ_MEDIA_ALLOWED_DIRS`），默认为空：除了工作目录与媒体目录，
   其它目录都要显式放开。
 
-落地位置：`src/media-path.ts`、`src/tools/qq.ts`、`src/config.ts`、`src/index.ts`
+落地位置：`src/media-path.ts`、`src/tools/qq/send.ts`、`src/config.ts`、`src/index.ts`
 
 ### B. 功能缺口类
 
@@ -471,7 +471,7 @@ qq-bridge 的两层闸门在 OpenCode V2 插件 API 里都有对应原语，不�
 
 ### 6.2 字素簇安全切分
 
-现状：`src/tools/qq.ts` 的 `splitMessage` 用 `Array.from` 按**码点**切——代理对（UTF-16 半区）已经是安全的，
+现状：`src/tools/qq/send.ts` 的 `splitMessage` 用 `Array.from` 按**码点**切——代理对（UTF-16 半区）已经是安全的，
 但**字素簇**不安全：ZWJ emoji 序列（👨‍👩‍👦）、肤色修饰符（👍🏻）、区域指示符旗帜（🇨🇳）、组合字符（é = e + ◌́）会被切坏。
 
 用内置的 [`Intl.Segmenter`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/Segmenter)

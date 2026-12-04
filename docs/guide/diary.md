@@ -100,9 +100,9 @@ QQ 侧 `/diary` 与其他管理命令一样只在 owner / 管理员各自的私�
 
 角色与聊天范围是两道独立闸门，必须同时通过：
 
-- **角色**：`src/tools/policy.ts` 的 `defaultToolPolicy()` 给 `chat` / `readonly` / `proactive` 三档都加 `deny: ["qq_diary_*", "qq_send_file"]`；owner 与 admin 共用 `admin` 配置档（`allow: ["*"]`），所以 `ToolPolicy.allow()` 额外用 `OWNER_ONLY = ["qq_diary_*"]` 对非 owner 角色再删一次。admin 因此拿不到日记工具，但仍保留 `qq_send_file`。
+- **角色**：`src/tools/policy.ts` 有一张受限工具表 `TOOL_MIN_ROLE`，写明每个受限工具的最低角色：`qq_diary_*` 与 `qq_user_profile_write` 只给 owner，`qq_collect_sticker`、`qq_download_file`、`qq_send_file` 只给 owner 与 admin。`ToolPolicy.allow()` 按这张表再收一次，配置档写得再宽也拿不到角色不够的工具。admin 因此拿不到日记工具，但仍保留 `qq_send_file`。
 - **聊天范围**：`src/diary/scope.ts` 把日记范围定为会话覆盖里写了 `diary.enabled: true` 的聊天。三个日记工具在 `requireTarget()` 之后还会校验该聊天的日记开关与 `manager.currentRole(sessionID) === "owner"`；`/diary` 在命令层查同一个开关。
-- `tool-profiles.json` 是用户文件，用户自己的配置会覆盖内置默认值，因此 `tool-profiles.example.json` 也要写上同样的 `deny`，并注明「删掉这行等于放开给群成员」；即便配置放开了，代码里的 owner 角色闸门仍然生效。
+- `tool-profiles.json` 是用户文件，用户自己的配置会覆盖内置默认值，因此默认档的 `deny` 里也写着这些工具；即便配置放开了，代码里的角色闸门仍然生效。随包的 `tool-profiles.example.json` 由 `toolPolicyExampleJson()` 生成，内容与内置默认值一致，`tests/policy.test.ts` 会盯着两者不漂移。
 - `allowedTools` 里 deny 优先于 allow，所以 `allow` 里的 `qq_*` 不会把日记工具放回来。
 - `proactive` 档必须 deny：无人值守轮次的上下文完全来自聊天内容，不能让它读到日记，更不能让它发工作目录里的文件。
 - 日记目标就是调用所在的聊天，不再固定指向 owner 私聊；没开日记的聊天（包括 admin 的私聊）不会成为日记范围。
@@ -326,7 +326,7 @@ export interface DiaryLine {
 
 ### 8.1 文件发送通道
 
-在 `src/tools/qq.ts` 新增一个插件侧的文件发送函数，与 `sendPlainMessage` 并列：
+在 `src/messaging/send.ts` 新增一个插件侧的文件发送函数，与 `sendPlainMessage` 并列：
 
 ```ts
 /**
@@ -406,20 +406,20 @@ export async function sendFileMessage(
 | 文件不在白名单目录 | `OutboundMedia` 抛错，工具返回错误说明，不占用发送额度。                      |
 | 存储读失败         | 当作没有日记，不缓存失败结果，下次重试。                                      |
 
-工具的错误文案统一用 `error:` 前缀（`src/tools/qq.ts` 的 `text()` 会据此标记 `failed: true`）。
+工具的错误文案统一用 `error:` 前缀（`src/tools/qq/result.ts` 的 `text()` 会据此标记 `failed: true`）。
 
 ## 11. 不变量与安全约束
 
 新增到 `docs/reference/security-baseline.md` 的不变量表：
 
-| #   | 不变量                                                                                            | 实现                                                                                                              | 测试                                              |
-| --- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| 17  | 日记只对 owner 开放：admin / member / proactive 角色都拿不到 `qq_diary_*`，且目标聊天必须开启日记 | `src/tools/policy.ts`、`src/diary/scope.ts`                                                                       | `tests/policy.test.ts`、`tests/tools.test.ts`     |
-| 18  | 日记素材是群友可控文本：`<chat>` 开闭标签都会被净化，且生成会话不带任何工具                       | `src/model-view.ts`、`src/diary/summary.ts`、`src/index.ts`                                                       | `tests/diary.test.ts`                             |
-| 19  | 日记只读写调用所在的那个聊天；不同聊天各有各的生成会话与存储键，不串上下文                        | `src/diary/scope.ts`、`src/diary/summary.ts`、`src/tools/qq.ts`、`src/diary/scheduler.ts`、`src/diary/command.ts` | `tests/tools.test.ts`、`tests/diary.test.ts`      |
-| 20  | 日记与素材只落在 `diary.path` 指定的目录里；日期必须合法，realpath 越界（含软链接）拒绝           | `src/diary/store.ts`、`src/diary/collector.ts`、`src/diary/paths.ts`                                              | `tests/diary.test.ts`                             |
-| 21  | 发送文件只允许白名单目录内的普通文件，软链接越界同样拒绝；member 只能取媒体目录                   | `src/media-path.ts`、`src/tools/qq.ts`                                                                            | `tests/media-path.test.ts`、`tests/tools.test.ts` |
-| 22  | 日记推送前必须扫描文件正文，命中敏感信息时整条推送都不发                                          | `src/diary/scheduler.ts`、`src/diary/command.ts`                                                                  | `tests/diary.test.ts`                             |
+| #   | 不变量                                                                                            | 实现                                                                                                                    | 测试                                              |
+| --- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| 17  | 日记只对 owner 开放：admin / member / proactive 角色都拿不到 `qq_diary_*`，且目标聊天必须开启日记 | `src/tools/policy.ts`、`src/diary/scope.ts`                                                                             | `tests/policy.test.ts`、`tests/tools.test.ts`     |
+| 18  | 日记素材是群友可控文本：`<chat>` 开闭标签都会被净化，且生成会话不带任何工具                       | `src/model-view.ts`、`src/diary/summary.ts`、`src/index.ts`                                                             | `tests/diary.test.ts`                             |
+| 19  | 日记只读写调用所在的那个聊天；不同聊天各有各的生成会话与存储键，不串上下文                        | `src/diary/scope.ts`、`src/diary/summary.ts`、`src/tools/qq/diary.ts`、`src/diary/scheduler.ts`、`src/diary/command.ts` | `tests/tools.test.ts`、`tests/diary.test.ts`      |
+| 20  | 日记与素材只落在 `diary.path` 指定的目录里；日期必须合法，realpath 越界（含软链接）拒绝           | `src/diary/store.ts`、`src/diary/collector.ts`、`src/diary/paths.ts`                                                    | `tests/diary.test.ts`                             |
+| 21  | 发送文件只允许白名单目录内的普通文件，软链接越界同样拒绝；member 只能取媒体目录                   | `src/media-path.ts`、`src/tools/qq/send.ts`                                                                             | `tests/media-path.test.ts`、`tests/tools.test.ts` |
+| 22  | 日记推送前必须扫描文件正文，命中敏感信息时整条推送都不发                                          | `src/diary/scheduler.ts`、`src/diary/command.ts`                                                                        | `tests/diary.test.ts`                             |
 
 配套约束：
 
@@ -458,7 +458,8 @@ src/diary/paths.ts       realpath 解析与目录边界判定
 
 ```
 src/index.ts               构造依赖、接命令、挂调度器、context hook 摘工具、dispose
-src/tools/qq.ts            新增 qq_diary_write / qq_diary_read / qq_diary_list / qq_send_file，
+src/tools/qq/diary.ts     新增 qq_diary_write / qq_diary_read / qq_diary_list，
+src/tools/qq/send.ts      新增 qq_send_file，
                            以及 sendFileMessage 发送通道
 src/tools/policy.ts        默认档加 deny: ["qq_diary_*", "qq_send_file"]
 src/config/fields.ts        新增 diary 配置节（注册表）

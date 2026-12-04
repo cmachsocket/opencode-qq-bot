@@ -31,7 +31,7 @@
 - 三个工具的作用域都固定为「当前聊天」，不接受跨聊天读写。
 - 工具描述写清了各自的使用场景，并接入现有的 `tool-profiles` 策略控制。
 - 画像的写入不能触碰 `USER.md`；`USER.md` 的修改权归用户。
-- 写画像走 `OWNER_ONLY`：画像正文会以系统提示的身份回到模型上下文，群友能写就等于能留下跨会话的持久指令。
+- 写画像只给主人：画像正文会以系统提示的身份回到模型上下文，群友能写就等于能留下跨会话的持久指令。工具层会查会话实际角色（`manager.currentRole(sessionID) === "owner"`），策略层也把它列进受限工具表。
 
 ### 文件缺失
 
@@ -92,14 +92,14 @@
 | `qq_user_profile_write` | `content`、`mode?` | 写入画像；`mode` 为 `replace`（默认）或 `append`  | 仅主人 |
 
 - 三个工具都走会话绑定的聊天，路径由聊天目标算出，不能跨聊天读写。
-- 名字都在 `qq_*` 命名空间下，因此受现有 `tool-profiles` 控制：在配置档的 `deny` 里写 `qq_user_*` 或 `qq_read_user_md` 就能收掉。默认档放行读取；写入额外走 `OWNER_ONLY`，只有主人能调。
+- 名字都在 `qq_*` 命名空间下，因此受现有 `tool-profiles` 控制：在配置档的 `deny` 里写 `qq_user_*` 或 `qq_read_user_md` 就能收掉。默认档放行读取；写入额外受角色闸门限制，只有主人能调。
 - 画像写入走 `src/fs/atomic.ts` 的原子写（临时文件 + fsync + rename），目录 `0700`、文件 `0600`，拒绝写穿符号链接。
 
 ### 代码位置
 
 - `src/user/store.ts`：路径、读、写。
 - `src/user/inject.ts`：注入文本与「每会话一次」的记录。
-- `src/tools/qq.ts`：三个工具的注册与描述。
+- `src/tools/qq/user.ts`：三个工具的注册与描述。
 - `src/panel/user-md.ts`：面板上传档案（列出、整份覆盖写盘）。
 - `src/index.ts`：创建存储与注入器，并在上下文钩子里注入。
 - `tests/user-md.test.ts`、`tests/tools.test.ts`、`tests/policy.test.ts`：档案与画像互不覆盖、按聊天隔离、缺文件行为、工具读写、注入只做一次、写画像只对主人开放。

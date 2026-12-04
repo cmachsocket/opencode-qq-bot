@@ -3,6 +3,9 @@ import { basename } from "node:path"
 import { describe, expect, it } from "vitest"
 import { CONFIG_FIELDS } from "../src/config/fields"
 import { defaultHome } from "../src/home"
+import { COMMANDS, tuiCommandName } from "../src/commands"
+import { EMOJI_LABEL_COMMAND } from "../src/emoji/command"
+import { DIARY_COMMAND } from "../src/diary/command"
 
 const read = (name: string): string => readFileSync(new URL(`../${name}`, import.meta.url), "utf8")
 
@@ -10,6 +13,7 @@ const configuration = read("docs/guide/configuration.md")
 const readme = read("README.md")
 const panel = read("docs/guide/panel.md")
 const changelog = read("CHANGELOG.md")
+const commands = read("docs/guide/commands.md")
 const example = JSON.parse(read("opencode.example.json")) as {
   plugins: Array<{ options: Record<string, unknown> }>
 }
@@ -95,6 +99,43 @@ describe("文档索引", () => {
       for (const name of files) {
         if (!name.endsWith(".md")) continue
         expect(index, `docs/${dir}/${name} 没有登记进 docs/README.md`).toContain(`${dir}/${name}`)
+      }
+    }
+  })
+})
+
+describe("命令表", () => {
+  /** 全部命令名：核心命令表加上各功能自己的命令。 */
+  const names = [...COMMANDS.map((command) => command.name), EMOJI_LABEL_COMMAND, DIARY_COMMAND]
+
+  it("两份指南都写出了每一条命令", () => {
+    for (const name of names) {
+      for (const [file, text] of [
+        ["docs/guide/commands.md", commands],
+        ["docs/guide/configuration.md", configuration],
+      ] as const) {
+        expect(text, `${file} 里没有 /${name} 这一行`).toContain(`| \`/${name}`)
+      }
+    }
+  })
+
+  it("两份指南都写出了 TUI 侧的命令名", () => {
+    for (const name of names) {
+      const tui = tuiCommandName(name)
+      for (const [file, text] of [
+        ["docs/guide/commands.md", commands],
+        ["docs/guide/configuration.md", configuration],
+      ] as const) {
+        expect(text, `${file} 里没有 /${tui} 这个名字`).toContain(`\`/${tui}\``)
+      }
+    }
+  })
+
+  it("命令表里的用法行在 guides 里都有对应说明", () => {
+    for (const command of COMMANDS) {
+      for (const usage of command.usage) {
+        const head = usage.split(" ")[0] ?? ""
+        expect(commands, `docs/guide/commands.md 里没有 ${head}`).toContain(head)
       }
     }
   })

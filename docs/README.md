@@ -39,6 +39,7 @@
 | [运行时交接方案 (b′)](reviews/runtime-handover-plan.md)        | 把 NapCat 连接交给下一任持有者的方案、改动清单与验收标准（已实现）   |
 | [安全审计报告](reviews/security-audit.md)                      | 2026-11-09 的全量安全审计与后续修复记录                              |
 | [会话管理专项审计](reviews/session-audit.md)                   | 会话绑定 / 共享状态 / 上游轮次判定 / 消息队列，10 条疑点逐条结论     |
+| [架构重构方案](reviews/refactor-plan.md)                       | 2026-12 的架构审计：三个巨型单元、重复的真相来源与分阶段落地方案     |
 | [多实例锁与面板争用分析](reviews/multi-location-lock-panel.md) | 多 location 实例的机器锁与状态面板争用：两条线上报错的根因与修复方案 |
 | [聊天归属方案](reviews/per-chat-ownership-plan.md)             | 把整机一把锁改成每个聊天一把锁：归属规则、消息分发与发送闸门         |
 | [提交审计 cb7bb0b](reviews/commit-audit-cb7bb0b.md)            | 10 个提交：3 中危、5 低危，未改动代码                                |
