@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
-import type { Plugin, StorageScanOptions, StorageScanResult } from "@opencode/plugin"
+import type { Plugin } from "@opencode/plugin"
 import type { Location } from "@opencode/schema"
 import { SessionMessage } from "@opencode/schema"
 import { Mutex } from "async-mutex"
@@ -20,597 +20,73 @@ import type { HistoryPosition, HistoryProvider } from "../naplink/history"
 import { collectWindowMs, type ChatOverrides } from "../overrides"
 import type { Tracer } from "../trace"
 import { acquireStateLock, type StateLock } from "../state-lock"
-import { limitFiles, type PromptFile } from "../naplink/render"
-import type { WakeReason } from "../overrides"
+import { limitFiles } from "../naplink/render"
 import { roleForChat, roleOf, type Role } from "../tools/policy"
 import { chatWorkspace } from "../workspace"
-import { findSessions, type ListedSession } from "./find"
+import {
+  findExistingSession,
+  findTargetSessions,
+  pickRichestSession,
+  sessionInDirectory,
+} from "./find"
+import {
+  BINDINGS_KEY,
+  ACTIVITY_KEY,
+  POSITIONS_KEY,
+  INFLIGHT_KEY,
+  UNBOUND_KEY,
+  MAX_BUFFER_TURNS,
+  MAX_BUFFER_BYTES,
+  MAX_TRACKED_MESSAGES,
+  SUBMIT_GRACE_MS,
+  PENDING_MAX_ATTEMPTS,
+  RESUME_INTERVAL_MS,
+  FAILURE_NOTICE,
+  INTERRUPTED_NOTICE,
+  FAILURE_NOTICE_INTERVAL_MS,
+  SESSION_RETIRE_COOLDOWN_MS,
+  PERSIST_RETRY_LIMIT,
+  PERSIST_RETRY_BASE_MS,
+  PERSIST_RETRY_MAX_MS,
+  MAX_BINDINGS,
+  MAX_TURN_CLEARED,
+  type FailureNotifier,
+  toMillis,
+  parseInflight,
+  type StoredBinding,
+  parseBindings,
+  parseActivity,
+  parsePositions,
+  parseInflightTable,
+  parseTombstones,
+  sameTombstones,
+  parsePosition,
+  type Turn,
+  type ChatState,
+  type StoredJson,
+  type InflightTurn,
+  mergeTurns,
+  sameModel,
+  turnBytes,
+} from "./storage-schema"
 
-/** 插件存储里保存会话与目标绑定的键。 */
-const BINDINGS_KEY = "bindings"
-/** 插件存储里保存目标最近活跃时间的键。 */
-const ACTIVITY_KEY = "activity"
-/** 插件存储里保存每个目标已投递到的消息位置的键。 */
-const POSITIONS_KEY = "positions"
-/** 插件存储里保存重启前仍在执行的轮次的键。 */
-const INFLIGHT_KEY = "inflight"
-/** 插件存储里保存解绑记录的键：明确解开的绑定不会被旧实例写回来。 */
-const UNBOUND_KEY = "unbound"
-/** 插件存储里保存交接状态的键：旧格式，所有聊天挤在一条记录里。 */
-const HANDOVER_KEY = "handover"
-/**
- * 交接状态按聊天分键的键前缀：`handover:group:100` 只属于那个聊天。
- *
- * 分键之后各聊天的属主各写各的：谁写都不会盖掉别人的在途状态，
- * 取走也只影响被取的那个聊天。
- */
-const HANDOVER_PREFIX = "handover:"
-/** 扫描交接状态键时每页取多少条。 */
-const HANDOVER_SCAN_LIMIT = 100
-/** 扫描交接状态键时最多翻多少页：防止游标异常时一直翻下去。 */
-const HANDOVER_SCAN_PAGES = 50
-/**
- * 共享状态里的交接记录多久算过期。
- *
- * 记录是卸载时刚写下的，下一个持锁者通常在半分钟内接手。
- * 机器被占住、接班进程迟迟没起来时记录会一直留着：
- * 过期之后不能再拿，那一轮多半早就结束，接着它只会留下一个假的在途轮次。
- */
-const HANDOVER_TTL_MS = 5 * 60_000
-/** 单个目标最多缓存的消息条数。 */
-export const MAX_BUFFER_TURNS = 100
-/** 单个目标最多缓存的文本与附件字节数。 */
-const MAX_BUFFER_BYTES = 32 * 1024 * 1024
-/** 每个目标最多记录的消息 ID 数量。 */
-const MAX_TRACKED_MESSAGES = 200
-/** 刚投递的一轮还没在上游体现出忙碌状态，先跳过对账避免重复投递。 */
-export const SUBMIT_GRACE_MS = 5_000
-/** 失败批次最多重试几次；超过次数就丢弃，避免一个目标被永久堵死。 */
-export const PENDING_MAX_ATTEMPTS = 3
-/** 缓存里还有消息时的兜底轮询间隔：上游结束事件丢了也能把消息放出去。 */
-export const RESUME_INTERVAL_MS = 30_000
-/** 回合失败且模型一句话都没发出时，补到聊天里的固定文案。 */
-export const FAILURE_NOTICE = "⚠️ 暂时无法处理这条消息，请稍后再试。"
-/** 回合被中断时的固定文案。 */
-export const INTERRUPTED_NOTICE = "⏹️ 已停止"
-/** 同一目标两次失败提示的最小间隔，连续失败不会刷屏。 */
-export const FAILURE_NOTICE_INTERVAL_MS = 5 * 60 * 1000
-/** 退役会话后的冷却时间：这段时间内不再重建，避免上游整体故障时反复重建会话。 */
-export const SESSION_RETIRE_COOLDOWN_MS = 10 * 60 * 1000
-/** 交接时等在途投递落地的最长时间（毫秒）。 */
-const HANDOVER_WAIT_MS = 3_000
-/** 找回历史会话时最多比较几个候选。 */
-const SESSION_CANDIDATES = 5
-/** 共享状态写锁被占用时最多重试几次。 */
-const PERSIST_RETRY_LIMIT = 5
-/** 第一次重试等待多久（毫秒），之后按倍数退避。 */
-const PERSIST_RETRY_BASE_MS = 200
-/** 重试等待的上限（毫秒）。 */
-const PERSIST_RETRY_MAX_MS = 5_000
-/** 共享绑定表最多保留多少条：超出的按写入时间淘汰。 */
-const MAX_BINDINGS = 512
-/** 轮次结束记录最多保留多少条：超出的丢掉最旧的。 */
-const MAX_TURN_CLEARED = 256
+import { HandoverStore, HANDOVER_WAIT_MS, upstreamRunning, type HandoverState } from "./handover"
 
-/** 插件自己往聊天里补话的通道，失败兜底用。 */
-export type FailureNotifier = (target: ChatTarget, text: string) => Promise<void>
-function toMillis(value: unknown): number | undefined {
-  if (value instanceof Date) return value.getTime()
-  if (typeof value === "number") return value
-  return undefined
-}
+export {
+  FAILURE_NOTICE,
+  FAILURE_NOTICE_INTERVAL_MS,
+  INTERRUPTED_NOTICE,
+  MAX_BUFFER_TURNS,
+  PENDING_MAX_ATTEMPTS,
+  RESUME_INTERVAL_MS,
+  SESSION_RETIRE_COOLDOWN_MS,
+  SUBMIT_GRACE_MS,
+  type FailureNotifier,
+  type Turn,
+  mergeTurns,
+} from "./storage-schema"
 
-/** 存储里的角色是否合法。 */
-function isRole(value: unknown): value is Role {
-  return value === "owner" || value === "admin" || value === "member" || value === "proactive"
-}
-
-/** 存储里的唤醒原因是否合法。 */
-function isWakeReason(value: unknown): value is WakeReason {
-  return (
-    value === "private" ||
-    value === "all" ||
-    value === "mention" ||
-    value === "prefix" ||
-    value === "at_all" ||
-    value === "reply"
-  )
-}
-
-/** 解析存储里的在途轮次，格式不对时忽略。 */
-function parseInflight(value: unknown): InflightTurn | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  const numbers = [record.reminders, record.lastDispatchAt, record.idleAt, record.at]
-  if (typeof record.sessionID !== "string" || record.sessionID.length === 0) return undefined
-  if (typeof record.atMe !== "boolean" || typeof record.awaitingSend !== "boolean") return undefined
-  if (!numbers.every((entry) => typeof entry === "number" && Number.isFinite(entry)))
-    return undefined
-  return {
-    sessionID: record.sessionID,
-    ...(isRole(record.role) ? { role: record.role } : {}),
-    ...(typeof record.senderId === "string" ? { senderId: record.senderId } : {}),
-    atMe: record.atMe,
-    ...(isWakeReason(record.wake) ? { wake: record.wake } : {}),
-    ...(record.suppress === true ? { suppress: true } : {}),
-    ...(record.proactive === true ? { proactive: true } : {}),
-    ...(typeof record.traceId === "string" ? { traceId: record.traceId } : {}),
-    awaitingSend: record.awaitingSend,
-    reminders: record.reminders as number,
-    lastDispatchAt: record.lastDispatchAt as number,
-    ...(typeof record.turnStartedAt === "number" && Number.isFinite(record.turnStartedAt)
-      ? { turnStartedAt: record.turnStartedAt }
-      : {}),
-    idleAt: record.idleAt as number,
-    at: record.at as number,
-  }
-}
-
-/** 存储里的绑定条目：绑定的会话与写入时间。 */
-interface StoredBinding {
-  /** 绑定的上游会话。 */
-  sessionID: string
-  /** 写入时间（毫秒）：跨实例比较新旧，旧实例的滞后写入不会覆盖新绑定。 */
-  at: number
-}
-
-/**
- * 解析存储里的绑定表。
- *
- * 旧格式只有会话 ID，没有版本，按版本 0 处理；写回时统一升级成新格式。
- */
-function parseBindings(stored: unknown): Map<string, StoredBinding> {
-  const entries = new Map<string, StoredBinding>()
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return entries
-  for (const [key, value] of Object.entries(stored)) {
-    if (typeof value === "string") {
-      if (value.length > 0) entries.set(key, { sessionID: value, at: 0 })
-      continue
-    }
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue
-    const record = value as { sessionID?: unknown; at?: unknown }
-    if (typeof record.sessionID !== "string" || record.sessionID.length === 0) continue
-    const at = typeof record.at === "number" && Number.isFinite(record.at) ? record.at : 0
-    entries.set(key, { sessionID: record.sessionID, at })
-  }
-  return entries
-}
-
-/** 解析存储里的活跃时间表；时间戳本身就是版本。 */
-function parseActivity(stored: unknown): Map<string, number> {
-  const entries = new Map<string, number>()
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return entries
-  for (const [key, value] of Object.entries(stored)) {
-    if (typeof value !== "number" || !Number.isFinite(value)) continue
-    entries.set(key, value)
-  }
-  return entries
-}
-
-/** 解析存储里的消息位置表；位置时间就是版本。 */
-function parsePositions(stored: unknown): Map<string, HistoryPosition> {
-  const entries = new Map<string, HistoryPosition>()
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return entries
-  for (const [key, value] of Object.entries(stored)) {
-    const position = parsePosition(value)
-    if (!position) continue
-    entries.set(key, position)
-  }
-  return entries
-}
-
-/** 解析存储里的在途轮次表；轮次开始时间就是版本。 */
-function parseInflightTable(stored: unknown): Map<string, InflightTurn> {
-  const entries = new Map<string, InflightTurn>()
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return entries
-  for (const [key, value] of Object.entries(stored)) {
-    const record = parseInflight(value)
-    if (!record) continue
-    entries.set(key, record)
-  }
-  return entries
-}
-
-/** 解析存储里的解绑记录：目标键 → 被解绑那条绑定的版本。 */
-function parseTombstones(stored: unknown): Map<string, number> {
-  const entries = new Map<string, number>()
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return entries
-  for (const [key, value] of Object.entries(stored)) {
-    if (typeof value !== "number" || !Number.isFinite(value)) continue
-    entries.set(key, value)
-  }
-  return entries
-}
-
-/** 两份解绑记录是否一样。 */
-function sameTombstones(left: Map<string, number>, right: Map<string, number>): boolean {
-  if (left.size !== right.size) return false
-  for (const [key, at] of left) {
-    if (right.get(key) !== at) return false
-  }
-  return true
-}
-
-/** 解析存储里的消息位置，格式不对时忽略。 */
-function parsePosition(value: unknown): HistoryPosition | undefined {
-  if (!value || typeof value !== "object") return undefined
-  const record = value as { id?: unknown; time?: unknown }
-  if (typeof record.id !== "string" || record.id.length === 0) return undefined
-  if (typeof record.time !== "number" || !Number.isFinite(record.time)) return undefined
-  return { id: record.id, time: record.time }
-}
-
-/** 存进共享存储的轮次：只留接手时用得到的字段。 */
-function toStoredTurn(turn: Turn): Turn {
-  return {
-    ...(turn.id ? { id: turn.id } : {}),
-    text: turn.text,
-    files: turn.files,
-    atMe: turn.atMe,
-    ...(turn.wake ? { wake: turn.wake } : {}),
-    ...(turn.proactive ? { proactive: true } : {}),
-    ...(turn.source ? { source: turn.source } : {}),
-    ...(turn.role ? { role: turn.role } : {}),
-    ...(turn.senderId ? { senderId: turn.senderId } : {}),
-    ...(turn.traceId ? { traceId: turn.traceId } : {}),
-    ...(turn.suppress ? { suppress: true } : {}),
-  }
-}
-
-/** 存进共享存储的交接状态。 */
-function toStoredState(state: HandoverState): HandoverState {
-  return {
-    target: state.target,
-    ...(state.sessionID ? { sessionID: state.sessionID } : {}),
-    ...(state.current ? { current: toStoredTurn(state.current) } : {}),
-    awaitingSend: state.awaitingSend,
-    reminders: state.reminders,
-    lastDispatchAt: state.lastDispatchAt,
-    idleAt: state.idleAt,
-    buffer: state.buffer.map(toStoredTurn),
-    ...(state.pending ? { pending: toStoredTurn(state.pending) } : {}),
-    pendingAttempts: state.pendingAttempts,
-    ...(state.collectUntil !== undefined ? { collectUntil: state.collectUntil } : {}),
-    ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
-    ...(state.historyDone !== undefined ? { historyDone: state.historyDone } : {}),
-  }
-}
-
-/** 解析存储里的轮次，格式不对时忽略。 */
-function parseStoredTurn(value: unknown): Turn | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (typeof record.text !== "string" || typeof record.atMe !== "boolean") return undefined
-  const source = parsePosition(record.source)
-  return {
-    ...(typeof record.id === "string" ? { id: record.id } : {}),
-    text: record.text,
-    files: parseStoredFiles(record.files),
-    atMe: record.atMe,
-    ...(isWakeReason(record.wake) ? { wake: record.wake } : {}),
-    ...(record.proactive === true ? { proactive: true } : {}),
-    ...(source ? { source } : {}),
-    ...(isRole(record.role) ? { role: record.role } : {}),
-    ...(typeof record.senderId === "string" ? { senderId: record.senderId } : {}),
-    ...(typeof record.traceId === "string" ? { traceId: record.traceId } : {}),
-    ...(record.suppress === true ? { suppress: true } : {}),
-  }
-}
-
-/** 解析存储里的附件列表：只留有 uri 的那些。 */
-function parseStoredFiles(value: unknown): PromptFile[] {
-  if (!Array.isArray(value)) return []
-  const files: PromptFile[] = []
-  for (const item of value) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue
-    const record = item as Record<string, unknown>
-    if (typeof record.uri !== "string" || record.uri.length === 0) continue
-    files.push(record as unknown as PromptFile)
-  }
-  return files
-}
-
-/** 解析存储里的目标，格式不对时忽略。 */
-function parseStoredTarget(value: unknown): ChatTarget | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const record = value as { kind?: unknown; id?: unknown }
-  if (record.kind !== "group" && record.kind !== "private") return undefined
-  if (typeof record.id !== "number" || !Number.isFinite(record.id)) return undefined
-  return { kind: record.kind, id: record.id }
-}
-
-/** 解析存储里的交接状态，格式不对时忽略这一条。 */
-function parseStoredState(value: unknown): HandoverState | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  const target = parseStoredTarget(record.target)
-  if (!target) return undefined
-  const numbers = [record.reminders, record.lastDispatchAt, record.idleAt, record.pendingAttempts]
-  if (!numbers.every((entry) => typeof entry === "number" && Number.isFinite(entry)))
-    return undefined
-  const current = record.current === undefined ? undefined : parseStoredTurn(record.current)
-  const pending = record.pending === undefined ? undefined : parseStoredTurn(record.pending)
-  const buffer: Turn[] = []
-  if (Array.isArray(record.buffer)) {
-    for (const item of record.buffer) {
-      const turn = parseStoredTurn(item)
-      if (turn) buffer.push(turn)
-    }
-  }
-  return {
-    target,
-    ...(typeof record.sessionID === "string" ? { sessionID: record.sessionID } : {}),
-    ...(current ? { current } : {}),
-    awaitingSend: record.awaitingSend === true,
-    reminders: record.reminders as number,
-    lastDispatchAt: record.lastDispatchAt as number,
-    idleAt: record.idleAt as number,
-    buffer,
-    ...(pending ? { pending } : {}),
-    pendingAttempts: record.pendingAttempts as number,
-    ...(typeof record.collectUntil === "number" && Number.isFinite(record.collectUntil)
-      ? { collectUntil: record.collectUntil }
-      : {}),
-    ...(typeof record.turnStartedAt === "number" && Number.isFinite(record.turnStartedAt)
-      ? { turnStartedAt: record.turnStartedAt }
-      : {}),
-    ...(record.historyDone === true ? { historyDone: true } : {}),
-  }
-}
-
-/**
- * 解析存储里的交接记录。
- *
- * 记录是本插件自己写下的，格式不对就整份丢掉：
- * 半个交接状态比没有更糟，接手方会拿到对不上的会话。
- */
-function parseHandover(stored: unknown): { at: number; states: HandoverState[] } | undefined {
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return undefined
-  const record = stored as { at?: unknown; states?: unknown }
-  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return undefined
-  if (!Array.isArray(record.states)) return undefined
-  const states: HandoverState[] = []
-  for (const item of record.states) {
-    const state = parseStoredState(item)
-    if (state) states.push(state)
-  }
-  return { at: record.at, states }
-}
-
-/**
- * 交接状态的键：每个聊天一条。
- *
- * 分键之后各聊天的属主各写各的：谁写都不会盖掉别人的在途状态，
- * 取走也只影响被取的那个聊天。
- */
-function handoverKey(target: ChatTarget): string {
-  return `${HANDOVER_PREFIX}${targetKey(target)}`
-}
-
-/**
- * 解析按聊天分键的交接记录。
- *
- * 记录是本插件自己写下的，格式不对就整条丢掉：
- * 半个交接状态比没有更糟，接手方会拿到对不上的会话。
- */
-function parseHandoverEntry(value: unknown): { at: number; state: HandoverState } | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const record = value as { at?: unknown; state?: unknown }
-  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return undefined
-  const state = parseStoredState(record.state)
-  if (!state) return undefined
-  return { at: record.at, state }
-}
-
-/** 上游会话是否仍在执行；依据 `time.busy` 是否晚于 `time.idle`。 */
-function upstreamRunning(time: unknown): boolean {
-  if (!time || typeof time !== "object") return false
-  const { busy, idle } = time as { busy?: unknown; idle?: unknown }
-  const busyAt = toMillis(busy)
-  if (busyAt === undefined) return false
-  const idleAt = toMillis(idle)
-  return idleAt === undefined || busyAt > idleAt
-}
-export interface Turn {
-  /** 投递幂等键；重试时保持不变，避免上游重复执行同一轮。 */
-  id?: string
-  /** 交给模型的文本。 */
-  text: string
-  /** 图片附件。 */
-  files: PromptFile[]
-  /** 本轮是否必须回复：私聊、被 @ 或命中唤醒条件时为 true。 */
-  atMe: boolean
-  /** 触发必回的原因，缺省按被 @ 处理。 */
-  wake?: WakeReason
-  /** 是否由主动说话心跳发起。 */
-  proactive?: boolean
-  /** 本轮最后一条 QQ 消息的位置，用来记录已经投递到哪里。 */
-  source?: HistoryPosition
-  /** 发送者角色；决定这一轮能用哪些工具，缺省按普通成员处理。 */
-  role?: Role
-  /** 发送者 QQ 号；角色缺失时据此还原，群聊也能确定是谁在说话。 */
-  senderId?: string
-  /** 调用链追踪 id，用来把这一轮的各个节点串起来。 */
-  traceId?: string
-  /** 这条消息明确不是在跟机器人说话，不要插话。 */
-  suppress?: boolean
-}
-
-interface ChatState {
-  target: ChatTarget
-  /** 最近一轮的发送者角色；轮次结束后保留，供工具策略继续使用。 */
-  role: Role
-  sessionID?: string
-  /** 等上游空闲后要投递的消息。 */
-  buffer: Turn[]
-  /** 已经尝试投递但失败的一批：内容与 id 冻结，重试时原样重发。 */
-  pending?: Turn
-  /** 当前失败批次已经重试的次数；超过上限就丢弃这批。 */
-  pendingAttempts: number
-  /** 最近一次投递的时间戳（毫秒）。 */
-  lastDispatchAt: number
-  /** 当前轮次开始投递的时间戳（毫秒）；在途记录的版本。 */
-  turnStartedAt?: number
-  /** 最近一次上游确认空闲的时间戳（毫秒）。 */
-  idleAt: number
-  /** 当前轮次的消息，供系统提示注入 @ 提示。 */
-  current?: Turn
-  /** 当前轮次模型是否还没调用发送工具。 */
-  awaitingSend: boolean
-  /** 连续提醒次数，防止死循环。 */
-  reminders: number
-  /** 最近一次真实用户消息的时间戳（毫秒）。 */
-  lastUserMessageAt: number
-  /** 本次运行是否已经为该目标补过历史。 */
-  historyDone?: boolean
-  /** 会话是否是在本次运行中新建的。 */
-  sessionCreated?: boolean
-  /** 最近一次自动退役会话的时间戳（毫秒）。 */
-  lastRetireAt: number
-  /** 最近一次清空当前轮次的原因与时间，仅供排查。 */
-  lastClear?: { reason: string; at: number; role?: Role; traceId?: string }
-  /** 本轮是否已批准发送：模型先说明理由才拿到这个权限，轮次结束即失效。 */
-  replyAllowed: boolean
-  /** 批准发送的理由，仅供日志与排查。 */
-  replyReason?: string
-  /** 消息收集窗口的截止时间（毫秒）；窗口期间消息先攒着，到点再一起发。 */
-  collectUntil?: number
-  /** 收集窗口的定时器：到点后关闭窗口并投递攒下的消息。 */
-  collectTimer?: ReturnType<typeof setTimeout>
-  /** 用户执行过 `/stop`：没有活动轮次时禁止模型再往聊天里发消息。 */
-  stopped?: boolean
-}
-
-/** 插件存储接受的值类型。 */
-type StoredJson = Parameters<Plugin.Context["storage"]["set"]>[1]
-
-/** 重启前仍在执行的轮次：只留判定工具权限需要的字段，不保存正文与附件。 */
-interface InflightTurn {
-  sessionID: string
-  role?: Role
-  /** 发送者 QQ 号；角色丢失时据此还原。 */
-  senderId?: string
-  atMe: boolean
-  wake?: WakeReason
-  suppress?: boolean
-  proactive?: boolean
-  traceId?: string
-  awaitingSend: boolean
-  reminders: number
-  lastDispatchAt: number
-  /** 轮次开始投递的时间；老记录没有这一项，按 `lastDispatchAt` 算版本。 */
-  turnStartedAt?: number
-  idleAt: number
-  at: number
-}
-
-/** 实例交接时移交的会话状态。 */
-export interface HandoverState {
-  /** 这个聊天对应的目标。 */
-  target: ChatTarget
-  /** 绑定的上游会话。 */
-  sessionID?: string
-  /** 正在执行的一轮；为空表示上游已经空闲。 */
-  current?: Turn
-  /** 当前轮次模型是否还没调用发送工具。 */
-  awaitingSend: boolean
-  /** 连续提醒次数，防止死循环。 */
-  reminders: number
-  /** 最近一次投递的时间戳（毫秒）。 */
-  lastDispatchAt: number
-  /** 最近一次上游确认空闲的时间戳（毫秒）。 */
-  idleAt: number
-  /** 上游还在跑时排队的消息。 */
-  buffer: Turn[]
-  /** 已经尝试投递但失败的一批。 */
-  pending?: Turn
-  /** 当前失败批次已经重试的次数。 */
-  pendingAttempts: number
-  /** 消息收集窗口的截止时间（毫秒）；还没到点就由新实例接着等。 */
-  collectUntil?: number
-  /** 当前轮次开始投递的时间戳（毫秒）；在途记录的版本，接手后不能倒退。 */
-  turnStartedAt?: number
-  /** 接手前是否已经补过历史；补过就不用再补一次。 */
-  historyDone?: boolean
-}
-
-/** 角色权限高低：数字越小权限越低。 */
-const ROLE_RANK: Record<Role, number> = {
-  proactive: 0,
-  member: 1,
-  admin: 2,
-  owner: 3,
-}
-
-export function mergeTurns(turns: readonly Turn[]): Turn {
-  // 同一条消息重复投递时只留一份。
-  const seen = new Set<string>()
-  const unique = turns.filter((turn) => {
-    if (!turn.source) return true
-    if (seen.has(turn.source.id)) return false
-    seen.add(turn.source.id)
-    return true
-  })
-  // 必回原因跟着真正要求回复的那条消息走。
-  const wake = unique.find((turn) => turn.atMe && turn.wake)?.wake
-  // 追踪 id 跟着这批消息里的第一条走。
-  const traceId = unique.find((turn) => turn.traceId)?.traceId
-  // 只要有一条要求必回，整批都要回；否则只要有消息不是在跟机器人说话，就不要插话。
-  const atMe = unique.some((turn) => turn.atMe)
-  const suppress = !atMe && unique.some((turn) => turn.suppress)
-  // 批次的位置取最后一条带位置的消息。
-  const source = unique.reduce<HistoryPosition | undefined>(
-    (latest, turn) => turn.source ?? latest,
-    undefined,
-  )
-  // 一批消息可能来自不同的人：按最低权限执行，避免普通成员的话借到管理员的工具。
-  // 主动说话没有人参与，它带进来的上下文同样不可信，权限比普通成员还低。
-  // 没有携带角色的轮次不参与比较：调用方会按绑定的聊天补角色，不能在这里直接降成普通成员。
-  const known = unique.flatMap((turn) => (turn.role ? [turn.role] : []))
-  const role =
-    known.length > 0
-      ? known.reduce<Role>(
-          (lowest, current) => (ROLE_RANK[current] < ROLE_RANK[lowest] ? current : lowest),
-          "owner",
-        )
-      : undefined
-  // 整批只有一个发送者时把 QQ 号带上，角色缺失时还能精确还原。
-  const senders = new Set(unique.flatMap((turn) => (turn.senderId ? [turn.senderId] : [])))
-  const senderId = senders.size === 1 ? senders.values().next().value : undefined
-  return {
-    // 合并后的批次沿用第一条消息的幂等键，重试时保持一致。
-    ...(unique[0]?.id ? { id: unique[0].id } : {}),
-    text: unique
-      .map((turn) => turn.text.trim())
-      .filter((text) => text.length > 0)
-      .join("\n"),
-    files: limitFiles(unique.flatMap((turn) => turn.files)),
-    atMe,
-    ...(wake ? { wake } : {}),
-    ...(role ? { role } : {}),
-    ...(senderId ? { senderId } : {}),
-    ...(unique.some((turn) => turn.proactive) ? { proactive: true } : {}),
-    ...(traceId ? { traceId } : {}),
-    ...(suppress ? { suppress: true } : {}),
-    ...(source ? { source } : {}),
-  }
-}
-
-/** 判断两个模型引用是不是同一个。 */
-function sameModel(left: ModelRef | undefined, right: ModelRef | undefined): boolean {
-  if (left === right) return true
-  if (!left || !right) return false
-  return (
-    left.id === right.id && left.providerID === right.providerID && left.variant === right.variant
-  )
-}
-
-function turnBytes(turn: Turn): number {
-  return (
-    turn.text.length * 2 +
-    turn.files.reduce((total, file) => total + (file.bytes ?? file.uri.length), 0)
-  )
-}
+export { type HandoverState } from "./handover"
 
 /**
  * 管理 QQ 群聊/私聊与 OpenCode 会话的映射。
@@ -618,7 +94,12 @@ function turnBytes(turn: Turn): number {
  * 一个目标固定对应一个会话，一个会话只能绑定一个目标；
  * 会话忙碌时新到的消息先缓存，等会话真正空闲之后再合并成新的一轮 prompt 发进去。
  */
+/** 共享状态写锁的重试参数：锁只持有几毫秒，多等一会儿通常就能拿到。 */
+const STATE_LOCK_RETRIES = { retries: 5, factor: 2, minTimeout: 50, maxTimeout: 400 }
+
 export class SessionManager {
+  /** 交接状态在共享存储里的读写。 */
+  private readonly handoverStore: HandoverStore
   private readonly states = new Map<string, ChatState>()
   private readonly sessions = new Map<string, ChatState>()
   private readonly targetMutexes = new Map<string, Mutex>()
@@ -654,6 +135,8 @@ export class SessionManager {
   private persistRetry: ReturnType<typeof setTimeout> | undefined
   /** 已经重试过几次：超过上限就放弃，等下一次业务触发。 */
   private persistRetries = 0
+  /** 已经建过盘的聊天目录。 */
+  private readonly ensuredDirectories = new Set<string>()
 
   constructor(
     private readonly ctx: Plugin.Context,
@@ -672,7 +155,14 @@ export class SessionManager {
     private readonly canWrite?: () => boolean,
     /** 单个聊天的写入准入；返回 false 表示这个聊天已经交给别的实例。 */
     private readonly ownsChat?: (target: ChatTarget) => boolean,
-  ) {}
+  ) {
+    this.handoverStore = new HandoverStore({
+      storage: ctx.storage,
+      logger,
+      canWrite: () => this.writable(),
+      withLock: (run, onLockFailure) => this.withStateLock(run, onLockFailure),
+    })
+  }
 
   /**
    * 聊天目录是会话的工作目录，创建会话之前必须先落到磁盘上。
@@ -686,9 +176,6 @@ export class SessionManager {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     this.ensuredDirectories.add(directory)
   }
-
-  /** 已经建好的聊天目录。 */
-  private readonly ensuredDirectories = new Set<string>()
 
   /** 每个聊天的会话各自落在自己的工作目录里。 */
   private locationFor(target: ChatTarget): Location.PublicRef {
@@ -714,8 +201,8 @@ export class SessionManager {
     const stored = await this.readStored(INFLIGHT_KEY, "读取在途轮次失败")
     if (!stored || typeof stored !== "object" || Array.isArray(stored)) return
     for (const [key, value] of Object.entries(stored)) {
-      const target = parseTargetKey(key)
-      if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
+      const target = this.allowedTargetFromKey(key)
+      if (!target) continue
       const record = parseInflight(value)
       if (!record) continue
       this.raiseTurnVersion(target, record.turnStartedAt ?? record.lastDispatchAt)
@@ -742,8 +229,8 @@ export class SessionManager {
         : {}
     let restored = 0
     for (const [key, value] of Object.entries(records)) {
-      const target = parseTargetKey(key)
-      if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
+      const target = this.allowedTargetFromKey(key)
+      if (!target) continue
       const record = parseInflight(value)
       if (!record) continue
       // 存储里的版本就是下限：新一轮的版本必须比它大，时钟回拨也一样。
@@ -809,8 +296,8 @@ export class SessionManager {
     }
     let restored = 0
     for (const [key, entry] of parseBindings(stored)) {
-      const target = parseTargetKey(key)
-      if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
+      const target = this.allowedTargetFromKey(key)
+      if (!target) continue
       const tombstone = this.unboundAt.get(key)
       if (tombstone !== undefined) {
         // 解绑之后才有的绑定：墓碑过期，清掉后照常恢复。
@@ -829,9 +316,9 @@ export class SessionManager {
       const activity = await this.ctx.storage.get(ACTIVITY_KEY)
       if (activity && typeof activity === "object" && !Array.isArray(activity)) {
         for (const [key, value] of Object.entries(activity)) {
-          const target = parseTargetKey(key)
-          if (!target || typeof value !== "number" || !Number.isFinite(value)) continue
-          if (!isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
+          const target = this.allowedTargetFromKey(key)
+          if (!target) continue
+          if (typeof value !== "number" || !Number.isFinite(value)) continue
           this.activity[targetKey(target)] = value
           const state = this.states.get(targetKey(target))
           if (state) state.lastUserMessageAt = value
@@ -855,8 +342,8 @@ export class SessionManager {
     }
     if (!stored || typeof stored !== "object" || Array.isArray(stored)) return
     for (const [key, value] of Object.entries(stored)) {
-      const target = parseTargetKey(key)
-      if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) continue
+      const target = this.allowedTargetFromKey(key)
+      if (!target) continue
       const position = parsePosition(value)
       if (!position) continue
       this.positions.set(key, position)
@@ -888,7 +375,7 @@ export class SessionManager {
     try {
       lock = await acquireStateLock(lockPath, {
         // 锁只持有几毫秒，多等一会儿通常就能拿到。
-        retries: { retries: 5, factor: 2, minTimeout: 50, maxTimeout: 400 },
+        retries: STATE_LOCK_RETRIES,
         onCompromised: (error) => this.logger.error("共享状态写锁失效", error),
       })
     } catch (error) {
@@ -1066,8 +553,7 @@ export class SessionManager {
     // 不再放行的目标不留绑定：被移出白名单的聊天会一直占着表，
     // 共享状态文件就单调增长了。
     for (const key of [...merged.keys()]) {
-      const target = parseTargetKey(key)
-      if (!target || !isTargetAllowed(this.config.access, target, this.config.ownerQQ)) {
+      if (!this.allowedTargetFromKey(key)) {
         merged.delete(key)
       }
     }
@@ -1206,6 +692,18 @@ export class SessionManager {
   private roleFor(target: ChatTarget, senderId?: string): Role {
     if (senderId) return roleOf(this.config, senderId)
     return this.defaultRole(target)
+  }
+
+  /**
+   * 存储键 → 目标。
+   *
+   * 键不合法、或者目标已经不在白名单里，都当作没有这一条。
+   */
+  private allowedTargetFromKey(key: string): ChatTarget | undefined {
+    const target = parseTargetKey(key)
+    if (!target) return undefined
+    if (!isTargetAllowed(this.config.access, target, this.config.ownerQQ)) return undefined
+    return target
   }
 
   private state(target: ChatTarget): ChatState {
@@ -1363,60 +861,7 @@ export class SessionManager {
     unowned: "skip" | "keep",
   ): Promise<void> {
     const owned = (target: ChatTarget): boolean => this.ownsChat?.(target) ?? true
-    const at = Date.now()
-    const scan = this.scanStorage()
-    if (scan) {
-      // 按聊天分键：每个聊天一条，各属主各写各的，互不覆盖。
-      for (const state of states) {
-        const mine = owned(state.target)
-        if (!mine && unowned === "skip") continue
-        try {
-          // keep：别人的聊天已经有记录就不动，那多半是属主刚写的。
-          if (!mine && (await this.ctx.storage.get(handoverKey(state.target))) !== undefined) {
-            continue
-          }
-          await this.ctx.storage.set(handoverKey(state.target), {
-            at,
-            state: toStoredState(state),
-          } as unknown as StoredJson)
-        } catch (error) {
-          this.logger.error("保存交接状态失败", error)
-        }
-      }
-      return
-    }
-    // 宿主不支持按前缀扫描：退回整包一条。多个属主同时读-改-写会互相覆盖，
-    // 用共享状态的跨进程写锁把整段串行化。
-    await this.withStateLock(async () => {
-      // 等锁期间可能已经失去聊天属主：这时写出去只会覆盖接管者的状态。
-      // keep 只补缺失记录、不会覆盖，所以即使实例级闸门已关也允许写。
-      if (unowned === "skip" && !this.writable()) return
-      const merged = new Map<string, HandoverState>()
-      try {
-        const existing = parseHandover(await this.ctx.storage.get(HANDOVER_KEY))
-        for (const item of existing?.states ?? []) merged.set(targetKey(item.target), item)
-      } catch (error) {
-        this.logger.warn("读取交接状态失败", error)
-      }
-      for (const state of states) {
-        const key = targetKey(state.target)
-        if (!owned(state.target)) {
-          if (unowned === "skip") continue
-          // keep：已经有记录就不动。
-          if (merged.has(key)) continue
-        }
-        merged.set(key, toStoredState(state))
-      }
-      const record = {
-        at: Date.now(),
-        states: [...merged.values()],
-      }
-      try {
-        await this.ctx.storage.set(HANDOVER_KEY, record as unknown as StoredJson)
-      } catch (error) {
-        this.logger.error("保存交接状态失败", error)
-      }
-    })
+    await this.handoverStore.store(states, unowned, owned)
   }
 
   /**
@@ -1428,86 +873,10 @@ export class SessionManager {
    * @returns 可以接手的聊天状态。
    */
   async takeHandover(): Promise<HandoverState[]> {
-    const scan = this.scanStorage()
-    if (scan) {
-      const states: HandoverState[] = []
-      const seen = new Set<string>()
-      for (const key of await this.handoverKeys(scan)) {
-        let stored: unknown
-        try {
-          stored = await this.ctx.storage.get(key)
-        } catch (error) {
-          this.logger.warn("读取交接状态失败", error)
-          continue
-        }
-        // 取走即删：只影响这一个聊天。
-        try {
-          await this.ctx.storage.remove(key)
-        } catch (error) {
-          this.logger.warn("清理交接状态失败", error)
-        }
-        const entry = parseHandoverEntry(stored)
-        if (!entry) continue
-        if (Date.now() - entry.at > HANDOVER_TTL_MS) {
-          this.logger.warn("共享状态里的交接状态已过期，丢弃")
-          continue
-        }
-        seen.add(targetKey(entry.state.target))
-        states.push(await this.settleHandoverState(entry.state))
-      }
-      // 旧版本把全部聊天挤在一条记录里：升级后的第一次启动仍要接得住。
-      // 已经按聊天分键取到的状态优先，同一聊天不重复接手。
-      let legacy: unknown
-      try {
-        legacy = await this.ctx.storage.get(HANDOVER_KEY)
-      } catch (error) {
-        this.logger.warn("读取交接状态失败", error)
-        return states
-      }
-      if (legacy === undefined) return states
-      await this.clearHandover()
-      const record = parseHandover(legacy)
-      if (!record) return states
-      if (Date.now() - record.at > HANDOVER_TTL_MS) {
-        this.logger.warn("共享状态里的交接状态已过期，丢弃")
-        return states
-      }
-      for (const item of record.states) {
-        const key = targetKey(item.target)
-        if (seen.has(key)) continue
-        seen.add(key)
-        states.push(await this.settleHandoverState(item))
-      }
-      return states
-    }
-    // 旧宿主只有一条键：取走与删除要放进写锁，否则可能删掉属主刚合并进来的记录。
-    const stored = await this.withStateLock(
-      async () => {
-        let raw: unknown
-        try {
-          raw = await this.ctx.storage.get(HANDOVER_KEY)
-        } catch (error) {
-          this.logger.warn("读取交接状态失败", error)
-          return undefined
-        }
-        await this.clearHandover()
-        return raw
-      },
-      // 拿不到锁也照读：丢一次接手比卡住启动更糟，归属认领会挡住误接。
-      "unlocked",
-    )
-    if (stored === undefined) return []
-    const record = parseHandover(stored)
-    if (!record) return []
-    if (Date.now() - record.at > HANDOVER_TTL_MS) {
-      this.logger.warn("共享状态里的交接状态已过期，丢弃")
-      return []
-    }
-    const states: HandoverState[] = []
-    for (const item of record.states) {
-      states.push(await this.settleHandoverState(item))
-    }
-    return states
+    const states = await this.handoverStore.takeAll()
+    const settled: HandoverState[] = []
+    for (const state of states) settled.push(await this.settleHandoverState(state))
+    return settled
   }
 
   /**
@@ -1518,66 +887,9 @@ export class SessionManager {
    * @returns 可以接手的聊天状态；没有记录或已过期时为 undefined。
    */
   async takeHandoverFor(target: ChatTarget): Promise<HandoverState | undefined> {
-    const scan = this.scanStorage()
-    if (scan) {
-      const key = handoverKey(target)
-      let stored: unknown
-      try {
-        stored = await this.ctx.storage.get(key)
-      } catch (error) {
-        this.logger.warn("读取交接状态失败", error)
-        return undefined
-      }
-      try {
-        await this.ctx.storage.remove(key)
-      } catch (error) {
-        this.logger.warn("清理交接状态失败", error)
-      }
-      const entry = parseHandoverEntry(stored)
-      if (!entry) return undefined
-      if (Date.now() - entry.at > HANDOVER_TTL_MS) {
-        this.logger.warn("共享状态里的交接状态已过期，丢弃")
-        return undefined
-      }
-      return this.settleHandoverState(entry.state)
-    }
-    // 旧宿主只有一条键：拿走这个聊天，其余的放回去。
-    const found = await this.withStateLock(async () => {
-      let raw: unknown
-      try {
-        raw = await this.ctx.storage.get(HANDOVER_KEY)
-      } catch (error) {
-        this.logger.warn("读取交接状态失败", error)
-        return undefined
-      }
-      const record = parseHandover(raw)
-      if (!record) {
-        await this.clearHandover()
-        return undefined
-      }
-      const key = targetKey(target)
-      const item = record.states.find((state) => targetKey(state.target) === key)
-      const rest = record.states.filter((state) => targetKey(state.target) !== key)
-      if (rest.length === 0) {
-        await this.clearHandover()
-      } else {
-        try {
-          await this.ctx.storage.set(HANDOVER_KEY, {
-            at: record.at,
-            states: rest,
-          } as unknown as StoredJson)
-        } catch (error) {
-          this.logger.error("保存交接状态失败", error)
-        }
-      }
-      return item ? { at: record.at, state: item } : undefined
-    }, "unlocked")
-    if (!found) return undefined
-    if (Date.now() - found.at > HANDOVER_TTL_MS) {
-      this.logger.warn("共享状态里的交接状态已过期，丢弃")
-      return undefined
-    }
-    return this.settleHandoverState(found.state)
+    const state = await this.handoverStore.takeFor(target)
+    if (!state) return undefined
+    return this.settleHandoverState(state)
   }
 
   /**
@@ -1599,7 +911,7 @@ export class SessionManager {
     let lock: StateLock | undefined
     try {
       lock = await acquireStateLock(lockPath, {
-        retries: { retries: 5, factor: 2, minTimeout: 50, maxTimeout: 400 },
+        retries: STATE_LOCK_RETRIES,
         onCompromised: (error) => this.logger.error("共享状态写锁失效", error),
       })
     } catch (error) {
@@ -1618,44 +930,6 @@ export class SessionManager {
   }
 
   /**
-   * 宿主能不能按前缀扫描存储键。
-   *
-   * 旧版本的宿主没有 scan，只能退回「所有聊天挤在一条记录里」的老格式。
-   */
-  private scanStorage(): ((options: StorageScanOptions) => Promise<StorageScanResult>) | undefined {
-    const storage = this.ctx.storage as {
-      scan?: (options: StorageScanOptions) => Promise<StorageScanResult>
-    }
-    return typeof storage.scan === "function" ? storage.scan.bind(this.ctx.storage) : undefined
-  }
-
-  /** 列出交接状态用到的键：每个聊天一条。 */
-  private async handoverKeys(
-    scan: (options: StorageScanOptions) => Promise<StorageScanResult>,
-  ): Promise<string[]> {
-    const keys: string[] = []
-    let after: string | undefined
-    for (let page = 0; page < HANDOVER_SCAN_PAGES; page++) {
-      let result: StorageScanResult
-      try {
-        result = await scan({
-          prefix: HANDOVER_PREFIX,
-          ...(after ? { after } : {}),
-          limit: HANDOVER_SCAN_LIMIT,
-        })
-      } catch (error) {
-        this.logger.warn("扫描交接状态失败", error)
-        return keys
-      }
-      for (const entry of result.entries) keys.push(entry.key)
-      const next = result.next
-      if (!next || next === after) break
-      after = next
-    }
-    return keys
-  }
-
-  /**
    * 接上一轮之前先确认上游还在跑：跑完了就别接。
    *
    * 接着一个已经结束的轮次只会留下一个假的在途轮次，发送工具也会被白白拒掉；
@@ -1667,15 +941,6 @@ export class SessionManager {
       return { ...item, current: undefined, awaitingSend: false }
     }
     return item
-  }
-
-  /** 清掉共享存储里的旧格式交接状态。 */
-  private async clearHandover(): Promise<void> {
-    try {
-      await this.ctx.storage.remove(HANDOVER_KEY)
-    } catch (error) {
-      this.logger.warn("清理交接状态失败", error)
-    }
   }
 
   /** 等这个聊天正在进行的投递结束，最多等 HANDOVER_WAIT_MS。 */
@@ -2739,7 +2004,15 @@ export class SessionManager {
     }
 
     if (this.config.reuseSession) {
-      const reused = await this.findExistingSession(target, stale)
+      this.ensureChatDirectory(target)
+      const reused = await findExistingSession(
+        this.ctx,
+        this.locationFor(target).directory,
+        target,
+        this.logger,
+        `查找历史会话失败 ${targetLabel(target)}`,
+        stale,
+      )
       // 会话已经绑给别的目标时不能复用，改为新建一个会话。
       if (reused && this.bindSession(state, reused)) {
         this.verifiedSessions.add(reused)
@@ -2798,10 +2071,18 @@ export class SessionManager {
     target: ChatTarget,
     stale: string,
   ): Promise<string | undefined> {
-    const candidates = await this.findSessionCandidates(target, stale)
+    this.ensureChatDirectory(target)
+    const candidates = await findTargetSessions(
+      this.ctx,
+      this.locationFor(target).directory,
+      target,
+      this.logger,
+      `查找历史会话失败 ${targetLabel(target)}`,
+      { exclude: stale },
+    )
     if (candidates.length === 0) return undefined
     // 消息最多的那条才是真正聊过的会话：重建出来的空会话消息更少。
-    const best = await this.pickRichestSession(candidates)
+    const best = await pickRichestSession(this.ctx, candidates, this.logger)
     if (!best) return undefined
     // 旧绑定先松开，但不能顺手把存储里的绑定抹掉：抹掉就再也找不回来了。
     this.clearBinding(state)
@@ -2809,67 +2090,6 @@ export class SessionManager {
     this.verifiedSessions.add(best.id)
     this.scheduleSave()
     return best.id
-  }
-
-  /**
-   * 同一个聊天上仍然存在的历史会话。
-   *
-   * 先按会话标记匹配；老版本建的会话没有标记，退回按标题匹配。
-   * 标题能被用户改过，跨目录又容易撞名，所以标题只在本工作目录里认，
-   * 跨目录一律按标记匹配，免得把别的项目里的会话接管过来。
-   */
-  private async findSessionCandidates(
-    target: ChatTarget,
-    exclude?: string,
-  ): Promise<ListedSession[]> {
-    this.ensureChatDirectory(target)
-    const byMetadata = (session: ListedSession) => {
-      const metadata = session.metadata
-      if (!metadata) return false
-      if (metadata["qqTargetKind"] !== target.kind) return false
-      if (metadata["qqTargetId"] !== target.id) return false
-      return session.id !== exclude
-    }
-    const collect = async (
-      directory: string,
-      failure: string,
-      options: { limit: number; maxPages?: number },
-      match: (session: ListedSession) => boolean,
-    ): Promise<ListedSession[]> =>
-      await findSessions(this.ctx, directory, match, this.logger, failure, options)
-    return await collect(
-      this.locationFor(target).directory,
-      `查找历史会话失败 ${targetLabel(target)}`,
-      { limit: SESSION_CANDIDATES },
-      byMetadata,
-    )
-  }
-
-  /** 选出消息最多的那条会话。 */
-  private async pickRichestSession(
-    candidates: ListedSession[],
-  ): Promise<ListedSession | undefined> {
-    let best: ListedSession | undefined
-    let bestCount = -1
-    for (const candidate of candidates) {
-      const count = await this.countMessages(candidate.id)
-      if (count > bestCount) {
-        best = candidate
-        bestCount = count
-      }
-    }
-    return best
-  }
-
-  /** 会话里的消息条数；读不到时按 0 算。 */
-  private async countMessages(sessionID: string): Promise<number> {
-    try {
-      const messages = await this.ctx.session.context({ sessionID })
-      return Array.isArray(messages) ? messages.length : 0
-    } catch (error) {
-      this.logger.warn(`读取会话 ${sessionID} 的消息失败`, error)
-      return 0
-    }
   }
 
   /**
@@ -2921,7 +2141,14 @@ export class SessionManager {
     } catch (error) {
       // 直查只认 sessionID，列表查询才按目录过滤：两种口径不一致时，
       // 明明还在的会话会被当成已删除。直查失败后再按目录确认一次。
-      if (await this.sessionInDirectory(target, sessionID)) {
+      if (
+        await sessionInDirectory(
+          this.ctx,
+          this.locationFor(target).directory,
+          sessionID,
+          this.logger,
+        )
+      ) {
         this.logger.warn(`会话 ${sessionID} 直查失败，但目录列表里仍然存在，继续沿用`)
         this.verifiedSessions.add(sessionID)
         return true
@@ -2929,20 +2156,6 @@ export class SessionManager {
       this.logger.warn(`会话 ${sessionID} 已不存在，将重新建立绑定`, error)
       return false
     }
-  }
-
-  /** 会话是否还在这个聊天的工作目录里；直查口径不一致时的兜底判断。 */
-  private async sessionInDirectory(target: ChatTarget, sessionID: string): Promise<boolean> {
-    this.ensureChatDirectory(target)
-    const found = await findSessions(
-      this.ctx,
-      this.locationFor(target).directory,
-      (session) => session.id === sessionID,
-      this.logger,
-      `查找会话 ${sessionID} 失败`,
-      { limit: 1 },
-    )
-    return found.length > 0
   }
 
   /** 松开本地绑定：会话不再属于这个目标。 */
@@ -2998,18 +2211,6 @@ export class SessionManager {
     this.bindingAt.set(key, Math.max(Date.now(), previous + 1))
     this.unboundAt.delete(key)
     return true
-  }
-
-  /** 查找带相同目标标记的历史会话，取最近的那一条。 */
-  private async findExistingSession(
-    target: ChatTarget,
-    exclude?: string,
-  ): Promise<string | undefined> {
-    const candidates = await this.findSessionCandidates(target, exclude)
-    if (candidates.length === 0) return undefined
-    // 列表按创建时间倒序，第一条就是上一次的会话：
-    // 复用要的是「接着上次聊」，不是消息最多的那条（那是找回路径要的）。
-    return candidates[0]?.id
   }
 
   /** 主动说话：向目标对应的会话投递一条合成消息。 */

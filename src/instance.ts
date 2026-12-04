@@ -18,7 +18,7 @@
 import { createNapCatOwner, type NapCatConnection, type NapCatOwner } from "./runtime/napcat-owner"
 import { createPanelOwner, type PanelOwner } from "./panel/owner"
 import { targetKey } from "./chat"
-import type { HandoverState } from "./session/manager"
+import type { HandoverState } from "./session/handover"
 
 export interface PluginInstance {
   dispose?: () => Promise<void>
@@ -27,9 +27,9 @@ export interface PluginInstance {
 }
 
 export interface InstanceLease {
-  /** Registers the cleanup used when a newer instance takes over or the plugin unloads. */
+  /** 登记清理动作：新实例接管或插件卸载时用它。 */
   setDispose(dispose: () => Promise<void>): void
-  /** Clears the slot only when this lease still owns it. */
+  /** 释放槽位；只有这份租约仍占着槽位时才真的清掉。 */
   release(): void
   /** 本实例是否已经被同一 location 的新实例接管。 */
   superseded(): boolean
