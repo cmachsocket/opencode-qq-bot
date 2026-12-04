@@ -44,9 +44,7 @@ const sizeLimits = {
 /** 历史大文件与巨型函数：上限按现状钉住，拆完一个就把这里的数字调低。 */
 const legacySizeLimits = {
   "src/session/manager.ts": { "max-lines": 1700 },
-  "src/config/fields.ts": { "max-lines": 780 },
   "src/naplink/render.ts": { "max-lines": 650 },
-  "src/config/registry.ts": { "max-lines": 650, "max-lines-per-function": 200 },
   "src/tools/qq/send.ts": { "max-lines": 600, "max-lines-per-function": 540 },
   "src/runtime/build.ts": { "max-lines-per-function": 320 },
   "src/panel/api.ts": { "max-lines-per-function": 320 },

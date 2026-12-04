@@ -1,0 +1,175 @@
+/**
+ * 配置项清单：出站媒体、日记与状态面板。
+ *
+ * 清单本身由 `src/config/fields/core.ts` 的类型约束，
+ * 汇总顺序由 `src/config/fields/index.ts` 决定。
+ */
+
+import type { ConfigField } from "./core"
+
+export const OUTPUT_FIELDS: readonly ConfigField[] = [
+  // 出站媒体
+  {
+    path: "media.allowedDirs",
+    group: "media",
+    type: "stringList",
+    label: "额外允许的媒体目录",
+    description: "除工作目录与聊天目录外，额外放开可发送媒体的目录",
+    default: [],
+  },
+
+  // 日记
+  {
+    path: "diary.path",
+    group: "diary",
+    type: "path",
+    label: "日记目录",
+    description: "留空表示工作目录下的 diary/；相对路径按工作目录解析",
+    default: "",
+  },
+  {
+    path: "diary.enabled",
+    group: "diary",
+    type: "boolean",
+    label: "启用日记",
+    description: "把聊天流水记成 Markdown 文件",
+    default: true,
+  },
+  {
+    path: "diary.retentionDays",
+    group: "diary",
+    type: "number",
+    label: "素材保留天数",
+    description: "只清素材，不清日记成品",
+    default: 30,
+    min: 1,
+    step: 1,
+  },
+  {
+    path: "diary.summaryTime",
+    group: "diary",
+    type: "clock",
+    label: "每天几点生成日记",
+    description: "本地时间 HH:mm",
+    default: "23:30",
+  },
+  {
+    path: "diary.tickSeconds",
+    group: "diary",
+    type: "number",
+    label: "调度间隔（秒）",
+    description: "日记调度的轮询间隔",
+    default: 3600,
+    min: 0,
+    exclusiveMin: true,
+  },
+  {
+    path: "diary.push",
+    group: "diary",
+    type: "enum",
+    label: "日记推送给谁",
+    description: "owner 推给所有者，group 推回聊天，none 不推",
+    default: "owner",
+    options: ["owner", "group", "none"],
+  },
+  {
+    path: "diary.backfill",
+    group: "diary",
+    type: "boolean",
+    label: "回补历史聊天",
+    description: "用 NapCat 的历史消息回补素材",
+    default: false,
+  },
+  {
+    path: "diary.backfillMax",
+    group: "diary",
+    type: "number",
+    label: "回补最多取多少条",
+    description: "回补时最多取多少条历史消息",
+    default: 1000,
+    min: 0,
+    exclusiveMin: true,
+  },
+  {
+    path: "diary.maxLineChars",
+    group: "diary",
+    type: "number",
+    label: "单条素材字数上限",
+    description: "单条素材的最大字符数",
+    default: 200,
+    min: 0,
+    exclusiveMin: true,
+  },
+  {
+    path: "diary.maxLinesPerDay",
+    group: "diary",
+    type: "number",
+    label: "每天最多保留多少条素材",
+    description: "单个聊天单天的素材条数上限",
+    default: 2000,
+    min: 0,
+    exclusiveMin: true,
+  },
+  {
+    path: "diary.timeoutMs",
+    group: "diary",
+    type: "number",
+    label: "生成日记超时（毫秒）",
+    description: "等待模型生成日记的超时时间",
+    default: 120000,
+    min: 0,
+    exclusiveMin: true,
+  },
+
+  // 状态面板
+  {
+    path: "panel.enabled",
+    group: "panel",
+    type: "boolean",
+    label: "启用状态面板",
+    description: "面板自带 HTTP 服务，默认开启",
+    default: true,
+    hot: true,
+  },
+  {
+    path: "panel.host",
+    group: "panel",
+    type: "text",
+    label: "监听地址",
+    description: "默认只监听本机",
+    default: "127.0.0.1",
+    hot: true,
+  },
+  {
+    path: "panel.port",
+    group: "panel",
+    type: "number",
+    label: "监听端口",
+    description: "面板 HTTP 服务的端口",
+    default: 7391,
+    min: 1,
+    max: 65535,
+    step: 1,
+    hot: true,
+  },
+  {
+    path: "panel.token",
+    group: "panel",
+    type: "secret",
+    label: "访问令牌",
+    description: "留空时自动生成并写回配置文件",
+    default: "",
+    secret: true,
+    hot: true,
+  },
+  {
+    path: "panel.tokenRevoked",
+    group: "panel",
+    type: "boolean",
+    label: "吊销访问令牌",
+    description:
+      "吊销后旧令牌与已登录会话立即作废，面板不再自动补新令牌；恢复只需在配置文件里把它改回 false",
+    default: false,
+    hot: true,
+  },
+]
