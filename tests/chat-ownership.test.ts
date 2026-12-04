@@ -94,6 +94,18 @@ describe("聊天归属", () => {
     expect(owner.hasFreshIntent(group)).toBe(false)
   })
 
+  it("同一个聊天的并发认领共用一次尝试", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    // 专用实例启动时正在抢锁，这时到达的消息也会发起认领：
+    // 两次认领必须共用同一次尝试，否则后一次会被自己的锁挡在门外。
+    const first = owner.claim(group, "dedicated")
+    const second = owner.claim(group, "dedicated")
+    expect(await first).toBe(true)
+    expect(await second).toBe(true)
+    expect(owner.owns(group)).toBe(true)
+  })
+
   it("兜底实例持有后，专用实例声明意图、兜底让路，专用实例最终认领", async () => {
     const home = makeHome()
     const generic = makeOwner(home)

@@ -431,11 +431,11 @@ describe("两个 location 之间的换手", () => {
     const first = createLocation(join(home, "chats", "private-10001", "workspace"), machine)
 
     disposers.push((await plugin.setup(first.ctx)) as () => Promise<void>)
-    // 专用实例启动即认领自己的聊天。
-    await waitFor(() => existsSync(join(home, "state", "chats", "private-10001.lock")))
-
+    // 专用实例启动即认领自己的聊天，但认领是异步的：
+    // 消息可能正好落在认领完成之前，这时不能被自己的锁挡掉。
     emitPrivateMessage(10001)
     await waitFor(() => first.prompts.length === 1)
+    await waitFor(() => existsSync(join(home, "state", "chats", "private-10001.lock")))
     expect(first.prompts[0]?.sessionID).toBe("session-1")
 
     // 属主发得出去：归属闸门放行。
@@ -448,6 +448,9 @@ describe("两个 location 之间的换手", () => {
     // 第二个聊天由另一个专用实例管：它看得见第一个实例的会话，但发不出去。
     const second = createLocation(join(home, "chats", "private-10002", "workspace"), machine)
     disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
+    // 第二个专用实例同样可能在认领完成前收到消息。
+    emitPrivateMessage(10002, 2)
+    await waitFor(() => second.prompts.length === 1)
     await waitFor(() => existsSync(join(home, "state", "chats", "private-10002.lock")))
 
     const otherSend = second.executors.get("qq_send_message")
@@ -458,8 +461,6 @@ describe("两个 location 之间的换手", () => {
     expect(toolContent(refused)).toContain("不是这个聊天的属主")
 
     // 两个实例各管一个聊天，可以同时收发。
-    emitPrivateMessage(10002)
-    await waitFor(() => second.prompts.length === 1)
     expect(first.prompts).toHaveLength(1)
     expect(second.prompts).toHaveLength(1)
   })

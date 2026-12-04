@@ -47,6 +47,8 @@ interface ChatLock {
  */
 export class ChatOwnership {
   private readonly locks = new Map<string, ChatLock>()
+  /** 正在进行的认领：同一个聊天的并发认领共用一次尝试。 */
+  private readonly claiming = new Map<string, Promise<boolean>>()
   private readonly home: string
   private readonly logger: Logger
   private readonly intentTtlMs: number
@@ -151,8 +153,25 @@ export class ChatOwnership {
    *
    * 专用实例直接认领；通用实例只在聊天无人持有、也没有新鲜意图时兜底。
    * 已经在手上时返回 true；别人持有时返回 false（不抢占）。
+   *
+   * 同一个聊天的并发认领共用一次尝试：专用实例启动时正在抢锁，
+   * 这时到达的消息要等这次抢锁的结果，而不是被自己的锁挡在门外。
    */
   async claim(target: ChatTarget, role: ChatRole): Promise<boolean> {
+    const key = targetKey(target)
+    const pending = this.claiming.get(key)
+    if (pending) return pending
+    const attempt = this.acquireChat(target, role)
+    this.claiming.set(key, attempt)
+    try {
+      return await attempt
+    } finally {
+      this.claiming.delete(key)
+    }
+  }
+
+  /** 真正去抢锁：只由 {@link claim} 调用，保证同一个聊天同时只有一次尝试。 */
+  private async acquireChat(target: ChatTarget, role: ChatRole): Promise<boolean> {
     const key = targetKey(target)
     const existing = this.locks.get(key)
     if (existing) {
