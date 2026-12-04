@@ -18,25 +18,7 @@ export type PanelState = "starting" | "ready" | "unavailable" | "disabled"
  * 插件的运行时是逐步搭起来的（连接、会话、追踪、日记……），
  * 这里把已经就绪的句柄聚在一起，状态快照按需取用。
  */
-export class PanelRuntime {
-  /** 进程启动时间（毫秒）。 */
-  readonly startedAt = Date.now()
-  /** 插件版本。 */
-  version = "unknown"
-  /** 生效中的配置。 */
-  config: QQBotConfig
-  /** 机器人工作目录。 */
-  home: BotHome
-  /** 日志器。 */
-  logger: Logger
-  /** 面板对外服务状态。 */
-  panelState: PanelState = "starting"
-  /** 面板不可用的原因。 */
-  panelReason?: string
-  /** 本实例是否还持有机器级锁：面板据此说明自己是否已经不该对外服务。 */
-  lockHeld?: () => boolean
-  /** `opencode.json` 里的 agent，只读展示。 */
-  agent?: string
+export interface PanelHandles {
   /** NapCat 连接。 */
   client?: QQClient
   /** 会话管理。 */
@@ -51,10 +33,55 @@ export class PanelRuntime {
   policy?: ToolPolicy
   /** 会话行为覆盖。 */
   overrides?: ChatOverrides
+}
 
-  constructor(options: { config: QQBotConfig; home: BotHome; logger: Logger }) {
+export class PanelRuntime {
+  /** 进程启动时间（毫秒）。 */
+  readonly startedAt = Date.now()
+  /** 插件版本。 */
+  readonly version: string
+  /** 生效中的配置。 */
+  config: QQBotConfig
+  /** 机器人工作目录。 */
+  home: BotHome
+  /** 日志器。 */
+  logger: Logger
+  /** 面板对外服务状态。 */
+  panelState: PanelState = "starting"
+  /** 面板不可用的原因。 */
+  panelReason?: string
+  /** 本实例是否还持有机器级锁：面板据此说明自己是否已经不该对外服务。 */
+  readonly lockHeld: () => boolean
+  /** `opencode.json` 里的 agent，只读展示。 */
+  readonly agent?: string
+  /** 已经就绪的运行时句柄。 */
+  readonly handles: PanelHandles = {}
+
+  constructor(options: {
+    config: QQBotConfig
+    home: BotHome
+    logger: Logger
+    version: string
+    agent?: string
+    lockHeld: () => boolean
+  }) {
     this.config = options.config
     this.home = options.home
     this.logger = options.logger
+    this.version = options.version
+    this.lockHeld = options.lockHeld
+    if (options.agent) this.agent = options.agent
+  }
+
+  /**
+   * 登记已经就绪的运行时句柄。
+   *
+   * 运行时是逐步搭起来的：就绪一个登记一个，面板按需取用，
+   * 没搭好的部分就是 undefined，不会读到半成品。
+   *
+   * @param handles 这一轮就绪的句柄。
+   */
+  attach(handles: PanelHandles): void {
+    Object.assign(this.handles, handles)
   }
 }

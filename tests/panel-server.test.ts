@@ -65,7 +65,13 @@ async function createController(
   await ownStore.write(content)
   const own = new ConfigController({ store: ownStore, logger })
   const loaded = await own.load()
-  runtime = new PanelRuntime({ config: loaded, home: { directory: root }, logger })
+  runtime = new PanelRuntime({
+    config: loaded,
+    home: { directory: root },
+    logger,
+    version: "test",
+    lockHeld: () => false,
+  })
   return { controller: own, path }
 }
 
@@ -85,7 +91,13 @@ beforeEach(async () => {
   })
   controller = new ConfigController({ store, logger })
   const config = await controller.load()
-  runtime = new PanelRuntime({ config, home: { directory: root }, logger })
+  runtime = new PanelRuntime({
+    config,
+    home: { directory: root },
+    logger,
+    version: "test",
+    lockHeld: () => false,
+  })
 })
 
 afterEach(async () => {

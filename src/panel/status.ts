@@ -143,10 +143,10 @@ interface SessionRow {
 export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapshot> {
   const config = runtime.config
   const sessions = await collectSessions(runtime)
-  const policy = await runtime.policy?.current()
-  const diary = runtime.diary
+  const policy = await runtime.handles.policy?.current()
+  const diary = runtime.handles.diary
   // 按聊天指定的配置档写在会话覆盖里。
-  const overrideFile = await runtime.overrides?.current()
+  const overrideFile = await runtime.handles.overrides?.current()
   const chatProfiles: Record<string, string> = {}
   for (const [key, override] of Object.entries(overrideFile?.chats ?? {})) {
     if (override.profile) chatProfiles[key] = override.profile
@@ -176,16 +176,16 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
       },
     },
     connection: {
-      connected: runtime.client?.connected ?? false,
-      ...(runtime.client?.selfId ? { selfId: runtime.client.selfId } : {}),
-      reconnects: runtime.client?.reconnects ?? 0,
-      ...(runtime.client?.lastReconnectAt
-        ? { lastReconnectAt: runtime.client.lastReconnectAt }
+      connected: runtime.handles.client?.connected ?? false,
+      ...(runtime.handles.client?.selfId ? { selfId: runtime.handles.client.selfId } : {}),
+      reconnects: runtime.handles.client?.reconnects ?? 0,
+      ...(runtime.handles.client?.lastReconnectAt
+        ? { lastReconnectAt: runtime.handles.client.lastReconnectAt }
         : {}),
     },
     sessions,
-    rateLimit: runtime.limiter?.snapshot() ?? [],
-    traces: runtime.tracer?.spans().slice(-50) ?? [],
+    rateLimit: runtime.handles.limiter?.snapshot() ?? [],
+    traces: runtime.handles.tracer?.spans().slice(-50) ?? [],
     diary: {
       enabled: config.diary.enabled,
       summaryTime: config.diary.summaryTime,
@@ -204,12 +204,12 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
 
 /** 会话表：会话状态加上会话覆盖里的唤醒方式。 */
 async function collectSessions(runtime: PanelRuntime): Promise<SessionRow[]> {
-  const manager = runtime.manager
+  const manager = runtime.handles.manager
   if (!manager) return []
   const items = manager.snapshot()
   const result: SessionRow[] = []
   for (const item of items) {
-    const override = await runtime.overrides?.for(item.target)
+    const override = await runtime.handles.overrides?.for(item.target)
     result.push({
       target: targetKey(item.target),
       ...(item.sessionID ? { sessionID: item.sessionID } : {}),

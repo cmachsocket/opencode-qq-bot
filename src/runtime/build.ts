@@ -128,7 +128,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
   // 每个实例一条 NapCat 连接：入站消息各自收到一份，按聊天归属过滤。
   const client = new QQClient(config.napcat, logger)
   options.setActiveClient(client)
-  panelRuntime.client = client
+  panelRuntime.attach({ client })
   // 每个聊天各自的工作目录：会话与入站媒体都按聊天隔离，出站白名单也按角色收窄。
   const workspaces = new ChatWorkspaces(home.directory, logger, config.media.allowedDirs)
   await workspaces.cleanup()
@@ -162,7 +162,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
   })
   // 出站限流：模型驱动的发送与插件自己发的消息共用一个限流器。
   const limiter = new SendRateLimiter(config.rateLimit)
-  panelRuntime.limiter = limiter
+  panelRuntime.attach({ limiter })
   // 出站敏感信息拦截：环境变量里的凭证与 NapCat 令牌都当作已知凭证。
   const sensitive = new SensitiveChecker({
     enabled: config.sensitive.enabled,
@@ -182,7 +182,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
     await seedContent(profilesPath, toolPolicyExampleJson(), logger)
   }
   const policy = new ToolPolicy(profilesPath, logger)
-  panelRuntime.policy = policy
+  panelRuntime.attach({ policy })
   // 会话行为覆盖：按聊天决定怎么唤醒、要不要主动说话。
   // 不复制随包示例：覆盖的对象就是准入放行的聊天，
   // 机器人不替用户凭空造一份默认配置，文件没有就不动。
@@ -191,7 +191,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
     home: home.directory,
     allowedPaths: config.soul.allowedPaths,
   })
-  panelRuntime.overrides = overrides
+  panelRuntime.attach({ overrides })
   // 调用链追踪：一条入站消息拿一个 trace_id，事后能把这轮串起来。
   // 追踪文件与日志放在一起，容量与保留天数都有上限。
   const tracer = config.trace.enabled
@@ -203,7 +203,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
       })
     : undefined
   await tracer?.prune()
-  panelRuntime.tracer = tracer
+  panelRuntime.attach({ tracer })
   const manager = new SessionManager(
     ctx,
     config,
@@ -223,7 +223,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
     (target) => ownership.owns(target),
   )
   cleanup.add("停止会话管理", () => manager.dispose(), CleanupOrder.manager)
-  panelRuntime.manager = manager
+  panelRuntime.attach({ manager })
   cleanup.add("落盘会话状态", () => manager.flush(), CleanupOrder.persist)
   // 这一代的会话管理器：重启交接要靠它导出在途状态。
   options.setCurrentManager(manager)
@@ -332,7 +332,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
     ownsChat: (target: ChatTarget) => ownership.owns(target),
   })
   cleanup.add("停止日记调度", () => diaryScheduler.dispose(), CleanupOrder.events)
-  panelRuntime.diary = diaryScheduler
+  panelRuntime.attach({ diary: diaryScheduler })
   // 命令表：管理命令 + 表情标注 + 日记，QQ 私聊与 TUI 共用同一套实现。
   const commands = [
     ...COMMANDS,

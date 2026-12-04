@@ -43,12 +43,20 @@ beforeEach(async () => {
   })
   controller = new ConfigController({ store, logger })
   const config = await controller.load()
-  runtime = new PanelRuntime({ config, home: { directory: root }, logger })
-  // 运行时句柄：面板保存后要靠它确认新配置已经热加载。
-  runtime.overrides = new ChatOverrides(join(root, "config", "chat-overrides.json"), logger, {
-    home: root,
+  runtime = new PanelRuntime({
+    config,
+    home: { directory: root },
+    logger,
+    version: "test",
+    lockHeld: () => false,
   })
-  runtime.policy = new ToolPolicy(join(root, "config", "tool-profiles.json"), logger)
+  // 运行时句柄：面板保存后要靠它确认新配置已经热加载。
+  runtime.attach({
+    overrides: new ChatOverrides(join(root, "config", "chat-overrides.json"), logger, {
+      home: root,
+    }),
+    policy: new ToolPolicy(join(root, "config", "tool-profiles.json"), logger),
+  })
   // 会话覆盖只对放行的聊天可写：默认放行这两个聊天，其余测试另说。
   setAccess([100], [200])
   app = createPanelApp({
@@ -167,7 +175,7 @@ describe("会话覆盖", () => {
     await put("/api/chat-overrides", {
       chats: { "private:200": { "proactive.enabled": true } },
     })
-    const live = await runtime.overrides?.current()
+    const live = await runtime.handles.overrides?.current()
     expect(live?.chats["private:200"]?.["proactive.enabled"]).toBe(true)
   })
 
@@ -447,7 +455,7 @@ describe("工具档案", () => {
     await put("/api/tool-profiles", {
       profiles: { readonly: { allow: ["read"], deny: [] } },
     })
-    const live = await runtime.policy?.current()
+    const live = await runtime.handles.policy?.current()
     expect(live?.profiles.readonly?.allow).toEqual(["read"])
   })
 
@@ -474,7 +482,7 @@ describe("工具档案", () => {
 
   it("运行时还没接好时也能写入配置档", async () => {
     // 档名直接读工具配置文件确认：面板比运行时先监听，不能因为还没接好就拒绝写入。
-    runtime.policy = undefined
+    runtime.attach({ policy: undefined })
     const response = await put("/api/chat-overrides", {
       chats: { "group:100": { profile: "readonly" } },
     })
@@ -482,7 +490,7 @@ describe("工具档案", () => {
   })
 
   it("配置档不存在时一律拒绝写入", async () => {
-    runtime.policy = undefined
+    runtime.attach({ policy: undefined })
     const response = await put("/api/chat-overrides", {
       chats: { "group:100": { profile: "没有这一档" } },
     })

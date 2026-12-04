@@ -6,6 +6,7 @@ import { backupFile, DIR_MODE, writeJsonAtomic } from "../fs/atomic"
 import { knownSecrets } from "../known-secrets"
 import type { Logger } from "../logger"
 import {
+  CHAT_OVERRIDE_FIELDS,
   parseChatOverrides,
   resolveChatOverridesPath,
   type ChatOverride,
@@ -74,23 +75,6 @@ export interface ChatOverridesView extends DocumentView {
   /** 当前准入放行的聊天。 */
   admitted: AdmittedChats
 }
-
-/** 会话覆盖里允许出现的字段；与 `ChatOverride` 一一对应。 */
-const CHAT_OVERRIDE_FIELDS = [
-  "wake",
-  "wake.prefixes",
-  "wake.ignorePrefixes",
-  "proactive.enabled",
-  "proactive.startProbability",
-  "diary.enabled",
-  "collect.privateMs",
-  "collect.groupMs",
-  "agent",
-  "model",
-  "soulPath",
-  "soulName",
-  "profile",
-] as const
 
 /** 配置档名字的约束：不为空、不含空格与控制字符、最长 64 个字符。 */
 const PROFILE_NAME = /^[^\s\p{C}]{1,64}$/u
@@ -461,9 +445,9 @@ export async function saveChatOverrides(
 
     const document = await readChatOverrides(runtime)
     const expected = parseChatOverrides(next, () => undefined, soulParseOptions(runtime))
-    const live = await runtime.overrides?.current()
+    const live = await runtime.handles.overrides?.current()
     const applied = live ? JSON.stringify(live.chats) === JSON.stringify(expected.chats) : false
-    const restartRequired = runtime.overrides ? !applied : true
+    const restartRequired = runtime.handles.overrides ? !applied : true
     const note = restartRequired
       ? "已保存，但运行时没有热加载这条配置，需要重启机器人才能生效。"
       : "已保存，会话覆盖会在下一条消息到达时生效，无需重启。"
@@ -636,9 +620,9 @@ export async function saveToolProfiles(
 
     const document = await readToolProfiles(runtime)
     const expected = parseToolPolicy(next, () => undefined)
-    const live = await runtime.policy?.current()
+    const live = await runtime.handles.policy?.current()
     const applied = live ? JSON.stringify(live) === JSON.stringify(expected) : false
-    const restartRequired = runtime.policy ? !applied : true
+    const restartRequired = runtime.handles.policy ? !applied : true
     const note = restartRequired
       ? "已保存，但运行时没有热加载这条配置，需要重启机器人才能生效。"
       : "已保存，工具配置会在下一次工具调用前生效，无需重启。"

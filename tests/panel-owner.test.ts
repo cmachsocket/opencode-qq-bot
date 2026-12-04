@@ -60,7 +60,13 @@ beforeEach(async () => {
   })
   controller = new ConfigController({ store, logger })
   const config = await controller.load()
-  runtime = new PanelRuntime({ config, home: { directory: root }, logger })
+  runtime = new PanelRuntime({
+    config,
+    home: { directory: root },
+    logger,
+    version: "test",
+    lockHeld: () => false,
+  })
   owner = createPanelOwner()
 })
 

@@ -144,10 +144,14 @@ const initializer = {
     })
     // 状态面板：默认开启，自带 HTTP 服务，只监听本机。
     // 面板端口是全局唯一的，面板归进程所有：只有持有机器级锁的实例对外服务。
-    const panelRuntime = new PanelRuntime({ config, home, logger })
-    panelRuntime.version = version
-    panelRuntime.agent = config.agent
-    panelRuntime.lockHeld = () => serviceLock.held
+    const panelRuntime = new PanelRuntime({
+      config,
+      home,
+      logger,
+      version,
+      ...(config.agent ? { agent: config.agent } : {}),
+      lockHeld: () => serviceLock.held,
+    })
 
     // 卸载步骤随资源一起登记：初始化还没结束时新实例就会来要清理函数，
     // 那时 dispose 必须已经可用，否则两份实例并存，谁的工具生效全看谁后注册。
