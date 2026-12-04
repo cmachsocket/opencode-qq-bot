@@ -1,47 +1,28 @@
 import { Plugin } from "@opencode/plugin"
 import { delay } from "./async"
 import { targetKey } from "./chat"
-import { Cleanup, CleanupOrder } from "./cleanup"
-import { serviceLockPath } from "./file-lock"
-import {
-  claimInstance,
-  notifyLockReleased,
-  onLockReleased,
-  panelOwner,
-  registerInstance,
-} from "./instance"
+import { CleanupOrder } from "./cleanup"
+import { claimInstance, notifyLockReleased, panelOwner, type PluginInstance } from "./instance"
 import { KeepAlive } from "./keepalive"
-import { closeLogger, flushLogger, setLogLevel } from "./logger"
-import { QQClient } from "./naplink/client"
+import { setLogLevel, type Logger } from "./logger"
 import { knownSecrets } from "./known-secrets"
 import { PanelRuntime } from "./panel/runtime"
-import { createModelProvider } from "./panel/models"
-import { PanelStoppedError } from "./panel/server"
-import { createToolNameProvider } from "./panel/tools"
 import { RestartableSetup, type SetupGeneration } from "./restartable"
 import { redactUrl } from "./sensitive"
-import { SessionManager } from "./session/manager"
 import { bootstrapRuntime } from "./runtime/bootstrap"
-import { buildRuntime } from "./runtime/build"
-import { startClaimTimer } from "./runtime/claim"
 import { claimDedicatedChat } from "./runtime/chat-claim"
 import { ChatOwnership, type ChatRole } from "./runtime/chat-ownership"
 import type { PluginCarry } from "./runtime/carry"
 import { ServiceLock } from "./runtime/service-lock"
-import { RuntimeStart } from "./runtime/start"
+import { registerCleanupSteps } from "./runtime/plugin-cleanup"
+import { createEnsurePanel } from "./runtime/plugin-panel"
+import {
+  CLAIM_RETRY_MS,
+  createRuntimeStart,
+  registerServiceClaimTimer,
+} from "./runtime/plugin-runtime"
+import { type InstanceState } from "./runtime/instance-state"
 import { chatTargetForWorkspace } from "./workspace"
-
-/** 机器人连接被别的实例占用时，多久重试一次接管。 */
-const CLAIM_RETRY_MS = 30_000
-
-/**
- * 面板端口被占用时的重试次数与间隔（毫秒）。
- *
- * 手机这类设备上进程会冻结上百秒，重试窗口要盖得住这种停顿，
- * 否则刚让出的端口还没被释放就被判定成"面板起不来"。
- */
-const PANEL_RETRY_TIMES = 120
-const PANEL_RETRY_INTERVAL_MS = 2_000
 
 /**
  * 已知凭证明文：日志逐行打码与出站拦截都靠它。
@@ -50,6 +31,26 @@ const PANEL_RETRY_INTERVAL_MS = 2_000
  * 否则它会原样落进日志文件。面板令牌同样算进来：它能进日志文件就等于面板失守。
  */
 export { knownSecrets }
+
+/**
+ * 接管同目录的旧实例：先把它卸载干净。
+ *
+ * 旧实例的清理可能卡在在途投递上，最多等一会儿：
+ * 它释放机器级锁之后我们才能接管，等不到就按没抢到锁处理，稍后重试。
+ */
+async function disposePreviousInstance(
+  previous: PluginInstance | undefined,
+  logger: Logger,
+): Promise<void> {
+  if (!previous?.dispose) return
+  logger.info("接管已有的插件实例并卸载它", previous.label)
+  await Promise.race([
+    previous.dispose().catch((error: unknown) => {
+      logger.error("卸载旧插件实例失败", error)
+    }),
+    delay(CLAIM_RETRY_MS),
+  ])
+}
 
 /**
  * 跑一遍插件初始化。
@@ -98,16 +99,8 @@ const initializer = {
       `${ctx.location.directory}\n${redactUrl(config.napcat.url)}`,
     )
 
-    // 卸载标记：初始化途中被接管时立刻置位，让后面的初始化步骤自己停下。
-    let disposed = false
-    // 失败后的冷却：运行时搭不起来时别再立刻重试，否则会原地打转。
-    let retryNotBefore = 0
-    // 主动说话的定时器：初始化没走到那一步时也是 undefined。
-    let proactiveTimer: ReturnType<typeof setInterval> | undefined
-    // 这一代的会话管理器：运行时搭起来之后才有，重启交接靠它导出在途状态。
-    let currentManager: SessionManager | undefined
-    // 这个实例自己的连接：每个实例一条 NapCat 连接，互不干扰。
-    let activeClient: QQClient | undefined
+    // 这一代的共享状态：卸载标记、冷却时间、在途状态与定时器都放这里。
+    const state: InstanceState = { disposed: false, retryNotBefore: 0 }
     // 实例登记：持锁者卸载时据此判断进程里还有没有别人。
     const instanceToken = {}
 
@@ -119,7 +112,7 @@ const initializer = {
         // 聊天锁易主：这个聊天不再由本实例处理。
         logger.warn(`已让出聊天：${targetKey(target)}`)
         // 这一轮可能还在上游跑：先把在途状态存下来，接手方才接得住。
-        void currentManager?.handoverChat(target).catch((error: unknown) => {
+        void state.currentManager?.handoverChat(target).catch((error: unknown) => {
           logger.warn(`保存让出聊天的在途状态失败：${targetKey(target)}`, error)
         })
       },
@@ -134,10 +127,10 @@ const initializer = {
       logger,
       // 面板归持锁者：锁放掉时面板也得让出去。
       releasePanel: () => panel.release(instanceToken),
-      canStart: () => !disposed,
+      canStart: () => !state.disposed,
       onLockGone: (reason) => {
         // 锁真的易主：冷却一个周期，别原地重试打转。
-        if (reason === "compromised") retryNotBefore = Date.now()
+        if (reason === "compromised") state.retryNotBefore = Date.now()
         // 锁空出来了：同进程里的其它实例可以立刻来接手面板。
         notifyLockReleased()
       },
@@ -153,83 +146,19 @@ const initializer = {
       lockHeld: () => serviceLock.held,
     })
 
-    // 卸载步骤随资源一起登记：初始化还没结束时新实例就会来要清理函数，
-    // 那时 dispose 必须已经可用，否则两份实例并存，谁的工具生效全看谁后注册。
-    const cleanup = new Cleanup()
-    const unregisterInstance = registerInstance(instanceToken)
-    cleanup.add("注销实例登记", () => unregisterInstance(), CleanupOrder.lease)
-    cleanup.add(
-      "断开 NapCat",
-      () => {
-        const client = activeClient
-        activeClient = undefined
-        client?.dispose()
-      },
-      CleanupOrder.napcat,
-    )
-    // 交出持有的聊天锁：别人才能接管这些聊天。
-    cleanup.add("释放聊天锁", () => ownership.releaseAll(), CleanupOrder.lock)
-    let disposeStarted = false
-    const dispose = async () => {
-      if (disposeStarted) return
-      disposeStarted = true
-      // 先让初始化停下：它会检查 disposed，不再注册工具、不再抢锁。
-      disposed = true
-      await cleanup.run(logger)
-    }
-    lease.setDispose(dispose)
-    // 面板归进程所有：只有当前提供面板的持有者才能把它关掉。
-    cleanup.add(
-      "停止状态面板",
-      async () => {
-        await panel.release(instanceToken)
-      },
-      CleanupOrder.panel,
-    )
-    cleanup.add("停止配置监听", () => controller.stop(), CleanupOrder.panel)
-    cleanup.add(
-      "取消配置订阅",
-      () => {
-        unsubscribeLevel()
-      },
-      CleanupOrder.panel,
-    )
-    cleanup.add(
-      "记录卸载日志",
-      () =>
-        logger.info(
-          "插件已卸载",
-          "若是被 OpenCode 卸载（长时间没有会话活动），可在 opencode.json 里设置 experimental.location_idle_timeout: false",
-        ),
-      CleanupOrder.logs,
-    )
-    cleanup.add("冲刷日志", () => flushLogger(logger), CleanupOrder.logs)
-    cleanup.add("关闭日志器", () => closeLogger(logger), CleanupOrder.logs)
-    cleanup.add(
-      "释放面板服务锁",
-      async () => {
-        try {
-          await serviceLock.releaseLock()
-        } finally {
-          // 锁空出来了：同进程里的其它实例可以立刻来接手面板。
-          notifyLockReleased()
-        }
-      },
-      CleanupOrder.lock,
-    )
-    cleanup.add("释放实例租约", () => lease.release(), CleanupOrder.lease)
+    const { cleanup, dispose } = registerCleanupSteps({
+      logger,
+      state,
+      ownership,
+      panel,
+      instanceToken,
+      unsubscribeLevel,
+      controller,
+      serviceLock,
+      lease,
+    })
 
-    if (previous?.dispose) {
-      logger.info("接管已有的插件实例并卸载它", previous.label)
-      // 旧实例的清理可能卡在在途投递上，最多等一会儿：
-      // 它释放机器级锁之后我们才能接管，等不到就按没抢到锁处理，稍后重试。
-      await Promise.race([
-        previous.dispose().catch((error: unknown) => {
-          logger.error("卸载旧插件实例失败", error)
-        }),
-        delay(CLAIM_RETRY_MS),
-      ])
-    }
+    await disposePreviousInstance(previous, logger)
 
     // 保活心跳先起来：等面板的实例也得活着，持有者退出后才能接管。
     // OpenCode 按 location 统计会话活动，空闲太久会把插件卸载掉。
@@ -237,102 +166,37 @@ const initializer = {
     cleanup.add("停止保活心跳", () => keepAlive.dispose(), CleanupOrder.keepAlive)
     keepAlive.start()
 
-    /**
-     * 让面板跟着机器级锁走：拿到锁的实例对外服务面板。
-     *
-     * 面板的启动不阻塞接管：端口被占着就记状态，稍后重试，
-     * 消息消费不受影响。面板是进程级的，端口只有一个归属。
-     */
-    const ensurePanel = async (): Promise<void> => {
-      if (disposed) return
-      panelRuntime.panelState = "starting"
-      try {
-        await panel.ensure(
-          {
-            controller,
-            runtime: panelRuntime,
-            models: createModelProvider(ctx.model),
-            tools: createToolNameProvider(ctx.tool),
-            logger,
-            ...(carry?.panel ? { auth: carry.panel } : {}),
-            ...(restart ? { onRestart: restart } : {}),
-            // 端口被占用时多等一会儿：手机这类设备上进程会冻结上百秒。
-            retry: { times: PANEL_RETRY_TIMES, intervalMs: PANEL_RETRY_INTERVAL_MS },
-          },
-          instanceToken,
-        )
-        logger.info("本实例提供状态面板", `面板服务锁：${serviceLockPath()}`)
-      } catch (error) {
-        // 交接中让位是正常的：下一任持有者会接手面板。
-        if (error instanceof PanelStoppedError) return
-        logger.error("启动状态面板失败", error)
-      }
-    }
+    const ensurePanel = createEnsurePanel({
+      ctx,
+      controller,
+      panelRuntime,
+      panel,
+      instanceToken,
+      logger,
+      state,
+      ...(carry ? { carry } : {}),
+      ...(restart ? { restart } : {}),
+    })
 
-    // 运行时只在拿到锁之后才搭：工具、钩子、NapCat 连接都归持有者。
-    // 启动状态由 RuntimeStart 统一保管：全部步骤成功才算启动完成。
-    const runtimeStart = new RuntimeStart({
-      // 卸载已经开始就不再搭运行时：这时注册会覆盖接管方的工具。
-      canStart: () => !disposed,
-      setup: async () => {
-        // 被接管或卸载后立刻停下：继续搭运行时会和接管方抢机器人连接。
-        if (disposed) return
-        await buildRuntime({
-          ctx,
-          config,
-          logger,
-          home,
-          controller,
-          cleanup,
-          ownership,
-          chatRole,
-          lease,
-          panelRuntime,
-          ...(carry ? { carry } : {}),
-          canContinue: () => !disposed,
-          setActiveClient: (client) => {
-            activeClient = client
-          },
-          setCurrentManager: (manager) => {
-            currentManager = manager
-          },
-          setProactiveTimer: (timer) => {
-            proactiveTimer = timer
-          },
-        })
-      },
-      // 初始化失败还占着服务锁的话，面板就没人服务了；先把锁放掉再往上抛。
-      onFailure: async () => {
-        // 运行时搭不起来：冷却一个周期，别原地重试打转。
-        retryNotBefore = Date.now() + CLAIM_RETRY_MS
-        await serviceLock.release()
-      },
+    const runtimeStart = createRuntimeStart({
+      ctx,
+      config,
+      logger,
+      home,
+      controller,
+      cleanup,
+      ownership,
+      chatRole,
+      lease,
+      panelRuntime,
+      state,
+      serviceLock,
+      ...(carry ? { carry } : {}),
     })
     const setupRuntime = (): Promise<void> => runtimeStart.run()
 
     // 面板服务锁：整机只有一个实例对外服务 7391 面板。
-    // 先装定时器再抢锁：首次抢锁失败时要保证后面还有重试。
-    const claimTimer = startClaimTimer({
-      intervalMs: CLAIM_RETRY_MS,
-      shouldTry: () => !serviceLock.held && Date.now() >= retryNotBefore,
-      claim: () => serviceLock.claim(),
-      onClaimed: async () => {
-        // 面板跟着服务锁走：拿到锁的实例对外服务面板。
-        void ensurePanel()
-      },
-      onError: (error: unknown) => logger.error("接管面板服务锁失败", error),
-    })
-    // 锁空出来时同进程里的其它实例立刻去抢：不用等 30 秒一轮的轮询。
-    const unsubscribeLockReleased = onLockReleased(() => claimTimer.wake())
-    cleanup.add(
-      "停止接管重试定时器",
-      () => {
-        claimTimer.stop()
-        unsubscribeLockReleased()
-        if (proactiveTimer) clearInterval(proactiveTimer)
-      },
-      CleanupOrder.events,
-    )
+    registerServiceClaimTimer({ logger, serviceLock, state, ensurePanel, cleanup })
 
     // 每个实例都自己搭运行时、自己连 NapCat：消息按聊天归属过滤，
     // 不再靠整机锁决定谁能消费消息。
@@ -346,8 +210,8 @@ const initializer = {
       claimDedicatedChat(dedicatedTarget, {
         logger,
         ownership,
-        manager: () => currentManager,
-        canContinue: () => !disposed,
+        manager: () => state.currentManager,
+        canContinue: () => !state.disposed,
         cleanup,
       })
     }
@@ -362,7 +226,7 @@ const initializer = {
     }
 
     // 被接管或卸载的实例不算加载成功：它已经交棒给别的实例了。
-    if (!disposed) {
+    if (!state.disposed) {
       logger.info("插件已加载", {
         allowGroups: config.access.allow.groups,
         allowUsers: config.access.allow.users,
@@ -378,9 +242,9 @@ const initializer = {
       carry: carryOut,
       // 面板重启时把在途状态交给下一代：卸载会清掉这些状态。
       handover: async () => {
-        if (!currentManager) return
+        if (!state.currentManager) return
         try {
-          const states = await currentManager.exportHandover()
+          const states = await state.currentManager.exportHandover()
           if (states.length > 0) carryOut.handover = states
         } catch (error) {
           logger.warn("导出在途状态失败，重启后这批消息要重新排队", error)

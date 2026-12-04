@@ -45,10 +45,6 @@ const sizeLimits = {
 const legacySizeLimits = {
   "src/session/manager.ts": { "max-lines": 1700 },
   "src/tools/qq/send.ts": { "max-lines": 600, "max-lines-per-function": 540 },
-  "src/runtime/build.ts": { "max-lines-per-function": 320 },
-  "src/index.ts": { "max-lines-per-function": 270 },
-  "src/runtime/message-router.ts": { "max-lines-per-function": 210 },
-  "src/runtime/local.ts": { "max-lines-per-function": 200 },
 }
 
 /** 把上限数字补成 eslint 的完整规则写法。 */
