@@ -3,7 +3,7 @@
 审计对象：`src/` 全量（2026-12 的架构维度审计，不涉及正确性判断）。
 正确性维度另有 [`session-audit.md`](session-audit.md)，两份结论互补，不冲突。
 
-状态：**六个阶段全部实施完毕**，验收通过。
+状态：**六个阶段全部实施完毕**，验收通过；随后又做了一轮「清空体积豁免名单」。
 
 ## 进度
 
@@ -15,13 +15,14 @@
 | 四：拆 `src/tools/qq.ts`          | ✅   | 1446 → `src/tools/qq/` 目录（7 个文件），工具名与注册选项收口                                   |
 | 五：拆 `src/index.ts`             | ✅   | 1254 → 413 行；新增 `runtime/{bootstrap,service-lock,chat-claim,build,message-router,carry}.ts` |
 | 六：边界收紧                      | ✅   | `PanelRuntime` 一次性注入、`src/overrides/` 拆成 core/decision、eslint 补体积护栏               |
+| 七：清空体积豁免名单              | 🔄   | 11 个历史大文件与 8 处巨型函数逐个拆开，豁免名单只剩 `src/session/manager.ts`                  |
 
 ## 结果
 
 | 指标                     | 重构前              | 重构后                                             |
 | ------------------------ | ------------------- | -------------------------------------------------- |
-| `src/index.ts`           | 1254 行             | 413 行                                             |
-| `src/session/manager.ts` | 3067 行             | 2271 行                                            |
+| `src/index.ts`           | 1254 行             | 276 行                                             |
+| `src/session/manager.ts` | 3067 行             | 2268 行                                            |
 | `src/tools/qq.ts`        | 1577 行             | 拆成 7 个文件（合计约 1470 行）                    |
 | `src/overrides.ts`       | 535 行              | 拆成 `overrides/core.ts` + `overrides/decision.ts` |
 | 单文件上限               | 无护栏              | 500 行（历史大文件单独钉住）                       |
@@ -31,6 +32,26 @@
 
 `eslint.config.js` 里的 `legacySizeLimits` 是棘轮：历史大文件与巨型函数按现状钉住，
 拆一个降一个，不给它们继续长大的余地。
+
+## 第二轮：清空体积豁免名单
+
+第一轮只把新代码挡住，历史大文件原样留着。这一轮逐个拆开，拆完一个就把豁免条目删掉：
+
+| 文件                      | 原状                              | 拆法                                             |
+| ------------------------- | --------------------------------- | ------------------------------------------------ |
+| `src/config/fields.ts`    | 819 行                            | 拆成 `config/fields/` 目录（core/basics/messaging/runtime/output） |
+| `src/config/registry.ts`  | 740 行 + `leafSchema` 188 行      | 拆成 `config/registry/` 目录（10 个文件），`leafSchema` 按类型拆成 10 个小函数 |
+| `src/naplink/render.ts`   | 795 行                            | 拆成 `naplink/render/` 目录（7 个文件），共享片段单独成模块以断开 forward↔message 的环 |
+| `src/panel/documents.ts`  | 656 行 + `saveToolProfiles` 152 行 | 拆成 `panel/documents/` 目录；面板路由另拆 `panel/routes/` |
+| `src/panel/api.ts`        | `createPanelApp` 302 行           | 路由与中间件各自成文件，入口只剩装配              |
+| `src/index.ts`            | `initialize` 254 行              | 清理链、面板启动、服务锁重试各自成文件            |
+| `src/runtime/build.ts`    | `buildRuntime` 313 行            | 核心服务、会话、表情日记、本地注册、主动说话各自成文件，剩下的是编排 |
+| `src/runtime/local.ts`    | `registerLocal` 185 行           | 上下文钩子搬进 `runtime/context-hook.ts`          |
+| `src/runtime/message-router.ts` | `createMessageRouter` 199 行 | 入站消息处理搬进 `runtime/inbound.ts`             |
+| `src/tools/qq/send.ts`    | 575 行 + `registerSendTools` 517 行 | 拆成 `tools/qq/send/` 目录（9 个文件），共用的发送动作收在 `helpers.ts` |
+
+拆分过程中发现并修掉三处回归：媒体清理定时器在搬移时丢失、`注销工具` 卸载步骤被登记两次、
+`停止接管重试定时器` 卸载步骤漏登记。三处都以「原文件的卸载步骤清单」逐条比对为准。
 
 ## 结论
 
@@ -259,12 +280,12 @@ bun run format      # prettier --write .
   以 `tests/runtime-handover.test.ts` 与 `tests/handover-storage.test.ts` 为准。
 - 阶段四改了工具注册顺序（按族分批注册），功能等价；
   清单自校验与测试断言都是集合比较，顺序变化不影响。
-- **体积护栏目前只挡住了新代码**：11 个历史文件与 8 处历史巨型函数仍在
-  `legacySizeLimits` 名单里（`src/session/manager.ts` 1659 行、
-  `src/tools/qq/send.ts` 的 `registerSendTools` 520 行、
-  `src/runtime/build.ts` 的 `buildRuntime` 306 行、`src/panel/api.ts` 的
-  `createPanelApp` 302 行、`src/index.ts` 的 `initialize` 254 行等）。
-  这些是下一轮的目标：拆一个降一个。
-- `SessionManager` 仍是 2271 行的门面类，内部 14 个职责簇只搬走了存储 schema、
-  交接与查找三块。真正的拆分（`SessionStore` / `ChatQueue` / `TurnTracker`）
+- **体积护栏只挡住了新代码**：历史大文件与巨型函数按现状钉在
+  `legacySizeLimits` 名单里，拆一个降一个。现在名单里只剩
+  `src/session/manager.ts`（1666 行），它仍是 2271 行门面类里的主体，
+  内部 14 个职责簇只搬走了存储 schema、交接与查找三块。
+  真正的拆分（`SessionStore` / `ChatQueue` / `TurnTracker`）
   需要动 37 个 public 方法的调用链，本轮没做。
+- 这一轮的搬移都是等价变形，行为不变；但搬得越多，越要靠
+  「原文件的卸载步骤清单」这类可比对的清单兜底，
+  不能只看测试是否全绿。

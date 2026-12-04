@@ -418,7 +418,7 @@ export async function sendFileMessage(
 | 18  | 日记素材是群友可控文本：`<chat>` 开闭标签都会被净化，且生成会话不带任何工具                       | `src/model-view.ts`、`src/diary/summary.ts`、`src/index.ts`                                                             | `tests/diary.test.ts`                             |
 | 19  | 日记只读写调用所在的那个聊天；不同聊天各有各的生成会话与存储键，不串上下文                        | `src/diary/scope.ts`、`src/diary/summary.ts`、`src/tools/qq/diary.ts`、`src/diary/scheduler.ts`、`src/diary/command.ts` | `tests/tools.test.ts`、`tests/diary.test.ts`      |
 | 20  | 日记与素材只落在 `diary.path` 指定的目录里；日期必须合法，realpath 越界（含软链接）拒绝           | `src/diary/store.ts`、`src/diary/collector.ts`、`src/diary/paths.ts`                                                    | `tests/diary.test.ts`                             |
-| 21  | 发送文件只允许白名单目录内的普通文件，软链接越界同样拒绝；member 只能取媒体目录                   | `src/media-path.ts`、`src/tools/qq/send.ts`                                                                             | `tests/media-path.test.ts`、`tests/tools.test.ts` |
+| 21  | 发送文件只允许白名单目录内的普通文件，软链接越界同样拒绝；member 只能取媒体目录                   | `src/media-path.ts`、`src/tools/qq/send/`                                                                             | `tests/media-path.test.ts`、`tests/tools.test.ts` |
 | 22  | 日记推送前必须扫描文件正文，命中敏感信息时整条推送都不发                                          | `src/diary/scheduler.ts`、`src/diary/command.ts`                                                                        | `tests/diary.test.ts`                             |
 
 配套约束：
