@@ -22,9 +22,11 @@ afterEach(() => {
 })
 
 describe("file lock", () => {
-  it("keeps one service lock path for the whole machine", () => {
-    expect(serviceLockPath().endsWith("opencode-qq-bot.lock")).toBe(true)
-    expect(serviceLockPath()).toBe(serviceLockPath())
+  it("keeps one service lock path per user", () => {
+    const path = serviceLockPath()
+    expect(path.includes("opencode-qq-bot-")).toBe(true)
+    expect(path.endsWith(".lock")).toBe(true)
+    expect(serviceLockPath()).toBe(path)
   })
 
   it("lets only one holder take the same lock", async () => {

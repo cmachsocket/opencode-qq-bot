@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises"
-import { join, sep } from "node:path"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { type ChatTarget, parseTargetKey, targetKey } from "./chat"
 import type { Logger } from "./logger"
 import { OutboundMedia } from "./media-path"
@@ -30,12 +30,17 @@ export function chatWorkspace(home: string, target: ChatTarget): ChatWorkspace {
  * 专用实例靠它认领自己的聊天，通用实例只做兜底认领。
  */
 export function chatTargetForWorkspace(home: string, directory: string): ChatTarget | undefined {
-  const prefix = join(home, "chats") + sep
-  if (!directory.startsWith(prefix)) return undefined
-  const rest = directory.slice(prefix.length)
-  const [name, child] = rest.split(sep)
+  // 先归一化再比较：尾斜杠、`..`、相对路径都不该让专用实例退化成通用实例。
+  const rest = relative(resolve(home, "chats"), resolve(directory))
+  if (!rest || rest.startsWith("..") || isAbsolute(rest)) return undefined
+  const parts = rest.split(sep)
+  if (parts.length !== 2) return undefined
+  const [name, child] = parts
   if (!name || child !== "workspace") return undefined
-  return parseTargetKey(name.replace("-", ":"))
+  // 聊天目录名是 `<kind>-<id>`；kind 本身不含连字符，从最后一个连字符切开。
+  const dash = name.lastIndexOf("-")
+  if (dash <= 0) return undefined
+  return parseTargetKey(`${name.slice(0, dash)}:${name.slice(dash + 1)}`)
 }
 
 /** 出站媒体白名单：owner/admin 能用机器人工作目录与聊天目录，其他人只能用自己的聊天目录和全局媒体。 */

@@ -9,7 +9,7 @@
  */
 
 import path from "node:path"
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { type ChatTarget, targetKey } from "../chat"
 import { acquireFileLock, discardFileLock, type FileLock, revalidateFileLock } from "../file-lock"
 import type { Logger } from "../logger"
@@ -99,8 +99,8 @@ export class ChatOwnership {
    */
   declareIntent(target: ChatTarget): void {
     const file = this.intentPath(target)
-    mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, `${process.pid}\n${Date.now()}\n`, "utf8")
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    writeFileSync(file, `${process.pid}\n${Date.now()}\n`, { encoding: "utf8", mode: 0o600 })
   }
 
   /** 清掉接管意向。 */
@@ -113,7 +113,9 @@ export class ChatOwnership {
     const file = this.intentPath(target)
     if (!existsSync(file)) return false
     try {
-      return Date.now() - statSync(file).mtimeMs < this.intentTtlMs
+      if (Date.now() - statSync(file).mtimeMs >= this.intentTtlMs) return false
+      // 写意图的进程已经退出：这个意图不该再挡住兜底实例。
+      return intentOwnerAlive(file)
     } catch {
       return false
     }
@@ -153,7 +155,11 @@ export class ChatOwnership {
   async claim(target: ChatTarget, role: ChatRole): Promise<boolean> {
     const key = targetKey(target)
     const existing = this.locks.get(key)
-    if (existing) return existing.lock.isHeld()
+    if (existing) {
+      if (existing.lock.isHeld()) return true
+      // 条目还在但锁已经丢了：清掉残壳，重新抢一次。
+      this.locks.delete(key)
+    }
     if (role === "generic" && this.intentFresh(target)) {
       this.logger.debug(`${target.kind}-${target.id} 有专用实例正在接管，暂不认领`)
       return false
@@ -211,5 +217,28 @@ export class ChatOwnership {
     for (const entry of [...this.locks.values()]) {
       await this.release(entry.target)
     }
+  }
+}
+
+/**
+ * 写意图的进程还在不在。
+ *
+ * 意图文件第一行是 pid：进程已经退出时这份意图不该再挡住兜底实例，
+ * 否则专用实例崩溃后这个聊天会一直没人处理。
+ */
+function intentOwnerAlive(file: string): boolean {
+  let pid: number
+  try {
+    pid = Number.parseInt(readFileSync(file, "utf8").split("\n")[0] ?? "", 10)
+  } catch {
+    return false
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM：进程在，只是没权限向它发信号。
+    return (error as NodeJS.ErrnoException).code === "EPERM"
   }
 }

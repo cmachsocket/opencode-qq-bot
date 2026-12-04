@@ -75,6 +75,52 @@ describe("聊天归属", () => {
     expect(await generic.claim(group, "generic")).toBe(true)
   })
 
+  it("意图文件里的进程已经退出时不再算新鲜意图", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    // 找一个确定不存在的 pid：专用实例已经崩了，意图文件却还留在磁盘上。
+    let deadPid = 999_999
+    for (;;) {
+      try {
+        process.kill(deadPid, 0)
+      } catch {
+        break
+      }
+      deadPid += 1
+    }
+    const intentFile = path.join(home, "state", "chats", "group-100.intent")
+    owner.declareIntent(group)
+    writeFileSync(intentFile, `${deadPid}\n${Date.now()}\n`, "utf8")
+    expect(owner.hasFreshIntent(group)).toBe(false)
+  })
+
+  it("兜底实例持有后，专用实例声明意图、兜底让路，专用实例最终认领", async () => {
+    const home = makeHome()
+    const generic = makeOwner(home)
+    expect(await generic.claim(group, "generic")).toBe(true)
+
+    const dedicated = makeOwner(home)
+    // 锁还在兜底实例手上，专用实例先抢不到。
+    dedicated.declareIntent(group)
+    expect(await dedicated.claim(group, "dedicated")).toBe(false)
+
+    // 兜底实例看到新鲜意图主动让路，专用实例下一轮就能拿到。
+    expect(await generic.yieldToIntent(group)).toBe(true)
+    expect(await dedicated.claim(group, "dedicated")).toBe(true)
+    expect(dedicated.owns(group)).toBe(true)
+    expect(generic.owns(group)).toBe(false)
+  })
+
+  it("条目在但锁已经丢了时会重新认领", async () => {
+    const home = makeHome()
+    const owner = makeOwner(home)
+    expect(await owner.claim(group, "dedicated")).toBe(true)
+    // 模拟锁目录被外部清掉：本地条目还在，但凭据已经没了。
+    rmSync(path.join(home, "state", "chats", "group-100.lock"), { recursive: true, force: true })
+    expect(await owner.claim(group, "dedicated")).toBe(true)
+    expect(owner.owns(group)).toBe(true)
+  })
+
   it("同一个聊天不会被两个实例同时持有", async () => {
     const home = makeHome()
     const first = makeOwner(home)

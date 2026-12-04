@@ -12,7 +12,7 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { SessionManager, type HandoverState } from "../src/session/manager"
 import { DEFAULT_CONFIG, type QQBotConfig } from "../src/config"
-import type { ChatTarget } from "../src/chat"
+import { targetKey, type ChatTarget } from "../src/chat"
 import type { Logger } from "../src/logger"
 import { accessConfig } from "./fixtures"
 
@@ -67,6 +67,7 @@ describe("交接状态写进共享存储", () => {
     sessions: Map<string, Record<string, unknown>>,
     canWrite?: () => boolean,
     lockPath?: string,
+    ownsChat?: (target: ChatTarget) => boolean,
   ): SessionManager {
     const config: QQBotConfig = {
       ...DEFAULT_CONFIG,
@@ -96,6 +97,7 @@ describe("交接状态写进共享存储", () => {
       undefined,
       undefined,
       canWrite,
+      ownsChat,
     )
   }
 
@@ -383,5 +385,122 @@ describe("交接状态写进共享存储", () => {
     const taken = await third.takeHandover()
     expect(taken.map((item) => item.target.id).sort()).toEqual([100, 200])
     expect(values.has("handover")).toBe(false)
+  })
+
+  it("交出去的聊天不写：非属主不会覆盖别的聊天的记录", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    const owner = createManager(api, sessions)
+    await owner.writeHandover([handoverState()])
+
+    // 100 已经交给别人：本实例即使还持有别的聊天，也不能写 100。
+    const yielded = createManager(
+      api,
+      sessions,
+      undefined,
+      undefined,
+      (target) => target.id !== 100,
+    )
+    await yielded.writeHandover([
+      handoverState({
+        current: { text: "旧状态", files: [], atMe: true, wake: "mention", role: "owner" },
+      }),
+    ])
+    const stored = values.get("handover:group:100") as { state: { current: { text: string } } }
+    expect(stored.state.current.text).toBe("在吗")
+  })
+
+  it("放回别人的状态只补写缺失记录，不覆盖属主刚写的", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    const owner = createManager(api, sessions)
+    await owner.writeHandover([handoverState()])
+
+    const other = createManager(api, sessions, undefined, undefined, () => false)
+    await other.writeHandover(
+      [
+        handoverState({
+          current: { text: "别人写回", files: [], atMe: true, wake: "mention", role: "owner" },
+        }),
+      ],
+      { unowned: "keep" },
+    )
+    const stored = values.get("handover:group:100") as { state: { current: { text: string } } }
+    expect(stored.state.current.text).toBe("在吗")
+
+    // 共享存储里没有记录的聊天仍然补写。
+    await other.writeHandover([handoverState({ target: group(200) })], { unowned: "keep" })
+    expect(values.has("handover:group:200")).toBe(true)
+  })
+
+  it("认领到聊天后只取走该聊天的交接状态", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    sessions.set("session-1", { id: "session-1", time: { busy: 100, idle: 0 } })
+    const first = createManager(api, sessions)
+    await first.writeHandover([handoverState(), handoverState({ target: group(200) })])
+
+    const second = createManager(api, sessions)
+    const taken = await second.takeHandoverFor(group(100))
+    expect(taken?.current?.text).toBe("在吗")
+    expect(values.has("handover:group:100")).toBe(false)
+    expect(values.has("handover:group:200")).toBe(true)
+  })
+
+  it("旧宿主只有整包记录时，只取走被认领的那个聊天", async () => {
+    const { values, api } = createStorage({ scan: false })
+    const sessions = new Map<string, Record<string, unknown>>()
+    sessions.set("session-1", { id: "session-1", time: { busy: 100, idle: 0 } })
+    const lockPath = join(root, "state.lock")
+    const first = createManager(api, sessions, undefined, lockPath)
+    await first.writeHandover([handoverState(), handoverState({ target: group(200) })])
+
+    const second = createManager(api, sessions, undefined, lockPath)
+    const taken = await second.takeHandoverFor(group(100))
+    expect(taken?.current?.text).toBe("在吗")
+    const record = values.get("handover") as { states: Array<{ target: { id: number } }> }
+    expect(record.states.map((state) => state.target.id)).toEqual([200])
+  })
+
+  it("让出聊天时把在途状态存进共享存储", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    const manager = createManager(api, sessions, undefined, undefined, () => false)
+    await manager.enqueue(group(100), {
+      text: "在吗",
+      files: [],
+      atMe: true,
+      role: "owner",
+      wake: "mention",
+      source: { id: "7", time: 200 },
+    })
+    await manager.handoverChat(group(100))
+    expect(values.has("handover:group:100")).toBe(true)
+  })
+
+  it("旧宿主没有 scan 时，让出聊天也能补写在途状态", async () => {
+    const { values, api } = createStorage({ scan: false })
+    const sessions = new Map<string, Record<string, unknown>>()
+    // 实例级闸门已经关了：让出最后一个聊天后 hasOwnedChat() 就是 false。
+    const manager = createManager(
+      api,
+      sessions,
+      () => false,
+      join(root, "state.lock"),
+      () => false,
+    )
+    await manager.enqueue(group(100), {
+      text: "在吗",
+      files: [],
+      atMe: true,
+      role: "owner",
+      wake: "mention",
+      source: { id: "7", time: 200 },
+    })
+    await manager.handoverChat(group(100))
+    const record = values.get("handover") as {
+      states: { target: ChatTarget }[]
+    }
+    expect(record.states.map((state) => targetKey(state.target))).toEqual(["group:100"])
   })
 })

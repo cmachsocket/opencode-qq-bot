@@ -148,6 +148,16 @@ function decodeBase64Bytes(value: string): Uint8Array | undefined {
 }
 
 /**
+ * base64 文本是否已经超过接收上限。
+ *
+ * 解码前先按长度估算：4 个字符解出 3 字节，多留 4 个字符容忍填充与空白，
+ * 避免为一个明显超限的载荷先分配整块内存。
+ */
+function base64TooLarge(value: string, maxBytes: number): boolean {
+  return value.length > Math.ceil((maxBytes * 4) / 3) + 4
+}
+
+/**
  * 取一个可以落盘、可以展示的文件名：去掉路径、控制字符与前导点。
  *
  * 文件名会进提示词的占位文本，也会作为附件名交给 OpenCode，
@@ -310,7 +320,12 @@ export class MediaStore {
   /** 下载或解码一份内容；超过接收上限的内容直接放弃。 */
   private async readRaw(url: string): Promise<RawBytes | undefined> {
     if (url.startsWith("base64://")) {
-      const bytes = decodeBase64Bytes(url.slice("base64://".length))
+      const value = url.slice("base64://".length)
+      if (base64TooLarge(value, MAX_RECEIVE_BYTES)) {
+        this.logger.warn(`base64 内容超过接收上限 length=${value.length}`)
+        return undefined
+      }
+      const bytes = decodeBase64Bytes(value)
       if (!bytes) {
         this.logger.warn("base64 内容无效")
         return undefined
@@ -322,6 +337,18 @@ export class MediaStore {
       return { bytes }
     }
     if (url.startsWith("data:")) {
+      // 解码前先按编码长度预检，别为一个超限载荷先分配整块内存。
+      const comma = url.indexOf(",")
+      const marker = url.indexOf(";base64,")
+      if (
+        comma !== -1 &&
+        marker !== -1 &&
+        marker < comma &&
+        base64TooLarge(url.slice(comma + 1), MAX_RECEIVE_BYTES)
+      ) {
+        this.logger.warn("data URL 内容超过接收上限")
+        return undefined
+      }
       const parsed = parseDataUrl(url)
       if (!parsed) {
         this.logger.warn("data URL 内容无效")

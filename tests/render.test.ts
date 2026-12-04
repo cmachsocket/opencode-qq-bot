@@ -565,6 +565,45 @@ describe("renderMessage", () => {
     }
   })
 
+  it("charges degraded images against the per-turn byte budget", async () => {
+    // 每张都超过图片上限、按文件接收；两张就吃光 32MB 的单轮字节额度。
+    const download = countingDownload(pngOf(MAX_IMAGE_BYTES + 1), "image/png")
+    fetcher = download.fetcher
+    try {
+      const message = Array.from({ length: 3 }, (_, index) => ({
+        type: "image" as const,
+        data: { file: `a${index}.jpg`, url: `https://example.com/a${index}.jpg` },
+      }))
+      const rendered = await renderMessage(ctx(makeApi()), makeEvent(message))
+      // 第三张的字节额度已经用尽，不再下载。
+      expect(download.downloads()).toBe(2)
+      expect(rendered.text.match(/\[图片\]/g)).toHaveLength(3)
+      expect(rendered.files).toEqual([])
+    } finally {
+      fetcher = safeFetchBytes
+    }
+  })
+
+  it("charges degraded documents against the per-turn byte budget", async () => {
+    const download = countingDownload(
+      new Uint8Array(MAX_DOCUMENT_BYTES + 1),
+      "application/octet-stream",
+    )
+    fetcher = download.fetcher
+    try {
+      const message = Array.from({ length: 3 }, (_, index) => ({
+        type: "file" as const,
+        data: { file: `report-${index}.pdf`, url: `https://example.com/report-${index}.pdf` },
+      }))
+      const rendered = await renderMessage(ctx(makeApi()), makeEvent(message))
+      expect(download.downloads()).toBe(2)
+      expect(rendered.text.match(/\[文件\]/g)).toHaveLength(3)
+      expect(rendered.files).toEqual([])
+    } finally {
+      fetcher = safeFetchBytes
+    }
+  })
+
   it("reports a failed image download to the model", async () => {
     fetcher = fakeDownload(new Uint8Array([0x6e, 0x6f, 0x74, 0x20, 0x61, 0x6e]), "image/png")
     try {

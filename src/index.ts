@@ -96,6 +96,9 @@ const CLAIM_RETRY_MS = 30_000
 const CHAT_CLAIM_ATTEMPTS = 12
 const CHAT_CLAIM_RETRY_MS = 5_000
 
+/** 兜底实例检查专用实例接管意图的间隔（毫秒）。 */
+const CHAT_YIELD_INTERVAL_MS = 2_000
+
 /**
  * 心跳异常后，等多久再复核锁的归属。
  *
@@ -275,8 +278,12 @@ const initializer = {
       home: home.directory,
       logger,
       onLost: (target) => {
-        // 聊天锁易主：这个聊天不再由本实例处理，日志留痕便于排查。
+        // 聊天锁易主：这个聊天不再由本实例处理。
         logger.warn(`已让出聊天：${targetKey(target)}`)
+        // 这一轮可能还在上游跑：先把在途状态存下来，接手方才接得住。
+        void currentManager?.handoverChat(target).catch((error: unknown) => {
+          logger.warn(`保存让出聊天的在途状态失败：${targetKey(target)}`, error)
+        })
       },
     })
     // 专用实例：location 就是某个聊天的工作区，这个聊天归它。
@@ -603,6 +610,8 @@ const initializer = {
           // 只有持有聊天的实例才能写共享状态：本实例已经交出某个聊天时，
           // 它写出去的状态会把接管者刚建的绑定冲掉。
           () => ownership.hasOwnedChat(),
+          // 单个聊天的准入：交出去的聊天不再写它的绑定与在途状态。
+          (target) => ownership.owns(target),
         )
         cleanup.add("停止会话管理", () => manager.dispose(), CleanupOrder.manager)
         panelRuntime.manager = manager
@@ -651,7 +660,7 @@ const initializer = {
             // 这个聊天还归别人管：在途状态放回去，别弄丢。
             // 进程内的槽位和共享存储都按聊天分槽，放回去不会盖掉别的聊天。
             publishHandover(rest)
-            await manager.writeHandover(rest)
+            await manager.writeHandover(rest, { unowned: "keep" })
           }
         }
         // 进程重启时上游可能还在跑上一轮；恢复它的状态，否则模型调用 QQ 工具会被拒绝。
@@ -941,6 +950,8 @@ const initializer = {
                 logger.debug(`聊天不属于本实例，忽略消息：${targetKey(target)}`)
                 return
               }
+              // 刚认领到：把上一个属主留下的在途状态接过来。
+              await adoptPendingHandover(target)
             }
             const selfId = String(event.self_id ?? client.selfId ?? "")
 
@@ -1059,6 +1070,21 @@ const initializer = {
           unrefTimer(proactiveTimer)
         }
 
+        // 兜底实例主动让路：专用实例启动时写接管意图，这里看到就交出聊天，
+        // 不必等这个聊天再来一条消息。
+        if (chatRole === "generic") {
+          const yieldTimer = setInterval(() => {
+            for (const target of ownership.ownedTargets()) {
+              if (!ownership.hasFreshIntent(target)) continue
+              void ownership.yieldToIntent(target).catch((error: unknown) => {
+                logger.warn(`让出聊天失败：${targetKey(target)}`, error)
+              })
+            }
+          }, CHAT_YIELD_INTERVAL_MS)
+          unrefTimer(yieldTimer)
+          cleanup.add("停止聊天让路定时器", () => clearInterval(yieldTimer), CleanupOrder.lock)
+        }
+
         // 日记调度：到点生成当天的日记并推送。定时器随插件一起卸载，
         // 要保证它一直跑需要 experimental.location_idle_timeout: false。
         if (config.diary.enabled) {
@@ -1106,22 +1132,56 @@ const initializer = {
     )
 
     /**
+     * 认领到一个聊天后，接手上一个属主留下的在途状态。
+     *
+     * 共享存储里可能存着刚交出去的这一轮：不接过来，回复就丢了。
+     */
+    const adoptPendingHandover = async (target: ChatTarget): Promise<void> => {
+      const manager = currentManager
+      if (!manager) return
+      const state = await manager.takeHandoverFor(target)
+      if (!state) return
+      const adopted = await manager.adoptHandover([state])
+      if (adopted > 0) logger.info(`已接手让出的在途状态：${targetKey(target)}`)
+    }
+
+    /**
      * 专用实例认领自己的聊天。
      *
      * 先写接管意图再抢锁：兜底实例看到意图就会让出这个聊天。
-     * 抢不到就多等几轮：兜底实例让出锁后，这里下一轮就能拿到。
+     * 只立即试一次，抢不到交给定时器持续重试：不能让启动卡在等锁上，
+     * 面板服务锁与消息消费都得先跑起来。
      */
-    const claimDedicatedChat = async (target: ChatTarget): Promise<void> => {
-      ownership.declareIntent(target)
-      try {
-        for (let attempt = 0; attempt < CHAT_CLAIM_ATTEMPTS; attempt++) {
-          if (await ownership.claim(target, "dedicated")) return
-          await delay(CHAT_CLAIM_RETRY_MS)
-        }
-        logger.warn("未能认领专属聊天", targetKey(target))
-      } finally {
+    const claimDedicatedChat = (target: ChatTarget): void => {
+      const key = targetKey(target)
+      let attempts = 0
+      let timer: ReturnType<typeof setInterval> | undefined
+      const stop = (): void => {
+        if (timer) clearInterval(timer)
+        timer = undefined
         ownership.clearIntent(target)
       }
+      const attempt = async (): Promise<void> => {
+        if (disposed) return stop()
+        attempts++
+        // 每轮续一次意图：兜底实例只有看到新鲜意图才会让出。
+        ownership.declareIntent(target)
+        if (!(await ownership.claim(target, "dedicated"))) {
+          if (attempts === CHAT_CLAIM_ATTEMPTS) {
+            logger.warn("暂时未能认领专属聊天，继续重试", key)
+          }
+          return
+        }
+        stop()
+        // 刚认领到：把上一个属主留下的在途状态接过来。
+        await adoptPendingHandover(target).catch((error: unknown) => {
+          logger.warn(`接手专属聊天的在途状态失败：${key}`, error)
+        })
+      }
+      timer = setInterval(() => void attempt(), CHAT_CLAIM_RETRY_MS)
+      unrefTimer(timer)
+      cleanup.add("停止认领专属聊天", stop, CleanupOrder.lock)
+      void attempt()
     }
 
     // 每个实例都自己搭运行时、自己连 NapCat：消息按聊天归属过滤，
@@ -1131,7 +1191,8 @@ const initializer = {
       logger.error("初始化机器人运行时失败，稍后重试", error)
     })
     // 专用实例（location 就是某个聊天的工作区）直接认领自己的聊天。
-    if (dedicatedTarget) await claimDedicatedChat(dedicatedTarget)
+    // 不 await：抢不到就持续重试，启动不能被等锁拖住。
+    if (dedicatedTarget) claimDedicatedChat(dedicatedTarget)
     // 面板服务锁：谁拿到谁对外服务 7391 面板。
     const claimed = await claimServiceLock().catch((error: unknown) => {
       logger.error("抢占面板服务锁失败，稍后重试", error)

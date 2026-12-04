@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it, vi } from "vitest"
 import { mkdtemp, rm } from "node:fs/promises"
 import http from "node:http"
 import { tmpdir } from "node:os"
@@ -167,6 +167,25 @@ describe("MediaStore 图片大小上限", () => {
       const found = await store.locate(received.file.id as string)
       expect(found?.size).toBe(MAX_IMAGE_BYTES + 1)
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("超大的 base64 在解码前就被拒绝", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qq-media-size-b64-"))
+    // 只构造编码后的文本：上限预检应该在解码之前就把它挡住。
+    const encoded = "A".repeat(Math.ceil((MAX_RECEIVE_BYTES * 4) / 3) + 8)
+    const from = vi.spyOn(Buffer, "from")
+    try {
+      const store = await createMediaStore(logger, { root: dir, ttlMs: 0 })
+      expect((await store.receiveImage(`base64://${encoded}`)).status).toBe("failed")
+      const decoded = (from.mock.calls as unknown[][]).filter(
+        (call) =>
+          call[1] === "base64" && typeof call[0] === "string" && call[0].length > MAX_RECEIVE_BYTES,
+      )
+      expect(decoded).toEqual([])
+    } finally {
+      from.mockRestore()
       await rm(dir, { recursive: true, force: true })
     }
   })

@@ -1,9 +1,11 @@
 /**
- * 机器级锁心跳异常时的归属复核。
+ * 面板服务锁心跳异常时的归属复核。
  *
  * 心跳判定的是锁目录的修改时间：目录被重建过就当成锁易主了。
  * 但设备上进程被冻住、别的工具碰过目录都可能造成误报，
  * 归属的凭据其实是持有者令牌文件——复核之后才决定要不要放手。
+ *
+ * 这把锁只决定谁对外服务状态面板，与 QQ 消息消费无关。
  */
 
 import { discardFileLock, revalidateFileLock, type FileLock } from "../file-lock"
@@ -32,7 +34,7 @@ export interface LockGuardOptions {
 }
 
 /**
- * 处理一次机器级锁心跳失效。
+ * 处理一次面板服务锁心跳失效。
  *
  * 无论是误报还是真的易主，本实例都不再是持锁者：
  * 状态面板要让出去，端口才能被下一任绑定。
@@ -45,19 +47,19 @@ export async function guardLockCompromise(
   const { lock, logger } = options
   const revalidate = options.revalidate ?? revalidateFileLock
   const discard = options.discard ?? discardFileLock
-  logger.warn("机器级锁心跳异常，正在复核归属", options.error)
+  logger.warn("面板服务锁心跳异常，正在复核归属", options.error)
   const stillHeld = await revalidate(lock, options.waitMs ?? 2_000)
   if (stillHeld) {
     // 误报：锁没有易主，但心跳已经停了。目录还是自己的标识：
     // 清掉它，下一次认领立刻就能拿到锁，不用等过期。
-    logger.warn("机器级锁心跳误报：锁未易主，交还锁后重新认领")
+    logger.warn("面板服务锁心跳误报：锁未易主，交还锁后重新认领")
     await discard(lock).catch(() => false)
   } else {
-    logger.error("机器人连接锁失效，停止接收 QQ 消息", options.error)
+    logger.warn("面板服务锁已易主，本实例不再提供状态面板", options.error)
   }
   // 面板归持锁者：锁要放手了，面板也得让出去。
   const released = await options.releasePanel?.().catch(() => false)
-  if (released) logger.info("已让出状态面板", "机器级锁不再归本实例所有")
+  if (released) logger.info("已让出状态面板", "面板服务锁不再归本实例所有")
   options.onLost()
   return stillHeld ? "held" : "lost"
 }

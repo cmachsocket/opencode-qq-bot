@@ -330,6 +330,7 @@ describe("两个 location 之间的换手", () => {
   let root = ""
   let previousXdg: string | undefined
   let previousTmp: string | undefined
+  let previousRuntime: string | undefined
   const disposers: Array<() => Promise<void> | void> = []
 
   /** 写一份插件配置；测试要改配置时先写再起实例。 */
@@ -360,9 +361,12 @@ describe("两个 location 之间的换手", () => {
     root = await mkdtemp(join(tmpdir(), "qq-bot-handover-"))
     previousXdg = process.env.XDG_DATA_HOME
     previousTmp = process.env.TMPDIR
-    // 工作目录与机器级锁都挪进临时目录：别碰真实环境里的实例。
+    previousRuntime = process.env.XDG_RUNTIME_DIR
+    // 工作目录、面板服务锁都挪进临时目录：别碰真实环境里的实例。
     process.env.XDG_DATA_HOME = root
     process.env.TMPDIR = root
+    // 服务锁优先用 XDG_RUNTIME_DIR：测试里指到临时目录，避免抢真实实例的锁。
+    process.env.XDG_RUNTIME_DIR = root
     naplink.instances.length = 0
     // 上一轮用例留下的订阅一并清掉：连接虽然关了，事件回调还挂在传输层上。
     naplink.handlers.clear()
@@ -379,6 +383,8 @@ describe("两个 location 之间的换手", () => {
     else process.env.XDG_DATA_HOME = previousXdg
     if (previousTmp === undefined) delete process.env.TMPDIR
     else process.env.TMPDIR = previousTmp
+    if (previousRuntime === undefined) delete process.env.XDG_RUNTIME_DIR
+    else process.env.XDG_RUNTIME_DIR = previousRuntime
     await rm(root, { recursive: true, force: true })
   })
 
@@ -678,7 +684,7 @@ describe("两个 location 之间的换手", () => {
     expect(event.system.map((item) => item.text)).not.toContain("你被 @ 了，必须回复。")
   })
 
-  describe("面板跟着机器级锁换手", () => {
+  describe("面板跟着面板服务锁换手", () => {
     let panelPort = 0
 
     /** 找一个没人占用的端口。 */
@@ -722,7 +728,7 @@ describe("两个 location 之间的换手", () => {
       })
     })
 
-    it("只有持锁的 location 对外服务面板", async () => {
+    it("只有拿到面板服务锁的 location 对外服务面板", async () => {
       const first = createLocation(join(root, "location-a"))
       const second = createLocation(join(root, "location-b"))
 
@@ -732,7 +738,7 @@ describe("两个 location 之间的换手", () => {
       expect(provider).toBeDefined()
 
       disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
-      // 第二个 location 没有机器级锁：面板的归属不变，端口不会被抢。
+      // 第二个 location 没有面板服务锁：面板的归属不变，端口不会被抢。
       expect(panelOwner().provider()).toBe(provider)
       await waitForPanel()
     })
@@ -750,7 +756,7 @@ describe("两个 location 之间的换手", () => {
 
       await disposeFirst()
 
-      // 旧持有者先让出面板，再交出机器级锁：端口空出来之后才有人接手。
+      // 旧持有者先让出面板，再交出面板服务锁：端口空出来之后才有人接手。
       await waitFor(() => panelOwner().provider() !== provider)
       await waitForPanel()
       // 登录会话跟着面板走：换持有者不必重新登录。

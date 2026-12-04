@@ -251,6 +251,15 @@ function settleFile(budget: PromptBudget, file: PromptFile): boolean {
   return true
 }
 
+/** 结算降级内容的字节额度：按单轮总量记账，扣到 0 为止。 */
+function chargeDegraded(
+  budget: PromptBudget,
+  key: "imageBytes" | "fileBytes",
+  bytes: number,
+): void {
+  budget[key] = Math.max(0, budget[key] - bytes)
+}
+
 /**
  * 预占一次图片额度：额度用尽时返回 false，调用方据此放弃下载。
  *
@@ -258,14 +267,14 @@ function settleFile(budget: PromptBudget, file: PromptFile): boolean {
  * 否则无效内容能绕过额度反复下载。
  */
 function reserveImage(budget: PromptBudget): boolean {
-  if (budget.images <= 0) return false
+  if (budget.images <= 0 || budget.imageBytes <= 0) return false
   budget.images -= 1
   return true
 }
 
 /** 预占一次文件额度：额度用尽时返回 false，调用方据此放弃下载。 */
 function reserveFile(budget: PromptBudget): boolean {
-  if (budget.files <= 0) return false
+  if (budget.files <= 0 || budget.fileBytes <= 0) return false
   budget.files -= 1
   return true
 }
@@ -409,6 +418,8 @@ async function renderImage(
   }
   if (received.status === "file") {
     const id = received.file.id?.slice(0, 16) ?? ""
+    // 降级内容也占单轮字节额度，否则一次能下载并落盘几百 MB。
+    chargeDegraded(budget, "imageBytes", received.bytes)
     return {
       text: `${placeholder}${degradedHint(`图片过大，已按文件接收：${received.bytes} 字节`, id)}`,
     }
@@ -443,6 +454,8 @@ async function renderDocument(
   const readHint = (detail: string): string => degradedHint(detail, id)
   // 超过文件上限：内容仍然落盘，只是改成按 id 取回。
   if (document.degraded) {
+    // 降级内容也占单轮字节额度，否则一次能下载并落盘几百 MB。
+    chargeDegraded(budget, "fileBytes", document.bytes)
     return {
       text: `${label}${readHint(`${document.bytes} 字节，超过 ${megabytes(MAX_DOCUMENT_BYTES)}MB 上限，已按文件接收`)}`,
     }

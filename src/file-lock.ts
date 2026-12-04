@@ -47,9 +47,14 @@ export function fileLockHolderPath(lockPath: string): string {
  *
  * 状态面板的端口整机唯一，用这把锁决定哪个进程对外服务面板；
  * 消息消费不再受它约束（那是聊天锁的事）。
+ *
+ * 路径按用户隔离：共享临时目录里的同名锁会被同机其他用户预建抢占，
+ * 端口冲突交给面板 bind 失败处理。
  */
 export function serviceLockPath(): string {
-  return path.join(os.tmpdir(), "opencode-qq-bot.lock")
+  const base = process.env.XDG_RUNTIME_DIR?.trim() || os.tmpdir()
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user"
+  return path.join(base, `opencode-qq-bot-${uid}.lock`)
 }
 
 /** 读出持锁者标识；读不到按没有持有者算。 */
@@ -65,7 +70,7 @@ function readHolder(lockPath: string): string | undefined {
 function writeHolder(lockPath: string, token: string): void {
   const target = fileLockHolderPath(lockPath)
   const temp = `${target}.${process.pid}.tmp`
-  writeFileSync(temp, token, "utf8")
+  writeFileSync(temp, token, { encoding: "utf8", mode: 0o600 })
   renameSync(temp, target)
 }
 
@@ -87,7 +92,7 @@ export async function acquireFileLock(
 ): Promise<FileLock | undefined> {
   try {
     // 锁目录的上级可能还不存在（聊天锁放在 <home>/state/chats 下）：先建出来。
-    mkdirSync(path.dirname(lockPath), { recursive: true })
+    mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
     const release = await lockfile.lock(lockPath, {
       lockfilePath: lockPath,
       // 目标文件并不存在，只要锁目录即可，不需要解析真实路径。

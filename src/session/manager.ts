@@ -670,6 +670,8 @@ export class SessionManager {
     private readonly tracer?: Tracer,
     /** 共享状态的写入准入；返回 false 表示本实例已不独占机器，不再写。 */
     private readonly canWrite?: () => boolean,
+    /** 单个聊天的写入准入；返回 false 表示这个聊天已经交给别的实例。 */
+    private readonly ownsChat?: (target: ChatTarget) => boolean,
   ) {}
 
   /**
@@ -946,14 +948,14 @@ export class SessionManager {
   /**
    * 本实例还能不能写共享状态。
    *
-   * 机器锁是"这台机器上只有我在消费 QQ 消息"的凭据：
-   * 失去它说明已经有别的实例接管，写出去的状态会把接管者的新状态盖掉。
+   * 聊天归属是「这个聊天归我处理」的凭据：全部交出去之后别的实例已经接管，
+   * 写出去的状态会把接管者的新状态盖掉。
    */
   private writable(): boolean {
     if (this.canWrite?.() ?? true) return true
     if (!this.writeBlocked) {
       this.writeBlocked = true
-      this.logger.warn("已失去机器人连接锁，不再写共享会话状态")
+      this.logger.warn("已不再持有任何聊天归属，不再写共享会话状态")
     }
     return false
   }
@@ -1274,6 +1276,38 @@ export class SessionManager {
   }
 
   /**
+   * 导出一个聊天的在途状态。
+   *
+   * @returns 没有事情要做时是 undefined。
+   */
+  private async exportChatState(state: ChatState): Promise<HandoverState | undefined> {
+    if (!state.current && state.buffer.length === 0 && !state.pending) return undefined
+    // 轮次挂上了但会话还没定下来：说明正卡在投递中途。等它落地再导出，
+    // 否则接手的实例拿到的是一个投不到上游的空壳轮次。
+    if (state.current && !state.sessionID) {
+      await this.waitDispatch(state.target)
+      if (!state.current && state.buffer.length === 0 && !state.pending) return undefined
+    }
+    return {
+      target: state.target,
+      ...(state.sessionID ? { sessionID: state.sessionID } : {}),
+      ...(state.current ? { current: state.current } : {}),
+      awaitingSend: state.awaitingSend,
+      reminders: state.reminders,
+      lastDispatchAt: state.lastDispatchAt,
+      idleAt: state.idleAt,
+      buffer: [...state.buffer],
+      ...(state.pending ? { pending: state.pending } : {}),
+      pendingAttempts: state.pendingAttempts,
+      ...(state.collectUntil !== undefined ? { collectUntil: state.collectUntil } : {}),
+      // 在途版本一起交接：接手方拿它当版本下限，在途状态才写得回去。
+      ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
+      // 历史补没补齐要跟着交接走：接手方不该再补一次同样的历史。
+      historyDone: state.historyDone === true,
+    }
+  }
+
+  /**
    * 导处在途状态，供实例交接时交给新实例。
    *
    * 只导出还有事情要做的聊天：正在执行的一轮、排队的消息、冻结的失败批次。
@@ -1281,30 +1315,8 @@ export class SessionManager {
   async exportHandover(): Promise<HandoverState[]> {
     const handover: HandoverState[] = []
     for (const state of this.states.values()) {
-      if (!state.current && state.buffer.length === 0 && !state.pending) continue
-      // 轮次挂上了但会话还没定下来：说明正卡在投递中途。等它落地再导出，
-      // 否则接手的实例拿到的是一个投不到上游的空壳轮次。
-      if (state.current && !state.sessionID) {
-        await this.waitDispatch(state.target)
-        if (!state.current && state.buffer.length === 0 && !state.pending) continue
-      }
-      handover.push({
-        target: state.target,
-        ...(state.sessionID ? { sessionID: state.sessionID } : {}),
-        ...(state.current ? { current: state.current } : {}),
-        awaitingSend: state.awaitingSend,
-        reminders: state.reminders,
-        lastDispatchAt: state.lastDispatchAt,
-        idleAt: state.idleAt,
-        buffer: [...state.buffer],
-        ...(state.pending ? { pending: state.pending } : {}),
-        pendingAttempts: state.pendingAttempts,
-        ...(state.collectUntil !== undefined ? { collectUntil: state.collectUntil } : {}),
-        // 在途版本一起交接：接手方拿它当版本下限，在途状态才写得回去。
-        ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
-        // 历史补没补齐要跟着交接走：接手方不该再补一次同样的历史。
-        historyDone: state.historyDone === true,
-      })
+      const item = await this.exportChatState(state)
+      if (item) handover.push(item)
     }
     return handover
   }
@@ -1315,19 +1327,54 @@ export class SessionManager {
    * 进程内的交接走内存通道，跨进程只能靠共享存储：
    * 插件存储是全机器共用的，接手那个聊天的实例启动时会读走这份状态。
    *
-   * 没有聊天属主就不写：写出去会把接管者刚建的状态盖掉。
+   * 默认只写本实例还持有的聊天：已经交出去的聊天再写，会把接管者刚建的状态盖掉。
    *
    * @param states 导出的在途状态。
+   * @param options.unowned 不属于本实例的聊天怎么处理：`skip` 跳过（默认），
+   *   `keep` 只在共享存储里还没有这条记录时补写（放回别人的状态时用）。
    */
-  async writeHandover(states: readonly HandoverState[]): Promise<void> {
+  async writeHandover(
+    states: readonly HandoverState[],
+    options: { unowned?: "skip" | "keep" } = {},
+  ): Promise<void> {
     if (states.length === 0) return
     if (!this.writable()) return
+    await this.storeHandover(states, options.unowned ?? "skip")
+  }
+
+  /**
+   * 把一个聊天的在途状态写进共享存储。
+   *
+   * 让出聊天时调用：接手方可能还没启动，本实例先把这一轮存下来。
+   * 只补写共享存储里还没有的记录，绝不盖掉真正属主刚写的那份。
+   */
+  async handoverChat(target: ChatTarget): Promise<void> {
+    const state = this.states.get(targetKey(target))
+    if (!state) return
+    const item = await this.exportChatState(state)
+    if (!item) return
+    // 这个聊天刚交出去，实例级闸门可能已经关了；按聊天补写仍然安全。
+    await this.storeHandover([item], "keep")
+  }
+
+  /** 真正落盘；调用方已经处理过实例级准入。 */
+  private async storeHandover(
+    states: readonly HandoverState[],
+    unowned: "skip" | "keep",
+  ): Promise<void> {
+    const owned = (target: ChatTarget): boolean => this.ownsChat?.(target) ?? true
     const at = Date.now()
     const scan = this.scanStorage()
     if (scan) {
       // 按聊天分键：每个聊天一条，各属主各写各的，互不覆盖。
       for (const state of states) {
+        const mine = owned(state.target)
+        if (!mine && unowned === "skip") continue
         try {
+          // keep：别人的聊天已经有记录就不动，那多半是属主刚写的。
+          if (!mine && (await this.ctx.storage.get(handoverKey(state.target))) !== undefined) {
+            continue
+          }
           await this.ctx.storage.set(handoverKey(state.target), {
             at,
             state: toStoredState(state),
@@ -1342,7 +1389,8 @@ export class SessionManager {
     // 用共享状态的跨进程写锁把整段串行化。
     await this.withStateLock(async () => {
       // 等锁期间可能已经失去聊天属主：这时写出去只会覆盖接管者的状态。
-      if (!this.writable()) return
+      // keep 只补缺失记录、不会覆盖，所以即使实例级闸门已关也允许写。
+      if (unowned === "skip" && !this.writable()) return
       const merged = new Map<string, HandoverState>()
       try {
         const existing = parseHandover(await this.ctx.storage.get(HANDOVER_KEY))
@@ -1350,7 +1398,15 @@ export class SessionManager {
       } catch (error) {
         this.logger.warn("读取交接状态失败", error)
       }
-      for (const state of states) merged.set(targetKey(state.target), toStoredState(state))
+      for (const state of states) {
+        const key = targetKey(state.target)
+        if (!owned(state.target)) {
+          if (unowned === "skip") continue
+          // keep：已经有记录就不动。
+          if (merged.has(key)) continue
+        }
+        merged.set(key, toStoredState(state))
+      }
       const record = {
         at: Date.now(),
         states: [...merged.values()],
@@ -1452,6 +1508,76 @@ export class SessionManager {
       states.push(await this.settleHandoverState(item))
     }
     return states
+  }
+
+  /**
+   * 取走一个聊天的交接状态：认领到聊天之后单独接手它。
+   *
+   * 只影响这一个聊天，别的聊天留在存储里等各自的属主。
+   *
+   * @returns 可以接手的聊天状态；没有记录或已过期时为 undefined。
+   */
+  async takeHandoverFor(target: ChatTarget): Promise<HandoverState | undefined> {
+    const scan = this.scanStorage()
+    if (scan) {
+      const key = handoverKey(target)
+      let stored: unknown
+      try {
+        stored = await this.ctx.storage.get(key)
+      } catch (error) {
+        this.logger.warn("读取交接状态失败", error)
+        return undefined
+      }
+      try {
+        await this.ctx.storage.remove(key)
+      } catch (error) {
+        this.logger.warn("清理交接状态失败", error)
+      }
+      const entry = parseHandoverEntry(stored)
+      if (!entry) return undefined
+      if (Date.now() - entry.at > HANDOVER_TTL_MS) {
+        this.logger.warn("共享状态里的交接状态已过期，丢弃")
+        return undefined
+      }
+      return this.settleHandoverState(entry.state)
+    }
+    // 旧宿主只有一条键：拿走这个聊天，其余的放回去。
+    const found = await this.withStateLock(async () => {
+      let raw: unknown
+      try {
+        raw = await this.ctx.storage.get(HANDOVER_KEY)
+      } catch (error) {
+        this.logger.warn("读取交接状态失败", error)
+        return undefined
+      }
+      const record = parseHandover(raw)
+      if (!record) {
+        await this.clearHandover()
+        return undefined
+      }
+      const key = targetKey(target)
+      const item = record.states.find((state) => targetKey(state.target) === key)
+      const rest = record.states.filter((state) => targetKey(state.target) !== key)
+      if (rest.length === 0) {
+        await this.clearHandover()
+      } else {
+        try {
+          await this.ctx.storage.set(HANDOVER_KEY, {
+            at: record.at,
+            states: rest,
+          } as unknown as StoredJson)
+        } catch (error) {
+          this.logger.error("保存交接状态失败", error)
+        }
+      }
+      return item ? { at: record.at, state: item } : undefined
+    }, "unlocked")
+    if (!found) return undefined
+    if (Date.now() - found.at > HANDOVER_TTL_MS) {
+      this.logger.warn("共享状态里的交接状态已过期，丢弃")
+      return undefined
+    }
+    return this.settleHandoverState(found.state)
   }
 
   /**
