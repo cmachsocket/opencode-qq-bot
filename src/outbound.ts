@@ -167,8 +167,3 @@ export function splitMessage(content: string, max = MAX_MESSAGE_CHARS): string[]
   if (currentLines > 0 && (current.length > 0 || chunks.length === 0)) chunks.push(current)
   return chunks.length > 0 ? chunks : [content]
 }
-
-/** 出站文本的统一处理：剥掉 markdown，再按字素簇切分。 */
-export function prepareOutbound(content: string, max = MAX_MESSAGE_CHARS): string[] {
-  return splitMessage(toPlainText(content), max)
-}

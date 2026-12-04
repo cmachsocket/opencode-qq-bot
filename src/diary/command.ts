@@ -1,15 +1,15 @@
 import { type ChatTarget, targetKey, targetLabel } from "../chat"
-import type { CommandDefinition } from "../commands"
+import { type CommandDefinition, parseCommandInvocation } from "../commands"
 import type { QQBotConfig } from "../config"
 import type { Logger } from "../logger"
 import type { OutboundMedia } from "../media-path"
 import type { QQClient } from "../naplink/client"
 import type { SendRateLimiter } from "../rate-limit"
 import type { SensitiveChecker } from "../sensitive"
-import { createPlainSender, sendFileMessage } from "../tools/qq"
+import { createPlainSender, sendFileMessage } from "../messaging/send"
 import type { DiaryCollector } from "./collector"
 import { dateKey, chatLabel, isDateKey } from "./format"
-import { diaryEnabled } from "./scope"
+import { DIARY_LIST_DAYS, diaryEnabled } from "./scope"
 import { readDiaryHead, type DiaryStore } from "./store"
 import type { DiarySummarizer } from "./summary"
 
@@ -30,16 +30,18 @@ export interface DiaryCommandArgs {
   days?: number
 }
 
-/** 列出日记时默认看几篇。 */
-export const DIARY_LIST_DAYS = 7
+/** 日记命令支持的动作与说明；用法文案与 `/help` 都从这里来。 */
+const DIARY_ACTIONS = [
+  { action: "write", usage: "write [日期] <内容>", description: "写一篇日记（默认今天）" },
+  { action: "list", usage: "list [天数]", description: "列出最近几篇日记（默认 7 篇）" },
+  { action: "show", usage: "show <日期>", description: "看某天的日记，日期用 YYYY-MM-DD" },
+  { action: "auto", usage: "auto [日期]", description: "立刻生成或重生成某天的日记" },
+] as const
 
 /** 命令用法说明。 */
 export const DIARY_USAGE = [
-  "用法：/diary <write|list|show|auto>",
-  "write [日期] <内容>  写一篇日记（默认今天）",
-  "list [天数]        列出最近几篇日记（默认 7 篇）",
-  "show <日期>        看某天的日记，日期用 YYYY-MM-DD",
-  "auto [日期]        立刻生成或重生成某天的日记",
+  `用法：/${DIARY_COMMAND} <${DIARY_ACTIONS.map((item) => item.action).join("|")}>`,
+  ...DIARY_ACTIONS.map((item) => `${item.usage.padEnd(15)}  ${item.description}`),
 ].join("\n")
 
 /**
@@ -48,10 +50,7 @@ export const DIARY_USAGE = [
  * 兼容 `/diary write ...`、`/qq-diary write ...` 与 `diary write ...` 三种写法。
  */
 export function parseDiaryArgs(text: string): DiaryCommandArgs {
-  const raw = text.trim()
-  const withoutName = raw.replace(/^\/?(?:qq-)?diary\b[:：]?/i, "").trim()
-  if (!withoutName) return { action: "usage" }
-  const parts = withoutName.split(/\s+/)
+  const parts = parseCommandInvocation(text, DIARY_COMMAND)
   const action = (parts[0] ?? "").toLowerCase()
   const tail = parts.slice(1).join(" ").trim()
 
@@ -268,12 +267,9 @@ function firstLine(content: string): string {
 }
 
 /** 日记命令的用法行，`/help` 直接复用。 */
-const DIARY_USAGE_LINES = [
-  "/diary write [日期] <内容> — 写一篇日记（默认今天）",
-  "/diary list [天数] — 列出最近几篇日记（默认 7 篇）",
-  "/diary show <日期> — 看某天的日记，日期用 YYYY-MM-DD",
-  "/diary auto [日期] — 立刻生成或重生成某天的日记",
-]
+const DIARY_USAGE_LINES = DIARY_ACTIONS.map(
+  (item) => `/${DIARY_COMMAND} ${item.usage} — ${item.description}`,
+)
 
 /**
  * 把日记命令接进共享命令表。

@@ -1,6 +1,9 @@
 import { type ChatTarget, parseTargetKey } from "../chat"
 import type { ChatOverride, ChatOverridesFile } from "../overrides"
 
+/** 列出日记时默认看几篇。 */
+export const DIARY_LIST_DAYS = 7
+
 /** 这个聊天是否开着日记：会话覆盖里写了 `diary.enabled: true` 才算开。 */
 export function diaryEnabled(override: ChatOverride | undefined): boolean {
   return override?.["diary.enabled"] === true

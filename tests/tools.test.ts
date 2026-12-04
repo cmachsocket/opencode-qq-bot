@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { QQ_TOOL_NAMES, registerTools, TOOL_NAMESPACE } from "../src/tools/qq"
+import { QQ_TOOL_NAMES, TOOL_NAMESPACE } from "../src/tools/names"
+import { registerTools } from "../src/tools/qq"
 import { DEFAULT_CONFIG, type QQBotConfig } from "../src/config"
 import type { ChatTarget } from "../src/chat"
 import { dateKey } from "../src/diary/format"
@@ -116,7 +117,7 @@ async function createHarness(
       return { granted: true, reason }
     }),
     // 默认按 owner 档位：老用例读写工作目录，不受成员档位的媒体目录限制影响。
-    currentRole: vi.fn(() => "admin"),
+    currentRole: vi.fn(() => "owner"),
   }
   const logger = {
     debug: vi.fn(),
@@ -1534,6 +1535,17 @@ describe("registerTools", () => {
       const { tools } = await createHarness(group(100))
       const result = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
       expect(result?.content).toContain("还没有用户画像")
+    })
+
+    it("非 owner 角色写不了画像", async () => {
+      const { tools, manager } = await createHarness(group(100))
+      manager.currentRole.mockReturnValue("admin")
+      const result = await tools
+        .get(`${TOOL_NAMESPACE}_user_profile_write`)
+        ?.execute({ content: "不该写进去" }, context)
+      expect(result?.content).toContain("error")
+      const read = await tools.get(`${TOOL_NAMESPACE}_user_profile`)?.execute({}, context)
+      expect(read?.content).toContain("还没有用户画像")
     })
 
     it("写画像缺少正文时拒绝写入", async () => {

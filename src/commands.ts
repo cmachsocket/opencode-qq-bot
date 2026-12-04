@@ -40,14 +40,31 @@ export function parseCommand(text: string): { name: string; args: string[] } | u
 }
 
 /**
+ * 从一段命令输入里剥掉命令名，剩下参数。
+ *
+ * 命令名的写法有三种：`/reset`、`reset`、`/qq-reset`。
+ * TUI 侧注册的名字带 `qq-` 前缀，QQ 侧是裸名，两边都按同一条规则剥。
+ *
+ * @param name 命令名，不带斜杠；带 `qq-` 前缀时也认。
+ */
+export function parseCommandInvocation(text: string, name: string): string[] {
+  const raw = text.trim()
+  const bare = stripCommandPrefix(name)
+  // 命令名里的连字符在正则里要转义：`emoji-label` 不能被当成 `emoji` 加修饰。
+  const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const withoutName = raw
+    .replace(new RegExp(`^/?(?:${TUI_COMMAND_PREFIX})?${escaped}\\b[:：]?`, "i"), "")
+    .trim()
+  return withoutName ? withoutName.split(/\s+/) : []
+}
+
+/**
  * 从 TUI 命令输入里取出参数。
  *
  * 兼容 `/reset group:1`、`reset group:1` 与只写 `group:1` 三种形式。
  */
 export function splitArgs(text: string, name: string): string[] {
-  const raw = text.trim()
-  const withoutName = raw.replace(new RegExp(`^/?${name}\\b[:：]?`, "i"), "").trim()
-  return withoutName ? withoutName.split(/\s+/) : []
+  return parseCommandInvocation(text, name)
 }
 
 /** 解析聊天参数：`group:123`、`private:123`，也接受纯数字当群号。 */
@@ -68,8 +85,6 @@ export interface CommandContext {
   overrides: ChatOverrides
   /** 命令所属的聊天：QQ 命令是发送者私聊，TUI 命令是会话绑定的聊天。 */
   target: ChatTarget
-  /** 命令来源：QQ 消息还是 TUI。日记这类只给 owner 的命令据此收口。 */
-  source?: "qq" | "tui"
   /** 当前注册的全部工具名。 */
   toolNames: () => Promise<string[]>
 }

@@ -1040,7 +1040,6 @@ describe("日记命令执行", () => {
       ({
         config,
         target,
-        source: "qq",
         manager: {},
         policy: {},
         overrides: overridesFor([target]),
@@ -1059,7 +1058,6 @@ describe("日记命令执行", () => {
       ({
         config,
         target,
-        source: "tui",
         manager: {},
         policy: {},
         overrides: overridesFor(enabled),

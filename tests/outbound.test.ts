@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest"
-import {
-  dropTables,
-  MAX_MESSAGE_CHARS,
-  prepareOutbound,
-  splitGraphemes,
-  splitMessage,
-  toPlainText,
-} from "../src/outbound"
+import { dropTables, splitGraphemes, splitMessage, toPlainText } from "../src/outbound"
 
 describe("toPlainText", () => {
   it("strips headings and emphasis", () => {
@@ -133,15 +126,5 @@ describe("splitMessage", () => {
 
   it("returns the content as it is when it is empty", () => {
     expect(splitMessage("")).toEqual([""])
-  })
-})
-
-describe("prepareOutbound", () => {
-  it("strips markdown before splitting", () => {
-    expect(prepareOutbound("# 标题", MAX_MESSAGE_CHARS)).toEqual(["标题"])
-  })
-
-  it("drops a table only reply", () => {
-    expect(prepareOutbound("| a | b |\n| --- | --- |\n| 1 | 2 |")).toEqual([""])
   })
 })

@@ -7,7 +7,7 @@ import type { QQClient } from "./naplink/client"
 import type { SendRateLimiter } from "./rate-limit"
 import type { SessionManager } from "./session/manager"
 import type { ToolPolicy } from "./tools/policy"
-import { createPlainSender } from "./tools/qq"
+import { createPlainSender } from "./messaging/send"
 
 export { tuiCommandName } from "./commands"
 
@@ -59,7 +59,7 @@ export async function registerTuiCommands(
           }
           const args = splitArgs(input.prompt.text ?? "", name)
           const body = await command.run(
-            { config, manager, policy, overrides, target, source: "tui", toolNames, commands },
+            { config, manager, policy, overrides, target, toolNames, commands },
             args,
           )
           if (body !== undefined) await send(target, body)

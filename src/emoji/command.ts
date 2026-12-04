@@ -1,10 +1,10 @@
 import { type ChatTarget, targetLabel } from "../chat"
-import type { CommandDefinition } from "../commands"
+import { type CommandDefinition, parseCommandInvocation } from "../commands"
 import type { QQBotConfig } from "../config"
 import type { Logger } from "../logger"
 import type { QQClient } from "../naplink/client"
 import type { SendRateLimiter } from "../rate-limit"
-import { createPlainSender } from "../tools/qq"
+import { createPlainSender } from "../messaging/send"
 import { type CustomFace, faceTag, type FavoriteStore, formatFavoriteList } from "./favorites"
 import { type FavoriteIndex, favoriteKey } from "./favorite-index"
 import type { EmojiLabeler } from "./label"
@@ -15,12 +15,17 @@ export type EmojiLabelAction = "all" | "inc" | "list" | "usage"
 /** 命令名。TUI 侧注册为 `qq-emoji-label`，QQ 私聊里用 `/emoji-label`。 */
 export const EMOJI_LABEL_COMMAND = "emoji-label"
 
+/** 表情命令支持的动作与说明；用法文案与 `/help` 都从这里来。 */
+const EMOJI_LABEL_ACTIONS = [
+  { action: "all", description: "重新标注全部收藏表情" },
+  { action: "inc", description: "只标注还没有标签的收藏表情" },
+  { action: "list", description: "列出收藏表情的编号与标签" },
+] as const
+
 /** 命令用法说明。 */
 export const EMOJI_LABEL_USAGE = [
-  "用法：/emoji-label <all|inc|list>",
-  "all   重新标注全部收藏表情",
-  "inc   只标注还没有标签的收藏表情",
-  "list  列出收藏表情的编号与标签",
+  `用法：/${EMOJI_LABEL_COMMAND} <${EMOJI_LABEL_ACTIONS.map((item) => item.action).join("|")}>`,
+  ...EMOJI_LABEL_ACTIONS.map((item) => `${item.action.padEnd(4)}  ${item.description}`),
 ].join("\n")
 
 /**
@@ -29,9 +34,8 @@ export const EMOJI_LABEL_USAGE = [
  * 兼容 `/emoji-label all`、`/qq-emoji-label all`、`emoji-label all` 和只传 `all` 四种写法。
  */
 export function parseEmojiLabelArgs(text: string): EmojiLabelAction {
-  const raw = text.trim()
-  const withoutName = raw.replace(/^\/?(?:qq-)?emoji-label\b[:：]?/i, "").trim()
-  const arg = (withoutName.split(/\s+/)[0] ?? "").toLowerCase()
+  const args = parseCommandInvocation(text, EMOJI_LABEL_COMMAND)
+  const arg = (args[0] ?? "").toLowerCase()
   if (arg === "all") return "all"
   if (arg === "inc" || arg === "incremental") return "inc"
   if (arg === "list") return "list"
@@ -157,11 +161,9 @@ export function createEmojiRunner(deps: EmojiRunnerDeps): EmojiCommandRunner {
 }
 
 /** 表情命令的用法行，`/help` 直接复用。 */
-const EMOJI_LABEL_USAGE_LINES = [
-  "/emoji-label all — 重新标注全部收藏表情",
-  "/emoji-label inc — 只标注还没有标签的收藏表情",
-  "/emoji-label list — 列出收藏表情的编号与标签",
-]
+const EMOJI_LABEL_USAGE_LINES = EMOJI_LABEL_ACTIONS.map(
+  (item) => `/${EMOJI_LABEL_COMMAND} ${item.action} — ${item.description}`,
+)
 
 /**
  * 把表情命令接进共享命令表。

@@ -1,16 +1,8 @@
 import type { ChatTarget } from "../chat"
 import { sanitizeDocumentText } from "../model-view"
 import { softTruncate } from "../text"
+import { READ_USER_MD_TOOL, USER_PROFILE_TOOL, USER_PROFILE_WRITE_TOOL } from "./names"
 import type { UserStore } from "./store"
-
-/** 读取用户档案的工具名。 */
-export const READ_USER_MD_TOOL = "qq_read_user_md"
-
-/** 读取用户画像的工具名。 */
-export const USER_PROFILE_TOOL = "qq_user_profile"
-
-/** 写入用户画像的工具名。 */
-export const USER_PROFILE_WRITE_TOOL = "qq_user_profile_write"
 
 /** 注入文本里每份文件的上限：超出的部分温和截断。 */
 export const USER_CONTEXT_MAX_CHARS = 2000
