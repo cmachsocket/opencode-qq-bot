@@ -166,5 +166,4 @@ export const RUNTIME_FIELDS: readonly ConfigField[] = [
     min: 1,
     step: 1,
   },
-
 ]

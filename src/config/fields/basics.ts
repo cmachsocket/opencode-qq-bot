@@ -231,5 +231,4 @@ export const BASICS_FIELDS: readonly ConfigField[] = [
     min: 0,
     exclusiveMin: true,
   },
-
 ]

@@ -56,7 +56,7 @@ AstrBot 自己充当 agent runtime（44 个 provider、工具循环、OS 沙箱�
 | A1  | 限流缺 `stall` 一档 | **已实现**   | `src/rate-limit.ts`                                     | `rateLimit.stall` 只让每分钟窗口睡到窗口结束再发，每小时上限仍然直接拒绝                |
 | A2  | 唤醒判定过简        | **已实现**   | `src/overrides/decision.ts`、`src/naplink/render.ts`    | 全局 `wake.*` 策略 + 每会话覆盖；忽略 @all、群内首段 @别人不唤醒、回复自己必回          |
 | A3  | 白名单只有 allow    | **部分实现** | `src/access.ts`                                         | 已有 allow / deny 双列表与 owner / 管理员角色；群管理员分级未做                         |
-| B1  | 分段回复节奏固定    | **已实现**   | `src/tools/qq/send/`、`src/outbound.ts`               | `reply.*`：随机段间隔、单段 150 字、超 1500 字自动转合并转发                            |
+| B1  | 分段回复节奏固定    | **已实现**   | `src/tools/qq/send/`、`src/outbound.ts`                 | `reply.*`：随机段间隔、单段 150 字、超 1500 字自动转合并转发                            |
 | B2  | 群消息历史不落库    | **待商讨**   | `src/naplink/history.ts`                                | 依赖 B2「分对象记忆存储」的结论；落库 = 新增一份数据留存面                              |
 | B3  | 主动回复策略简陋    | **已实现**   | `src/overrides/decision.ts`、`src/session/proactive.ts` | 会话覆盖里的 `proactive.enabled` 圈定哪些聊天参与 + 每会话 `proactive.startProbability` |
 | B4  | 失败文案不可配      | **待实现**   | `src/session/manager.ts`                                | 兜底已实现，文案硬编码                                                                  |

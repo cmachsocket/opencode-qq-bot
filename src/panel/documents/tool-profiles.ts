@@ -4,7 +4,15 @@ import { knownSecrets } from "../../known-secrets"
 import { copyToSafeMap, hasKey, isPlainObject, safeMap } from "../../safe-object"
 import { parseToolPolicy, resolveToolProfilesPath } from "../../tools/policy"
 import type { PanelRuntime } from "../runtime"
-import { BUILTIN_PROFILES, isProfileName, maskView, readJsonFile, TOOL_POLICY_KEYS, withDocumentLock, writeDocument } from "./shared"
+import {
+  BUILTIN_PROFILES,
+  isProfileName,
+  maskView,
+  readJsonFile,
+  TOOL_POLICY_KEYS,
+  withDocumentLock,
+  writeDocument,
+} from "./shared"
 import type { DocumentProblem, DocumentSaveResult, DocumentView } from "./types"
 
 export function toolProfilesPath(runtime: PanelRuntime): string {

@@ -192,5 +192,4 @@ export const MESSAGING_FIELDS: readonly ConfigField[] = [
     default: true,
     hot: true,
   },
-
 ]

@@ -98,7 +98,8 @@ export async function writeDocument(path: string, value: unknown): Promise<void>
   await writeJsonAtomic(path, value)
 }
 
-export type SaveOutcome<T> = { status: "saved"; result: T } | { status: "invalid" } | { status: "busy" }
+export type SaveOutcome<T> =
+  { status: "saved"; result: T } | { status: "invalid" } | { status: "busy" }
 
 export async function withDocumentLock<T>(
   logger: Logger,

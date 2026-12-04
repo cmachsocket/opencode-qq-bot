@@ -32,9 +32,7 @@ export interface LocalPartOptions {
 }
 
 /** 装好命令表并注册本地工具与钩子。 */
-export async function createLocalPart(
-  options: LocalPartOptions,
-): Promise<{
+export async function createLocalPart(options: LocalPartOptions): Promise<{
   commands: readonly CommandDefinition[]
   replyTo: (target: ChatTarget, content: string) => Promise<void>
 }> {

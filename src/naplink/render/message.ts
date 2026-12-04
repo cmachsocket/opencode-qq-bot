@@ -7,7 +7,12 @@ import {
 } from "../../model-view"
 import type { PromptFile } from "../media"
 import { createPromptBudget, type PromptBudget } from "./budget"
-import { createForwardBudget, describeSegment, renderForward, renderForwardSegments } from "./forward"
+import {
+  createForwardBudget,
+  describeSegment,
+  renderForward,
+  renderForwardSegments,
+} from "./forward"
 import { resolveUserName } from "./names"
 import { renderDocument, renderImage } from "./parts"
 import { segments } from "./segments"

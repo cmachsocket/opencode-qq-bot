@@ -3,7 +3,12 @@
  */
 
 import type { Hono } from "hono"
-import { readChatOverrides, readToolProfiles, saveChatOverrides, saveToolProfiles } from "../documents"
+import {
+  readChatOverrides,
+  readToolProfiles,
+  saveChatOverrides,
+  saveToolProfiles,
+} from "../documents"
 import { readJsonBody } from "../http"
 import type { PanelAppOptions } from "../options"
 

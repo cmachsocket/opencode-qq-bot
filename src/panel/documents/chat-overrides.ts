@@ -3,10 +3,22 @@
 import { allowedTargets, isTargetAllowed } from "../../access"
 import { parseTargetKey, targetKey } from "../../chat"
 import { knownSecrets } from "../../known-secrets"
-import { CHAT_OVERRIDE_FIELDS, parseChatOverrides, resolveChatOverridesPath, type ChatOverride } from "../../overrides"
+import {
+  CHAT_OVERRIDE_FIELDS,
+  parseChatOverrides,
+  resolveChatOverridesPath,
+  type ChatOverride,
+} from "../../overrides"
 import { copyToSafeMap, hasKey, isPlainObject, safeMap } from "../../safe-object"
 import type { PanelRuntime } from "../runtime"
-import { CHAT_OVERRIDE_KEYS, maskView, readJsonFile, soulParseOptions, withDocumentLock, writeDocument } from "./shared"
+import {
+  CHAT_OVERRIDE_KEYS,
+  maskView,
+  readJsonFile,
+  soulParseOptions,
+  withDocumentLock,
+  writeDocument,
+} from "./shared"
 import { parseToolPolicy } from "../../tools/policy"
 import { toolProfilesPath } from "./tool-profiles"
 import type { AdmittedChats, ChatOverridesView, DocumentProblem, DocumentSaveResult } from "./types"

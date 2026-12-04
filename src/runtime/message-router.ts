@@ -17,12 +17,7 @@ import { resolveUserName } from "../naplink/render"
 import type { Tracer } from "../trace"
 import { adoptPendingHandover } from "./chat-claim"
 import type { ChatOwnership, ChatRole } from "./chat-ownership"
-import {
-  collectDiaryLine,
-  eventTarget,
-  handleInboundMessage,
-  type InboundDeps,
-} from "./inbound"
+import { collectDiaryLine, eventTarget, handleInboundMessage, type InboundDeps } from "./inbound"
 
 export { eventTarget, messageText } from "./inbound"
 
@@ -62,7 +57,6 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     }
     return mutex
   }
-
 
   const scheduleMessage = (event: MessageEvent): void => {
     const target = eventTarget(event)
