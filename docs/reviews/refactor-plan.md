@@ -3,7 +3,8 @@
 审计对象：`src/` 全量（2026-12 的架构维度审计，不涉及正确性判断）。
 正确性维度另有 [`session-audit.md`](session-audit.md)，两份结论互补，不冲突。
 
-状态：**六个阶段全部实施完毕**，验收通过；随后又做了一轮「清空体积豁免名单」。
+状态：**六个阶段全部实施完毕**，验收通过；随后又做了两轮「清空体积豁免名单」，
+体积护栏现在对全仓生效，没有例外名单。
 
 ## 进度
 
@@ -15,23 +16,23 @@
 | 四：拆 `src/tools/qq.ts`          | ✅   | 1446 → `src/tools/qq/` 目录（7 个文件），工具名与注册选项收口                                   |
 | 五：拆 `src/index.ts`             | ✅   | 1254 → 413 行；新增 `runtime/{bootstrap,service-lock,chat-claim,build,message-router,carry}.ts` |
 | 六：边界收紧                      | ✅   | `PanelRuntime` 一次性注入、`src/overrides/` 拆成 core/decision、eslint 补体积护栏               |
-| 七：清空体积豁免名单              | 🔄   | 11 个历史大文件与 8 处巨型函数逐个拆开，豁免名单只剩 `src/session/manager.ts`                   |
+| 七：清空体积豁免名单              | ✅   | 11 个历史大文件与 8 处巨型函数逐个拆开，豁免名单已清空                                          |
 
 ## 结果
 
 | 指标                     | 重构前              | 重构后                                             |
 | ------------------------ | ------------------- | -------------------------------------------------- |
 | `src/index.ts`           | 1254 行             | 276 行                                             |
-| `src/session/manager.ts` | 3067 行             | 2268 行                                            |
+| `src/session/manager.ts` | 3067 行             | 拆成 `session/manager/` 目录（13 个文件）          |
 | `src/tools/qq.ts`        | 1577 行             | 拆成 7 个文件（合计约 1470 行）                    |
 | `src/overrides.ts`       | 535 行              | 拆成 `overrides/core.ts` + `overrides/decision.ts` |
-| 单文件上限               | 无护栏              | 500 行（历史大文件单独钉住）                       |
-| 单函数上限               | 无护栏              | 150 行（历史巨型函数单独钉住）                     |
+| 单文件上限               | 无护栏              | 500 行（全仓生效，无例外）                         |
+| 单函数上限               | 无护栏              | 150 行（全仓生效，无例外）                         |
 | 循环依赖                 | 0                   | 0                                                  |
 | 测试                     | 66 文件 / 1299 用例 | 66 文件 / 1314 用例                                |
 
-`eslint.config.js` 里的 `legacySizeLimits` 是棘轮：历史大文件与巨型函数按现状钉住，
-拆一个降一个，不给它们继续长大的余地。
+`eslint.config.js` 里的体积护栏现在没有例外名单：拆一个降一个的历史豁免已经全部清空，
+新写的代码与拆完的代码受同一条线管。
 
 ## 第二轮：清空体积豁免名单
 
@@ -49,9 +50,18 @@
 | `src/runtime/local.ts`          | `registerLocal` 185 行              | 上下文钩子搬进 `runtime/context-hook.ts`                                               |
 | `src/runtime/message-router.ts` | `createMessageRouter` 199 行        | 入站消息处理搬进 `runtime/inbound.ts`                                                  |
 | `src/tools/qq/send.ts`          | 575 行 + `registerSendTools` 517 行 | 拆成 `tools/qq/send/` 目录（9 个文件），共用的发送动作收在 `helpers.ts`                |
+| `src/session/manager.ts`        | 2268 行 + 100 个方法                | 拆成 `session/manager/` 目录（13 个文件）：门面只转发，逻辑按职责分模块                |
 
 拆分过程中发现并修掉三处回归：媒体清理定时器在搬移时丢失、`注销工具` 卸载步骤被登记两次、
 `停止接管重试定时器` 卸载步骤漏登记。三处都以「原文件的卸载步骤清单」逐条比对为准。
+
+`src/session/manager.ts` 这一项单独说明：原来的类有 24 个实例字段、100 个方法，
+拆开后是一个只做转发的门面类（`SessionManager`）加一个内部状态持有者（`ManagerImpl`），
+真正的逻辑落在十个按职责划分的模块里——状态访问器、共享存储写入、启动读回、
+消息去重、轮次、投递、缓冲、交接、生命周期。
+各模块之间只通过 `ManagerHost` 这个接口打交道，彼此不持有引用，所以模块依赖是单向的。
+搬移前后逐个方法比对过：99 个方法的函数体与签名在归一化后完全一致，
+`SessionManager` 的 37 个 public 方法签名不变。
 
 ## 结论
 
@@ -280,12 +290,12 @@ bun run format      # prettier --write .
   以 `tests/runtime-handover.test.ts` 与 `tests/handover-storage.test.ts` 为准。
 - 阶段四改了工具注册顺序（按族分批注册），功能等价；
   清单自校验与测试断言都是集合比较，顺序变化不影响。
-- **体积护栏只挡住了新代码**：历史大文件与巨型函数按现状钉在
-  `legacySizeLimits` 名单里，拆一个降一个。现在名单里只剩
-  `src/session/manager.ts`（1666 行），它仍是 2271 行门面类里的主体，
-  内部 14 个职责簇只搬走了存储 schema、交接与查找三块。
-  真正的拆分（`SessionStore` / `ChatQueue` / `TurnTracker`）
-  需要动 37 个 public 方法的调用链，本轮没做。
+- **体积护栏已经对全仓生效**：`legacySizeLimits` 名单清空，没有例外。
+  下一步要盯的是别再长回去——`src/session/manager/` 里的模块各自都留了余量，
+  新的职责应该进新文件，而不是塞进已有的模块。
+- `src/session/manager/` 的门面类仍然有 37 个 public 方法要转发；
+  内部状态集中在 `ManagerImpl` 一个类里（24 个字段）。
+  如果还要再拆，得先给 `ManagerHost` 分层，而不是继续加字段。
 - 这一轮的搬移都是等价变形，行为不变；但搬得越多，越要靠
   「原文件的卸载步骤清单」这类可比对的清单兜底，
   不能只看测试是否全绿。

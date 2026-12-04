@@ -237,12 +237,12 @@ qq-bridge 把这些也自己做了一遍（39 个 MCP 工具 + token 台账）�
 | 模型已经调用过发送工具（`awaitingSend` 为假） | 不发                                    | 已经回过话，不再补一条噪音            |
 | 主动说话失败                                  | 不发                                    | 主动搭话失败不往群里道歉              |
 
-- 文案写死在 `src/session/manager.ts`（`FAILURE_NOTICE` / `INTERRUPTED_NOTICE`），不带任何上游错误、路径或凭证。
+- 文案写死在 `src/session/storage-schema.ts`（`FAILURE_NOTICE` / `INTERRUPTED_NOTICE`），不带任何上游错误、路径或凭证。
 - 节流：同一目标 5 分钟内最多一条（`FAILURE_NOTICE_INTERVAL_MS`），连续失败不会刷屏。
 - 提示本身走插件自己的发送通道（`sendPlainMessage` + 限流器），不占用模型发送额度。
 - 提示发送失败只写日志，不影响缓存消息的投递。
 
-落地位置：`src/session/manager.ts`（`notifyFailure`、`handleExecutionEnd`、投递上限分支）、`src/index.ts`（注入发送通道）。测试见 `tests/manager.test.ts`。
+落地位置：`src/session/manager/turns.ts`（`notifyFailure`）、`src/session/manager/delivery.ts`（`handleExecutionEnd`、投递上限分支）、`src/index.ts`（注入发送通道）。测试见 `tests/manager.test.ts`。
 
 ### A4 / B3 / B4 的落地方式（已实现）
 
@@ -282,7 +282,7 @@ qq-bridge 把这些也自己做了一遍（39 个 MCP 工具 + token 台账）�
   即使 admin 档放行也不会开出不按聊天收窄的子会话。
 
 落地位置：`src/tools/policy.ts`、`src/tools/policy-guard.ts`、`src/commands.ts`、
-`src/session/manager.ts`（`resetTarget`）、`src/index.ts`。测试见 `tests/policy.test.ts`、
+`src/session/manager/lifecycle.ts`（`resetTarget`）、`src/index.ts`。测试见 `tests/policy.test.ts`、
 `tests/commands.test.ts`、`tests/manager.test.ts`。
 
 ### C1 / C3 / C4 的落地方式（已实现）
@@ -397,7 +397,7 @@ qq-bridge 的两层闸门在 OpenCode V2 插件 API 里都有对应原语，不�
 - 补不满时不做说明，能补多少算多少。
 - 群聊与私聊都补；历史条数由 `history.count`（`QQ_HISTORY_COUNT`）控制，`0` 表示关闭。
 
-位置：`src/naplink/history.ts`、`src/session/manager.ts`
+位置：`src/naplink/history.ts`、`src/session/manager/`
 
 ---
 

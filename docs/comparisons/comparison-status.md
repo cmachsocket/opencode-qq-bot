@@ -32,16 +32,16 @@
 | B1  | 冷启动补历史             | **已实现** | `src/naplink/history.ts`、`tests/history.test.ts`                                                      | 新建会话时一次性补齐最近 N 条；是补齐，不是落库，不新增工具面                                           |
 | B2  | 分对象的记忆存储         | **待商讨** | —                                                                                                      | 优先级低（已有 opencode-mem 时收益有限）                                                                |
 | B3  | QQ 侧管理命令            | **已实现** | `src/commands.ts`、`src/tui-commands.ts`、`tests/commands.test.ts`                                     | QQ 与 TUI 共用一张命令表；QQ 侧只在 owner 与管理员自己的私聊生效                                        |
-| B4  | 会话重置 / 退役          | **已实现** | `src/session/manager.ts`（`resetTarget`）、`tests/manager.test.ts`                                     | `/reset <目标>` 先打断执行中的回合再删会话，下一条消息重开并补历史                                      |
+| B4  | 会话重置 / 退役          | **已实现** | `src/session/manager/lifecycle.ts`（`resetTarget`）、`tests/manager.test.ts`                           | `/reset <目标>` 先打断执行中的回合再删会话，下一条消息重开并补历史                                      |
 | B5  | 出站文本质量             | **已实现** | `src/outbound.ts`、`tests/outbound.test.ts`                                                            | `remove-markdown` + `Intl.Segmenter` 字素簇切分；只作用于模型产出文本                                   |
-| B6  | 失败兜底文案             | **已实现** | `src/session/manager.ts`（`notifyFailure`）、`tests/manager.test.ts`                                   | 固定文案 + 每目标冷却，连续失败只提示一次；上游异常原文只进日志                                         |
+| B6  | 失败兜底文案             | **已实现** | `src/session/manager/turns.ts`（`notifyFailure`）、`tests/manager.test.ts`                             | 固定文案 + 每目标冷却，连续失败只提示一次；上游异常原文只进日志                                         |
 | B7  | 通知事件订阅             | **已实现** | `src/events/notice.ts`、`src/events/store.ts`、`tests/events.test.ts`                                  | 可配置订阅类别与通知类型；只记日志并注入上下文，不自己起一轮；默认只订阅消息类                          |
 | C1  | 持续集成                 | **已实现** | `.github/workflows/ci.yml`                                                                             | 隐私扫描 → 冻结安装 → `tsc --noEmit` → `eslint .` → `prettier --check .` → `vitest run` → `bun audit`   |
 | C2  | 隐私扫描                 | **已实现** | CI 阶段、`scripts/trufflehog.yml`                                                                      | 扫工作树与 git 历史：QQ 号、凭证赋值、PEM、绝对路径                                                     |
 | C3  | 安全基线与漏洞报告       | **已实现** | `SECURITY.md`、`docs/reference/security-baseline.md`、`NOTICE`                                         | 信任边界、数据流、不变量清单，每条带实现与测试落点                                                      |
 | C4  | 发布流程                 | **已实现** | `.github/workflows/release.yml`、`scripts/release-check.ts`、`docs/guide/release.md`                   | tag `v*` 触发；先跑完整门禁，再暂存发布并建 GitHub Release                                              |
 | C5  | 日志文件与脱敏           | **已实现** | `src/logger.ts`、`tests/logger.test.ts`                                                                | `winston` + `winston-daily-rotate-file`，文件轮转 + 出站脱敏                                            |
-| C6  | 配置面扩展               | **已实现** | `src/access.ts`、`src/overrides/core.ts`、`src/session/soul.ts`、`src/session/manager.ts`              | allow / deny 双列表与 owner 豁免；每会话覆盖唤醒、主动说话、agent、模型与角色设定                       |
+| C6  | 配置面扩展               | **已实现** | `src/access.ts`、`src/overrides/core.ts`、`src/session/soul.ts`、`src/session/manager/`                | allow / deny 双列表与 owner 豁免；每会话覆盖唤醒、主动说话、agent、模型与角色设定                       |
 | D1  | 只含 QQ 表情的消息被丢弃 | **已修复** | `src/naplink/render.ts`、`tests/render.test.ts`                                                        | 门卫改按可渲染段类型放行，与渲染分支一一对应                                                            |
 
 ---
@@ -59,7 +59,7 @@ AstrBot 自己充当 agent runtime（44 个 provider、工具循环、OS 沙箱�
 | B1  | 分段回复节奏固定    | **已实现**   | `src/tools/qq/send/`、`src/outbound.ts`                 | `reply.*`：随机段间隔、单段 150 字、超 1500 字自动转合并转发                            |
 | B2  | 群消息历史不落库    | **待商讨**   | `src/naplink/history.ts`                                | 依赖 B2「分对象记忆存储」的结论；落库 = 新增一份数据留存面                              |
 | B3  | 主动回复策略简陋    | **已实现**   | `src/overrides/decision.ts`、`src/session/proactive.ts` | 会话覆盖里的 `proactive.enabled` 圈定哪些聊天参与 + 每会话 `proactive.startProbability` |
-| B4  | 失败文案不可配      | **待实现**   | `src/session/manager.ts`                                | 兜底已实现，文案硬编码                                                                  |
+| B4  | 失败文案不可配      | **待实现**   | `src/session/manager/turns.ts`                          | 兜底已实现，文案硬编码                                                                  |
 | C1  | 无调用链追踪        | **已实现**   | `src/trace.ts`                                          | `trace_id` / `span_id` 贯穿事件接收 → 模型起跑 → 模型处理 → 出站回复                    |
 | C2  | 配置写入无原子性    | **待实现**   | `src/config.ts`                                         | 配置文件只读，没有写入路径；运行状态走 `ctx.storage.set`，未做临时文件 + rename         |
 | C3  | 面板 API 无契约真源 | **待实现**   | —                                                       | 面板尚未开工，开工时的做法参照                                                          |

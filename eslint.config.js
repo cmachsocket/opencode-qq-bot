@@ -41,16 +41,6 @@ const sizeLimits = {
   "max-lines-per-function": ["error", { max: 150, skipBlankLines: true, skipComments: true }],
 }
 
-/** 历史大文件与巨型函数：上限按现状钉住，拆完一个就把这里的数字调低。 */
-const legacySizeLimits = {
-  "src/session/manager.ts": { "max-lines": 1700 },
-}
-
-/** 把上限数字补成 eslint 的完整规则写法。 */
-function limitRule(max) {
-  return ["error", { max, skipBlankLines: true, skipComments: true }]
-}
-
 export default tseslint.config(
   {
     ignores: ["node_modules/**", "dist/**", "coverage/**", "web/**"],
@@ -75,8 +65,4 @@ export default tseslint.config(
     files: ["src/**/*.ts"],
     rules: sizeLimits,
   },
-  ...Object.entries(legacySizeLimits).map(([file, limits]) => ({
-    files: [file],
-    rules: Object.fromEntries(Object.entries(limits).map(([rule, max]) => [rule, limitRule(max)])),
-  })),
 )
