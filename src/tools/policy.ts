@@ -4,6 +4,7 @@ import type { ChatTarget } from "../chat"
 import type { QQBotConfig } from "../config"
 import type { Logger } from "../logger"
 import { hasKey, isSafeKey, safeMap } from "../safe-object"
+import { QQ_TOOL_NAMES } from "./names"
 
 /**
  * 消息发送者的角色，决定用哪一档工具配置。
@@ -41,45 +42,85 @@ export interface ToolPolicyFile {
 }
 
 /**
- * 只对 owner 与 admin 开放的工具。
+ * 受限工具与它们的最低可用角色。
  *
- * 日记记录聊天内容，发文件能把本地文件送出去，收藏表情会往本机写文件，
- * 取文件会把本机路径与别的聊天留下的文件暴露出来：四者都只给管理档。
- * 用 deny 而不是不放进 allow，
- * 是为了用户自定义配置档时也不会误放开。
+ * 日记记录聊天内容，写用户画像能把持久指令留在模型上下文里，
+ * 发文件能把本地文件送出去，收藏表情会往本机写文件，
+ * 取文件会把本机路径与别的聊天留下的文件暴露出来：这些都只给管理档。
+ *
+ * 表里只写受限工具：普通成员能用的工具不写进来。
+ * 配置档只按工具名分配，这里按角色再收一次 —— 用户自定义档位写得再宽，
+ * 低于最低角色的会话也拿不到。owner 与 admin 共用 `admin` 档，
+ * 所以「admin 不能用日记」只能在这里判定，不能写进 `admin` 档的 deny：那会把 owner 一起禁掉。
  */
-const ADMIN_DENY = ["qq_diary_*", "qq_send_file", "qq_collect_sticker", "qq_download_file"]
+const TOOL_MIN_ROLE: readonly { pattern: string; role: Role }[] = [
+  { pattern: "qq_diary_*", role: "owner" },
+  { pattern: "qq_user_profile_write", role: "owner" },
+  { pattern: "qq_collect_sticker", role: "admin" },
+  { pattern: "qq_download_file", role: "admin" },
+  { pattern: "qq_send_file", role: "admin" },
+]
+
+/** 角色的高低：owner 最大，主动说话最低。 */
+const ROLE_RANK: Record<Role, number> = { owner: 3, admin: 2, member: 1, proactive: 0 }
+
+/** 受限工具的匹配模式；默认配置档的 deny 与运行时的角色闸门都按它来。 */
+export const RESTRICTED_PATTERNS: readonly string[] = TOOL_MIN_ROLE.map((item) => item.pattern)
 
 /**
- * 只有 owner 能用的工具。
+ * 这个工具至少要多高的角色才能用。
  *
- * owner 与 admin 共用 `admin` 档，所以「admin 不能用日记」只能在这里按角色判定，
- * 不能写进 `admin` 档的 deny：那会把 owner 一起禁掉。
- *
- * 写用户画像的工具也在表里：画像正文会以系统提示的身份回到模型上下文，
- * 群友能写就等于能在后续会话里留下持久指令。
+ * @returns 没有限制时返回 undefined。
  */
-const OWNER_ONLY = ["qq_diary_*", "qq_user_profile_write"]
+export function minRoleOf(tool: string): Role | undefined {
+  for (const item of TOOL_MIN_ROLE) {
+    if (globMatch(item.pattern, tool)) return item.role
+  }
+  return undefined
+}
 
 /**
- * 只有管理角色（owner 与 admin）能用的工具。
+ * 这个角色够不够用某个工具。
  *
- * 按角色判定：用户自定义配置档写得多开放，这里也要再收一次。
+ * 主动说话的权限最低：它没有人参与，不能借聊天里出现过管理者的机会提权。
  */
-const ADMIN_ONLY = ["qq_collect_sticker", "qq_download_file"]
+export function roleSatisfies(role: Role, required: Role): boolean {
+  return ROLE_RANK[role] >= ROLE_RANK[required]
+}
+
+/**
+ * 受限模式实际覆盖到的工具名。
+ *
+ * 模式写错（工具改名、拼错字母）不会报错，只会静默失效：
+ * 这份清单按真实工具名算出来，测试据此能发现写错的模式。
+ *
+ * @param names 要检查的工具名，默认是全部 QQ 工具。
+ */
+export function restrictedToolNames(names: readonly string[] = QQ_TOOL_NAMES): string[] {
+  return names.filter((name) => minRoleOf(name) !== undefined)
+}
 
 /** 内置默认值：普通聊天只留联网搜索、网页抓取和发消息工具，管理档全开。 */
 export function defaultToolPolicy(): ToolPolicyFile {
   const profiles = safeMap<ToolProfile>()
-  profiles.chat = { allow: ["websearch", "webfetch", "qq_*"], deny: [...ADMIN_DENY] }
-  profiles.readonly = { allow: ["read", "glob", "grep", "qq_*"], deny: [...ADMIN_DENY] }
+  profiles.chat = { allow: ["websearch", "webfetch", "qq_*"], deny: [...RESTRICTED_PATTERNS] }
+  profiles.readonly = { allow: ["read", "glob", "grep", "qq_*"], deny: [...RESTRICTED_PATTERNS] }
   // 主动说话没有人参与，权限不能跟着聊天内容走：与普通聊天同档。
-  profiles.proactive = { allow: ["websearch", "webfetch", "qq_*"], deny: [...ADMIN_DENY] }
+  profiles.proactive = { allow: ["websearch", "webfetch", "qq_*"], deny: [...RESTRICTED_PATTERNS] }
   profiles.admin = { allow: ["*"], deny: [] }
   return {
     defaultProfile: "chat",
     profiles,
   }
+}
+
+/**
+ * 随包分发的示例文件内容。
+ *
+ * 由内置默认值生成：示例与代码各写一份时，deny 清单一定会漂移。
+ */
+export function toolPolicyExampleJson(): string {
+  return `${JSON.stringify(defaultToolPolicy(), null, 2)}\n`
 }
 
 /** 默认的配置文件位置：工作目录 `config/` 下的 `tool-profiles.json`。 */
@@ -281,17 +322,11 @@ export class ToolPolicy {
       return new Set<string>()
     }
     const allowed = new Set(allowedTools(definition, names))
-    // 配置档只按工具名分配，日记这类只给 owner 的工具要在这里再按角色收一次。
-    if (role !== "owner") {
-      for (const tool of allowed) {
-        if (OWNER_ONLY.some((pattern) => globMatch(pattern, tool))) allowed.delete(tool)
-      }
-    }
-    // 收藏表情会往本机写文件：只有管理角色能用，配置档放开也不行。
-    if (role !== "owner" && role !== "admin") {
-      for (const tool of allowed) {
-        if (ADMIN_ONLY.some((pattern) => globMatch(pattern, tool))) allowed.delete(tool)
-      }
+    // 配置档只按工具名分配，受限工具要在这里按角色再收一次：
+    // 用户自定义档位写得再宽，低于最低角色的会话也拿不到。
+    for (const tool of allowed) {
+      const required = minRoleOf(tool)
+      if (required && !roleSatisfies(role, required)) allowed.delete(tool)
     }
     return allowed
   }

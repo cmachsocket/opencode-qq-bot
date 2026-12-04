@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { Logger } from "../logger"
 import type { SessionManager, Turn } from "../session/manager"
+import { isOutboundTool } from "./names"
 
 /** 连续调用发送工具时回给模型的说明。 */
 export const DUPLICATE_SEND_REFUSAL =
@@ -9,8 +10,7 @@ export const DUPLICATE_SEND_REFUSAL =
 /** `/stop` 之后仍要发送时回给模型的说明。 */
 export const STOPPED_SEND_REFUSAL = "这一轮已被用户停止，不要再发送消息。等用户发来新消息再继续。"
 
-/** 匹配 qq_send_message 与 qq_delete_message 等出站动作；钩子里可能带或不带命名空间。 */
-const SEND_TOOL = /^(?:qq_)?(?:send[_-]|delete_message$)/
+/** 出站动作的判定走工具名单：新增出站工具时不用再改这里的正则。 */
 
 interface LastCall {
   /** 所属轮次；轮次变化时重新计数，避免上一轮的最后一次发送影响下一轮。 */
@@ -40,7 +40,7 @@ export async function registerSendGuard(
     const active = manager.activeTurn(event.sessionID)
     if (!active) {
       // `/stop` 之后上游那一轮可能还在跑：这时不让它再往聊天里发消息。
-      if (SEND_TOOL.test(event.tool) && manager.isStopped(event.sessionID)) {
+      if (isOutboundTool(event.tool) && manager.isStopped(event.sessionID)) {
         logger.warn(`会话已被停止，拒绝调用 ${event.tool}`)
         throw new Error(STOPPED_SEND_REFUSAL)
       }
@@ -48,7 +48,7 @@ export async function registerSendGuard(
     }
     const turn = active.turn
     const previous = last.get(event.sessionID)
-    const send = SEND_TOOL.test(event.tool)
+    const send = isOutboundTool(event.tool)
     if (previous !== undefined && previous.turn === turn && previous.send && send) {
       // 保持上一条已放行调用的记录：被拒绝的调用不改变状态，连续重试会一直被拒绝。
       logger.warn(`模型连续调用 ${event.tool}，已拒绝`)

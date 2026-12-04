@@ -1,15 +1,21 @@
 import { describe, expect, it, vi } from "vitest"
-import { mkdtemp, writeFile, utimes } from "node:fs/promises"
+import { mkdtemp, readFile, writeFile, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   allowedTools,
   defaultToolPolicy,
   globMatch,
+  minRoleOf,
   parseToolPolicy,
   profileNameFor,
+  RESTRICTED_PATTERNS,
+  restrictedToolNames,
+  roleSatisfies,
   ToolPolicy,
+  toolPolicyExampleJson,
 } from "../src/tools/policy"
+import { QQ_TOOL_NAMES } from "../src/tools/names"
 import type { Logger } from "../src/logger"
 
 const logger: Logger = {
@@ -335,5 +341,68 @@ describe("ToolPolicy", () => {
     await utimes(path, later, later)
 
     expect((await policy.current()).defaultProfile).toBe("readonly")
+  })
+})
+
+describe("受限工具表", () => {
+  it("受限期最低角色与预期一致", () => {
+    expect(minRoleOf("qq_diary_write")).toBe("owner")
+    expect(minRoleOf("qq_diary_read")).toBe("owner")
+    expect(minRoleOf("qq_diary_list")).toBe("owner")
+    expect(minRoleOf("qq_user_profile_write")).toBe("owner")
+    expect(minRoleOf("qq_collect_sticker")).toBe("admin")
+    expect(minRoleOf("qq_download_file")).toBe("admin")
+    expect(minRoleOf("qq_send_file")).toBe("admin")
+    expect(minRoleOf("qq_send_message")).toBeUndefined()
+    expect(minRoleOf("qq_user_profile")).toBeUndefined()
+  })
+
+  it("角色高低按 owner > admin > member > proactive", () => {
+    expect(roleSatisfies("owner", "admin")).toBe(true)
+    expect(roleSatisfies("admin", "admin")).toBe(true)
+    expect(roleSatisfies("member", "admin")).toBe(false)
+    expect(roleSatisfies("proactive", "member")).toBe(false)
+  })
+
+  it("受限模式命中真实存在的工具", () => {
+    // 模式写错（工具改名、拼错字母）不会报错，只会静默失效。
+    expect(restrictedToolNames()).toEqual([
+      "qq_send_file",
+      "qq_collect_sticker",
+      "qq_download_file",
+      "qq_diary_write",
+      "qq_diary_read",
+      "qq_diary_list",
+      "qq_user_profile_write",
+    ])
+  })
+
+  it("每个受限模式都命中了至少一个工具", () => {
+    for (const pattern of RESTRICTED_PATTERNS) {
+      expect(
+        QQ_TOOL_NAMES.some((name) => globMatch(pattern, name)),
+        `受限模式 ${pattern} 没有命中任何工具`,
+      ).toBe(true)
+    }
+  })
+
+  it("成员拿不到受限工具，管理员拿得到日记之外的那些", () => {
+    const file = defaultToolPolicy()
+    expect(allowedTools(file.profiles.chat!, QQ_TOOL_NAMES)).not.toContain("qq_send_file")
+    expect(allowedTools(file.profiles.admin!, ["qq_send_file", "qq_download_file"])).toEqual([
+      "qq_send_file",
+      "qq_download_file",
+    ])
+  })
+})
+
+describe("随包分发的示例文件", () => {
+  it("内容与内置默认值一致", async () => {
+    const shipped = await readFile(
+      new URL("../tool-profiles.example.json", import.meta.url),
+      "utf8",
+    )
+    // 比内容而不是比文本：示例文件由 prettier 排版，缩进与换行不算差异。
+    expect(JSON.parse(shipped)).toEqual(JSON.parse(toolPolicyExampleJson()))
   })
 })

@@ -4,7 +4,7 @@ import type { Logger } from "../logger"
 import type { ChatOverrides } from "../overrides"
 import type { SessionManager } from "../session/manager"
 import type { ToolPolicy } from "./policy"
-import { QQ_REQUEST_REPLY_TOOL } from "./qq"
+import { QQ_REQUEST_REPLY_TOOL } from "./names"
 
 /** 会开启独立会话的工具名；不同版本分别叫 subagent 与 task。 */
 const SUBAGENT_TOOLS = new Set(["subagent", "task"])
