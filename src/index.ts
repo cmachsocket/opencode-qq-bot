@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { delay } from "./async"
 import { targetKey } from "./chat"
-import { CleanupOrder } from "./cleanup"
+import { Cleanup, CleanupOrder } from "./cleanup"
 import { claimInstance, notifyLockReleased, panelOwner, type PluginInstance } from "./instance"
 import { KeepAlive } from "./keepalive"
 import { setLogLevel, type Logger } from "./logger"
@@ -31,6 +31,19 @@ import { chatTargetForWorkspace } from "./workspace"
  * 否则它会原样落进日志文件。面板令牌同样算进来：它能进日志文件就等于面板失守。
  */
 export { knownSecrets }
+
+/**
+ * 最近一次初始化登记的清理链：只给测试用。
+ *
+ * 清理链本身不对外暴露，启动顺序与清理链的快照测试要看到每一步的登记情况，
+ * 这里留一个只读入口。插件运行时不会读它。
+ */
+let lastCleanup: Cleanup | undefined
+
+/** 取最近一次初始化登记的清理链；还没初始化过返回 undefined。 */
+export function lastCleanupChain(): Cleanup | undefined {
+  return lastCleanup
+}
 
 /**
  * 接管同目录的旧实例：先把它卸载干净。
@@ -157,6 +170,7 @@ const initializer = {
       serviceLock,
       lease,
     })
+    lastCleanup = cleanup
 
     await disposePreviousInstance(previous, logger)
 
