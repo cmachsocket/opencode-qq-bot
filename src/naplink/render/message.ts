@@ -29,6 +29,7 @@ async function fetchVoiceText(ctx: RenderContext, messageId: number | undefined)
     const result = await ctx.api.fetchPttText(messageId)
     return result?.text?.trim() ?? ""
   } catch (error) {
+    // 转写失败只丢这一段的文本，整条消息照常渲染。
     ctx.logger.warn(`语音转文字失败 message_id=${messageId}`, error)
     return ""
   }

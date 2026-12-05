@@ -61,6 +61,11 @@ export class Cleanup {
     return this.started
   }
 
+  /** 已登记步骤的名称、顺序与登记次序，供测试核对清理链。 */
+  get snapshot(): ReadonlyArray<{ name: string; order: number }> {
+    return this.steps.map(({ name, order }) => ({ name, order }))
+  }
+
   /**
    * 执行全部清理。
    *

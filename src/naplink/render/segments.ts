@@ -2,6 +2,7 @@ import type { MessageSegment } from "@naplink/naplink"
 import { isCustomFaceImage } from "../../emoji/favorites"
 import { sanitizeUntrustedText } from "../../model-view"
 
+/** NapCat 的 forward 段不在 SDK 类型里，这里补进判别联合。 */
 interface ForwardSegment {
   type: "forward"
   data: { id?: string }

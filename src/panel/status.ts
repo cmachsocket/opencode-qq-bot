@@ -172,7 +172,7 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
         port: config.panel.port,
         state: runtime.panelState,
         ...(runtime.panelReason ? { reason: runtime.panelReason } : {}),
-        lockHeld: runtime.lockHeld?.() ?? false,
+        lockHeld: runtime.lockHeld(),
       },
     },
     connection: {

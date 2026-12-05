@@ -19,6 +19,7 @@ import {
 import { imagePlaceholder } from "./segments"
 import type { RenderContext } from "./types"
 
+/** 补全直链时的上下文：按会话类型带上对端号码。 */
 function hydrateOptions(ctx: RenderContext): { privateUserId?: number; groupId?: number } {
   return ctx.target.kind === "private"
     ? { privateUserId: ctx.target.id }

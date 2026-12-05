@@ -107,6 +107,7 @@ function applyProfilePatch(
   return deletedProfiles
 }
 
+/** 应用工具配置的改动并保存。稀疏改动：只改请求里出现的配置档与聊天映射。 */
 export async function saveToolProfiles(
   runtime: PanelRuntime,
   body: unknown,

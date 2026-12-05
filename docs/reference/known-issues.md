@@ -80,15 +80,15 @@
 - 整机锁退化成**服务锁**，只决定谁对外服务 7391 面板。
 - 归属规则：专用实例（location 即聊天工作区）启动即认领自己的聊天；通用实例只兜底无人持有的聊天，
   遇到接管意图主动让路；先到先得，不互相抢。
-- 消息按归属过滤后才进模型；发送与共享状态写入都按归属判定（`src/tools/qq.ts`、`src/session/manager.ts`）。
+- 消息按归属过滤后才进模型；发送与共享状态写入都按归属判定（`src/tools/qq/`、`src/session/manager/`）。
 - 每个实例保持自己的 NapCat 连接：同机允许多条连接。
 
 设计与取舍见 [`per-chat-ownership-plan.md`](../reviews/per-chat-ownership-plan.md)。
 
 ### 相关代码位置
 
-- `src/file-lock.ts`、`src/runtime/chat-ownership.ts`、`src/index.ts`、`src/tools/qq.ts`、
-  `src/diary/scheduler.ts`、`src/session/manager.ts`
+- `src/file-lock.ts`、`src/runtime/chat-ownership.ts`、`src/index.ts`、`src/tools/qq/`、
+  `src/diary/scheduler.ts`、`src/session/manager/`
 - 回归用例：`tests/chat-ownership.test.ts`、`tests/file-lock.test.ts`、`tests/runtime-handover.test.ts`
 
 ### 残留
@@ -152,7 +152,7 @@
 
 - `src/runtime/chat-ownership.ts`：聊天归属锁、接管意图文件。
 - `src/file-lock.ts`：文件锁与面板服务锁。
-- `src/session/manager.ts`：在途状态的导出、写入与接手。
+- `src/session/manager/`：在途状态的导出、写入与接手。
 - `src/runtime/claim.ts`：面板服务锁的接管重试定时器，`wake()` 供锁释放通知触发。
 - `src/instance.ts`：`registerInstance()`/`hasOtherInstance()`（进程内实例登记）、
   `onLockReleased()`（锁释放通知）。
@@ -173,7 +173,7 @@
 
 ### 根因
 
-忙判定在 `src/session/manager.ts` 的 `upstreamBusy()`：`sessionRunning()` → `upstreamRunning(time)`，
+忙判定在 `src/session/manager/turns.ts` 的 `upstreamBusy()`：`sessionRunning()` → `upstreamRunning(time)`，
 只看 `time.busy > time.idle`。按上游 schema 的定义（`@opencode/schema` 的 `Session.time`）：
 
 - `time.busy`：最近一次执行的**开始**时间；执行期间 `time.idle` 还是上一轮的结果。
@@ -239,8 +239,8 @@
 
 ### 相关代码位置
 
-- `src/session/manager.ts`：`upstreamBusy()`、`deliver()`、`sessionRunning()`、
-  `upstreamRunning()`。
+- `src/session/manager/turns.ts`、`src/session/manager/delivery.ts`：`upstreamBusy()`、`deliver()`、
+  `sessionRunning()`、`upstreamRunning()`。
 - `src/index.ts`：上游事件订阅、`scheduleMessage`、`handleMessage`。
 
 ## 日记生成会话长期复用，上下文只增不减（已修复）
@@ -333,7 +333,7 @@
 - `src/diary/summary.ts`：`awaitText()`、`runOnce()`、`runSummary()`、`mutex`、`buffers`、
   `waiters`。
 - `src/diary/scheduler.ts`：定时 tick 与推送。
-- `src/session/manager.ts`：`exportHandover()`、`adoptHandover()`。
+- `src/session/manager/handover-flow.ts`：`exportHandover()`、`adoptHandover()`。
 - `src/index.ts`：`lease.handover(...)` 的实例交接点。
 
 ## 不支持降级：降级到旧版本会丢掉全部会话绑定
@@ -353,7 +353,7 @@
 
 ### 触发条件
 
-1. 新版本已经把绑定写成 `{ sessionID, at }` 对象格式（`src/session/manager.ts` 的 `writeBindings()`）。
+1. 新版本已经把绑定写成 `{ sessionID, at }` 对象格式（`src/session/manager/storage.ts` 的 `writeBindings()`）。
 2. 回退到 `27a46fc` 之前的版本，且没有先 `/reset`。
 
 ### 根因
@@ -379,7 +379,7 @@
 
 ### 相关代码位置
 
-- `src/session/manager.ts`：`parseBindings()`、`writeBindings()`。
+- `src/session/storage-schema.ts`（`parseBindings()`）、`src/session/manager/storage.ts`（`writeBindings()`）。
 
 ## 依赖树里的 tar 7.x 有已知漏洞，暂不升级
 

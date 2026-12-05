@@ -143,7 +143,7 @@ const initializer = {
       logger,
       version,
       ...(config.agent ? { agent: config.agent } : {}),
-      lockHeld: () => serviceLock.held,
+      lockHeld: () => serviceLock.isHeld,
     })
 
     const { cleanup, dispose } = registerCleanupSteps({

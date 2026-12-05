@@ -3,7 +3,12 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { QQ_TOOL_NAMES, TOOL_NAMESPACE } from "../src/tools/names"
+import {
+  QQ_OUTBOUND_TOOL_NAMES,
+  QQ_TOOL_NAMES,
+  TOOL_NAMESPACE,
+  isOutboundTool,
+} from "../src/tools/names"
 import { registerTools } from "../src/tools/qq"
 import { DEFAULT_CONFIG, type QQBotConfig } from "../src/config"
 import type { ChatTarget } from "../src/chat"
@@ -281,6 +286,24 @@ describe("registerTools", () => {
   it("registers the tools under the names the model calls", async () => {
     const { tools } = await createHarness()
     expect([...tools.keys()].sort()).toEqual([...QQ_TOOL_NAMES].sort())
+  })
+
+  it("marks exactly the tools that write to a chat as outbound", () => {
+    expect([...QQ_OUTBOUND_TOOL_NAMES]).toEqual([
+      "qq_send_message",
+      "qq_send_image",
+      "qq_send_sticker",
+      "qq_send_record",
+      "qq_send_forward",
+      "qq_send_poke",
+      "qq_delete_message",
+      "qq_send_file",
+    ])
+    // 钩子里的工具名可能带前缀也可能不带。
+    expect(isOutboundTool("send_message")).toBe(true)
+    expect(isOutboundTool("qq_send_file")).toBe(true)
+    expect(isOutboundTool("qq_favorite_list")).toBe(false)
+    expect(isOutboundTool("qq_download_file")).toBe(false)
   })
 
   it("warns when the tool list drifts from the registered tools", async () => {

@@ -45,9 +45,14 @@ export class ServiceLock {
 
   constructor(private readonly options: ServiceLockOptions) {}
 
-  /** 当前是否持有服务锁。 */
+  /** 当前是否持有服务锁（只反映内存里的引用，供重试判定使用）。 */
   get held(): boolean {
     return this.lock !== undefined
+  }
+
+  /** 是否仍真正持有服务锁：按磁盘上的持锁者标识复核，心跳复核期间不乐观报真。 */
+  get isHeld(): boolean {
+    return this.lock?.isHeld() ?? false
   }
 
   /**

@@ -222,9 +222,3 @@ export async function saveChatOverrides(
   if (saved.status === "invalid") return { problems }
   return { problems: [], result: saved.result }
 }
-
-/**
- * 应用工具配置的改动并保存。
- *
- * 改动是稀疏的：只有请求里出现的配置档与聊天映射才会变。
- */

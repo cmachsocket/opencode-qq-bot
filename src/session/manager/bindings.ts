@@ -64,7 +64,6 @@ export async function resolveSession(
   }
 
   if (host.config.reuseSession) {
-    ensureChatDirectory(host, target)
     const reused = await findExistingSession(
       host.ctx,
       locationFor(host, target).directory,

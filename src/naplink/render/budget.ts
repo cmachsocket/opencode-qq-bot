@@ -7,6 +7,7 @@ import {
   MAX_PROMPT_IMAGE_BYTES,
 } from "./types"
 
+/** 一轮提示的附件预算：图片与文件分开计数，内联文本按字符数扣减。 */
 export interface PromptBudget {
   images: number
   imageBytes: number
