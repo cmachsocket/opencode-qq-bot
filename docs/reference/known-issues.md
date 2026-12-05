@@ -385,7 +385,7 @@
 
 ### 现象
 
-- `bun audit --production --audit-level=high` 报出 18 条 high 级别的 `tar` 通告，全部落在 `tar@7.5.24`。
+- `bun audit --production --audit-level=high` 报出 19 条 high 级别的 `tar` 通告，全部落在 `tar@7.5.24`。
 - CI 改用 `bun run audit:prod`：同一条审计命令，额外逐条 `--ignore` 上面这些通告，才走得过去。
 
 ### 触发条件
@@ -395,7 +395,9 @@
 
 ### 根因
 
-- 18 条通告覆盖 `tar` 7.x 的多个区间（`>= 7.5.0, < 8.0.0` 到 `< 8.0.2`），只在 `tar@8` 才修得掉。
+- 19 条通告覆盖 `tar` 7.x 的多个区间（`>= 7.5.0, < 8.0.0` 到 `< 8.0.2`），只在 `tar@8` 才修得掉。
+  最新出现的是 `GHSA-9239-v992-p74f`（`<8.0.0`）：绕过 `maxDecompressionRatio` 的无上限内存分配 DoS，
+  与其余通告同属解析器的内存上限一族，同样要解压不可信归档才谈得上被利用。
 - `tar@8` 是破坏性重写：`x` 变成 `extract` 的别名、`c` 变成 `create` 的别名，两者都返回 Promise，不再是流。
 - `pacote@21.5.1` 还在用流式接口：`lib/fetcher.js` 里 `tar.x(...)` 之后 `tarball.pipe(extractor)`，
   `lib/dir.js` 里 `tar.c(...).on("error", ...).pipe(stream)`，强行换成 8.x 会让
@@ -420,7 +422,7 @@
 ### 处理
 
 - 暂不升级 tar：等上游 `@opencode/util` 换到兼容 tar 8 的 `pacote` 版本再一起升。
-- CI 改用 `bun run audit:prod`：被忽略的 18 条通告逐条写在 `package.json` 的脚本里，
+- CI 改用 `bun run audit:prod`：被忽略的 19 条通告逐条写在 `package.json` 的脚本里，
   其余任何新通告仍然会让 CI 变红。上游修好后把这个脚本改回原样。
 
 ### 相关代码位置
