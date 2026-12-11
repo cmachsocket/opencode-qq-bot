@@ -148,6 +148,7 @@ export async function buildRuntime(options: RuntimeBuildOptions): Promise<void> 
     manager,
     chatRole,
     overrides: services.overrides,
+    connection: services.client,
     cleanup,
     setProactiveTimer: options.setProactiveTimer,
   })

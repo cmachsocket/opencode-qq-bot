@@ -11,6 +11,7 @@ import { targetKey, targetLabel } from "../chat"
 import { Cleanup, CleanupOrder } from "../cleanup"
 import type { QQBotConfig } from "../config"
 import type { Logger } from "../logger"
+import type { ConnectionState } from "../naplink/client"
 import { type ChatOverrides, proactiveAllowed, proactiveScopeChats } from "../overrides"
 import type { SessionManager } from "../session/manager"
 import { PROACTIVE_HINT } from "../session/prompt"
@@ -19,6 +20,14 @@ import type { ChatOwnership, ChatRole } from "./chat-ownership"
 
 /** 兜底实例检查专用实例接管意图的间隔（毫秒）。 */
 const CHAT_YIELD_INTERVAL_MS = 2_000
+
+/** 主动说话依赖的连接状态。 */
+export interface ProactiveConnection {
+  /** NapCat 是否已经连上：没连上就发不出去。 */
+  readonly connected: boolean
+  /** 连接状态，用于日志说明为什么跳过。 */
+  readonly connectionState: ConnectionState
+}
 
 export interface ProactiveOptions {
   config: QQBotConfig
@@ -29,6 +38,8 @@ export interface ProactiveOptions {
   chatRole: ChatRole
   /** 覆盖配置：按聊天决定要不要主动说话。 */
   overrides: ChatOverrides
+  /** NapCat 连接状态：没连上就不主动开口。 */
+  connection: ProactiveConnection
   cleanup: Cleanup
   /** 登记主动说话的定时器，卸载时清掉。 */
   setProactiveTimer: (timer: ReturnType<typeof setInterval> | undefined) => void
@@ -36,7 +47,7 @@ export interface ProactiveOptions {
 
 /** 装上主动说话心跳与聊天让路定时器。 */
 export function startProactive(options: ProactiveOptions): void {
-  const { config, logger, ownership, manager, chatRole, overrides, cleanup } = options
+  const { config, logger, ownership, manager, chatRole, overrides, connection, cleanup } = options
 
   // 主动说话心跳。
   if (config.proactive.enabled) {
@@ -44,6 +55,12 @@ export function startProactive(options: ProactiveOptions): void {
     const tick = async () => {
       if (tickMutex.isLocked()) return
       await tickMutex.runExclusive(async () => {
+        // 没连上 NapCat 就不开口：消息发不出去，只会堆失败日志。
+        // 连接恢复后下一次心跳照常进行，不需要人工干预。
+        if (!connection.connected) {
+          logger.info("NapCat 未连接，跳过本次主动说话", { state: connection.connectionState })
+          return
+        }
         for (const target of proactiveScopeChats(await overrides.current())) {
           // 聊天不归本实例管：不主动发起话题。
           if (!ownership.owns(target)) continue
