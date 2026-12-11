@@ -9,8 +9,13 @@ import {
 import type { Logger } from "../logger"
 import type { NapcatConfig } from "../config"
 import { redactUrl } from "../sensitive"
+import { unrefTimer } from "../async"
+import { Backoff } from "./backoff"
 
 const MEDIA_SEGMENT_TYPES = ["image", "video", "record", "audio", "file"] as const
+
+/** NapCat 的连接状态：主动说话等依赖它判断现在能不能发消息。 */
+export type ConnectionState = "idle" | "connecting" | "connected" | "backoff" | "closed"
 
 /** SDK 事件监听器的类型。 */
 type NapCatListener = Parameters<NapLink["on"]>[1]
@@ -152,6 +157,16 @@ export class QQClient {
   private lastReconnect: number | undefined
   /** 自己订阅的消息事件：连接交出去时要摘掉。 */
   private readonly subscriptions: Array<{ event: string; handler: NapCatListener }> = []
+  /** 连接失败的退避阶梯：连成功后归零。 */
+  private readonly backoff = new Backoff()
+  /** 当前连接状态。 */
+  private state: ConnectionState = "idle"
+  /** 正在等的那次重试：同时只允许有一个。 */
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
+  /** 正在进行的连接尝试：并发调用共用同一个。 */
+  private pendingConnect: Promise<boolean> | undefined
+  /** 客户端是否已经释放：释放后不再重连。 */
+  private disposed = false
 
   constructor(
     private readonly config: NapcatConfig,
@@ -163,11 +178,8 @@ export class QQClient {
         ...(config.token ? { token: config.token } : {}),
         timeout: 15_000,
       },
-      reconnect: {
-        enabled: true,
-        maxAttempts: Number.POSITIVE_INFINITY,
-        backoff: { initial: 1000, max: 30_000, multiplier: 2 },
-      },
+      // 重连由插件自己调度：SDK 的阶梯没有抖动，发送路径也会绕过它。
+      reconnect: { enabled: false },
       logging: { level: "info", logger },
     })
     // 每次（重）连成功都刷新机器人 QQ 号，自动重连后 selfId 依然可用。
@@ -180,20 +192,11 @@ export class QQClient {
         )
       })
     })
-    // 断线与重连要能看到：发送失败往往是因为连接在那一刻正好断了。
+    // 断线要能看到：发送失败往往是因为连接在那一刻正好断了。
+    // 断了以后由自己的退避阶梯安排重连。
     this.link.on("disconnect", (event: unknown) => {
       this.logger.warn("NapCat 连接断开", describeEvent(event))
-    })
-    this.link.on("reconnecting", (event: unknown) => {
-      this.reconnectCount += 1
-      this.lastReconnect = Date.now()
-      this.logger.info("NapCat 正在重连", describeEvent(event))
-    })
-    this.link.on("connection:restored", (event: unknown) => {
-      this.logger.info("NapCat 连接已恢复", describeEvent(event))
-    })
-    this.link.on("connection:lost", (event: unknown) => {
-      this.logger.error("NapCat 连接丢失", describeEvent(event))
+      this.handleDisconnect()
     })
   }
 
@@ -215,6 +218,11 @@ export class QQClient {
     return this.link.isConnected()
   }
 
+  /** 连接状态：主动说话等据此判断现在能不能发消息。 */
+  get connectionState(): ConnectionState {
+    return this.state
+  }
+
   /** 重连次数。 */
   get reconnects(): number {
     return this.reconnectCount
@@ -233,15 +241,19 @@ export class QQClient {
   /**
    * 发送前确保连接可用。
    *
-   * NapLink 在正常关闭（code 1000）后不会自动重连，这时发送会报
-   * 「连接未建立，请先调用 connect()」。这里补一次连接。
+   * 正在退避等待时不强行重连：等着的那次重试才是唯一入口，
+   * 每发一条消息就补一次连接会把 NapCat 打爆。
    *
    * @returns 连接是否可用。
    */
   async ensureConnected(): Promise<boolean> {
     if (this.connected) return true
+    if (this.retryTimer) {
+      this.logger.info("NapCat 未连接，退避重试中，本次发送跳过")
+      return false
+    }
     this.logger.info("NapCat 未连接，发送前先重连")
-    return await this.connectSafe()
+    return await this.attemptConnect()
   }
 
   /** 读取机器人自己的 QQ 号，并发调用时复用同一个请求。 */
@@ -264,19 +276,96 @@ export class QQClient {
   /**
    * 连接 NapCat，失败时只记录日志。
    *
-   * 后续重连由 NapLink 自己负责，插件加载不应该因为 NapCat 暂时离线而失败。
+   * 失败后由退避阶梯自己重连，插件加载不应该因为 NapCat 暂时离线而失败。
    */
   async connectSafe(): Promise<boolean> {
+    return await this.attemptConnect()
+  }
+
+  /**
+   * 发起一次连接尝试，失败时安排退避重试。
+   *
+   * @returns 连接是否成功。
+   */
+  private async attemptConnect(): Promise<boolean> {
+    if (this.disposed) return false
+    // 已经在连了：共用同一个结果，不要重复握手。
+    if (this.pendingConnect) return await this.pendingConnect
+    const attempt = (async () => {
+      this.setState("connecting")
+      try {
+        await this.connect()
+        this.clearRetryTimer()
+        this.backoff.reset()
+        this.setState("connected")
+        return true
+      } catch (error) {
+        this.logger.error("连接 NapCat 失败", error)
+        this.scheduleRetry()
+        return false
+      }
+    })()
+    this.pendingConnect = attempt
     try {
-      await this.connect()
-      return true
-    } catch (error) {
-      this.logger.error("连接 NapCat 失败", error)
-      return false
+      return await attempt
+    } finally {
+      if (this.pendingConnect === attempt) this.pendingConnect = undefined
     }
   }
 
+  /** 连接断了：安排一次退避重试。 */
+  private handleDisconnect(): void {
+    if (this.disposed) return
+    // 连接还在就不用重试。
+    if (this.connected) return
+    // 正在连接时由那次尝试自己安排重试。
+    if (this.pendingConnect) return
+    this.scheduleRetry()
+  }
+
+  /** 安排一次退避重试，同时只会有一个在等。 */
+  private scheduleRetry(): void {
+    if (this.disposed) return
+    if (this.retryTimer) return
+    if (this.connected) return
+    const delayMs = this.backoff.fail()
+    this.setState("backoff")
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      void this.runRetry()
+    }, delayMs)
+    unrefTimer(this.retryTimer)
+    this.logger.info("NapCat 将重连", { attempt: this.backoff.attempts, delayMs })
+  }
+
+  /** 执行退避之后的那次重连。 */
+  private async runRetry(): Promise<void> {
+    if (this.disposed) return
+    this.reconnectCount += 1
+    this.lastReconnect = Date.now()
+    this.logger.info("NapCat 重连中", { attempt: this.backoff.attempts })
+    await this.attemptConnect()
+  }
+
+  /** 取消正在等的重试。 */
+  private clearRetryTimer(): void {
+    if (!this.retryTimer) return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+  }
+
+  /** 更新连接状态。 */
+  private setState(state: ConnectionState): void {
+    if (this.state === state) return
+    this.state = state
+    this.logger.debug("NapCat 连接状态变化", { state })
+  }
+
   dispose(): void {
+    // 先标记已释放：断开连接会触发 disconnect 事件，那时不该再重连。
+    this.disposed = true
+    this.clearRetryTimer()
+    this.setState("closed")
     try {
       this.link.dispose()
     } catch (error) {
