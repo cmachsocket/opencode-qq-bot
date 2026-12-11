@@ -2,6 +2,8 @@ import { Plugin } from "@opencode/plugin"
 import { delay } from "./async"
 import { targetKey } from "./chat"
 import { Cleanup, CleanupOrder } from "./cleanup"
+import type { QQBotConfig } from "./config"
+import type { FileLock } from "./file-lock"
 import { claimInstance, notifyLockReleased, panelOwner, type PluginInstance } from "./instance"
 import { KeepAlive } from "./keepalive"
 import { setLogLevel, type Logger } from "./logger"
@@ -12,7 +14,7 @@ import { redactUrl } from "./sensitive"
 import { bootstrapRuntime } from "./runtime/bootstrap"
 import { claimDedicatedChat } from "./runtime/chat-claim"
 import { ChatOwnership, type ChatRole } from "./runtime/chat-ownership"
-import type { PluginCarry } from "./runtime/carry"
+import type { PluginCarry, ServiceLockBox } from "./runtime/carry"
 import { ServiceLock } from "./runtime/service-lock"
 import { registerCleanupSteps } from "./runtime/plugin-cleanup"
 import { createEnsurePanel } from "./runtime/plugin-panel"
@@ -66,20 +68,77 @@ async function disposePreviousInstance(
 }
 
 /**
+ * 放掉继承来的面板服务锁。
+ *
+ * 初始化失败或下一代没起来时锁不能悬着：放掉并通知，
+ * 同进程的其它实例才能接手面板。
+ */
+async function releaseInheritedLock(lock: FileLock | undefined): Promise<void> {
+  if (!lock) return
+  await lock.release().catch((error: unknown) => {
+    console.error(
+      "[qq-bot] 释放继承的面板服务锁失败",
+      error instanceof Error ? error.message : String(error),
+    )
+  })
+  notifyLockReleased()
+}
+
+/**
  * 跑一遍插件初始化。
  *
  * 面板触发重启时这一份会再跑一次：上一代先完整卸载，再从 `config/config.json`
- * 重新读取配置。`carry` 用来把面板会话与在途状态带到新一代，
- * 令牌没变的话已登录的浏览器不用重新登录。
+ * 重新读取配置。`carry` 用来把面板会话、在途状态与面板服务锁带到新一代，
+ * 令牌没变的话已登录的浏览器不用重新登录，锁不用交出去，
+ * 同进程的其它实例也抢不走面板。
  */
 const initializer = {
+  /**
+   * 初始化一代插件；继承来的服务锁在这一层交接。
+   *
+   * @param carry 上一代交过来的状态。
+   * @param restart 面板触发重启的回调。
+   * @param lockBox 服务锁的交接盒：交接途中没人接手时，插件卸载还能把它放掉。
+   */
   async initialize(
     ctx: Plugin.Context,
     carry?: PluginCarry,
     restart?: () => void,
+    lockBox?: ServiceLockBox,
+  ): Promise<SetupGeneration<PluginCarry>> {
+    // 上一代交过来的服务锁：这一代直接接上。
+    const inherited = carry?.serviceLock
+    if (carry) carry.serviceLock = undefined
+    try {
+      return await this.run(ctx, carry, inherited, restart, lockBox)
+    } catch (error) {
+      // 初始化中途失败：继承来的锁不能悬着，别的实例还得能接手面板。
+      await releaseInheritedLock(inherited)
+      throw error
+    } finally {
+      // 这一代已经接手（或已经放掉）继承来的锁：交接盒里不再留它。
+      if (inherited && lockBox?.lock === inherited) lockBox.lock = undefined
+    }
+  },
+
+  /**
+   * 跑一代插件初始化。
+   *
+   * @param inherited 上一代交过来的面板服务锁。
+   */
+  async run(
+    ctx: Plugin.Context,
+    carry: PluginCarry | undefined,
+    inherited: FileLock | undefined,
+    restart: (() => void) | undefined,
+    lockBox: ServiceLockBox | undefined,
   ): Promise<SetupGeneration<PluginCarry>> {
     const boot = await bootstrapRuntime(ctx)
-    if (!boot) return { dispose: async () => {} }
+    if (!boot) {
+      // 配置读不出来：继承来的锁不能悬着，别的实例还得能接手面板。
+      await releaseInheritedLock(inherited)
+      return { dispose: async () => {} }
+    }
     const { config, controller, logger, home, version } = boot
 
     if (
@@ -148,6 +207,12 @@ const initializer = {
         notifyLockReleased()
       },
     })
+    // 重启继承：上一代把面板服务锁交过来了，直接接上。
+    // 锁没空出来，同进程的其它实例就抢不走这一代的面板。
+    if (inherited && !serviceLock.adopt(inherited)) {
+      // 锁已经易主：接过来只是一把废锁，放掉并通知别的实例接手。
+      await releaseInheritedLock(inherited)
+    }
     // 状态面板：默认开启，自带 HTTP 服务，只监听本机。
     // 面板端口是全局唯一的，面板归进程所有：只有持有机器级锁的实例对外服务。
     const panelRuntime = new PanelRuntime({
@@ -241,31 +306,69 @@ const initializer = {
 
     // 被接管或卸载的实例不算加载成功：它已经交棒给别的实例了。
     if (!state.disposed) {
-      logger.info("插件已加载", {
-        allowGroups: config.access.allow.groups,
-        allowUsers: config.access.allow.users,
-        napcat: redactUrl(config.napcat.url),
-        agent: config.agent ?? "(默认)",
-        chats: ownership.ownedTargets().map(targetKey),
-        panel: serviceLock.held,
-      })
+      logLoaded(logger, config, ownership, serviceLock)
     }
 
     return {
       dispose,
       carry: carryOut,
-      // 面板重启时把在途状态交给下一代：卸载会清掉这些状态。
-      handover: async () => {
-        if (!state.currentManager) return
-        try {
-          const states = await state.currentManager.exportHandover()
-          if (states.length > 0) carryOut.handover = states
-        } catch (error) {
-          logger.warn("导出在途状态失败，重启后这批消息要重新排队", error)
-        }
-      },
+      // 面板重启时把在途状态与面板服务锁交给下一代：
+      // 卸载会清掉这些状态，也会把锁放掉。
+      handover: createHandover({ serviceLock, state, logger, carryOut, lockBox }),
     }
   },
+}
+
+/**
+ * 记下插件加载完成。
+ *
+ * 被接管或卸载的实例不算加载成功：它已经交棒给别的实例了。
+ */
+function logLoaded(
+  logger: Logger,
+  config: QQBotConfig,
+  ownership: ChatOwnership,
+  serviceLock: ServiceLock,
+): void {
+  logger.info("插件已加载", {
+    allowGroups: config.access.allow.groups,
+    allowUsers: config.access.allow.users,
+    napcat: redactUrl(config.napcat.url),
+    agent: config.agent ?? "(默认)",
+    chats: ownership.ownedTargets().map(targetKey),
+    panel: serviceLock.held,
+  })
+}
+
+/**
+ * 造一代插件的交接回调。
+ *
+ * 面板服务锁与在途状态都在这里交出去：卸载会清掉这些状态，也会把锁放掉。
+ */
+function createHandover(options: {
+  serviceLock: ServiceLock
+  state: InstanceState
+  logger: Logger
+  carryOut: PluginCarry
+  lockBox?: ServiceLockBox
+}): () => Promise<void> {
+  const { serviceLock, state, logger, carryOut, lockBox } = options
+  return async () => {
+    // 面板服务锁交给下一代：锁不空出来，同进程的其它实例就抢不走面板。
+    const lock = serviceLock.handOver()
+    if (lock) {
+      carryOut.serviceLock = lock
+      // 交接途中总有一处拿着它：下一代没起来时，插件卸载还能把它放掉。
+      if (lockBox) lockBox.lock = lock
+    }
+    if (!state.currentManager) return
+    try {
+      const states = await state.currentManager.exportHandover()
+      if (states.length > 0) carryOut.handover = states
+    } catch (error) {
+      logger.warn("导出在途状态失败，重启后这批消息要重新排队", error)
+    }
+  }
 }
 
 export default Plugin.define({
@@ -273,8 +376,10 @@ export default Plugin.define({
   async setup(ctx) {
     // 重启入口由面板调用：先卸载当前一代，再用最新配置重新初始化。
     let restart: () => void = () => {}
+    // 面板服务锁在重启时从一代传到下一代：交接途中没人接手也不会丢。
+    const lockBox: ServiceLockBox = {}
     const lifecycle = new RestartableSetup<PluginCarry>((carry) =>
-      initializer.initialize(ctx, carry, () => restart()),
+      initializer.initialize(ctx, carry, () => restart(), lockBox),
     )
     restart = () => {
       void lifecycle.restart().catch((error: unknown) => {
@@ -285,6 +390,12 @@ export default Plugin.define({
       })
     }
     await lifecycle.begin()
-    return () => lifecycle.dispose()
+    return async () => {
+      await lifecycle.dispose()
+      // 兜底：还有没交接出去的锁，交回给别的实例。
+      const lock = lockBox.lock
+      lockBox.lock = undefined
+      await releaseInheritedLock(lock)
+    }
   },
 })

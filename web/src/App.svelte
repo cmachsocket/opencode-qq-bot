@@ -99,12 +99,15 @@
     if (restartBusy) return
     restartBusy = true
     error = ""
+    // 记下这一代的启动时间：只有换了代的启动时间才算重启完成。
+    // 旧的一代还在服务面板时，它的状态会被原样端上来，不能当成重启好了。
+    const before = status?.startedAt
     // 服务马上会断开，先停掉 SSE，避免自动重连刷错误。
     stopStream?.()
     stopStream = undefined
     try {
       await api.restart()
-      const ready = await waitForRestart()
+      const ready = await waitForRestart(before)
       if (!ready) return
       needsRestart = false
     } catch (cause) {
@@ -119,12 +122,15 @@
     }
   }
 
-  /** 轮询状态直到插件重新就绪；返回是否成功连回。 */
-  async function waitForRestart(): Promise<boolean> {
+  /** 轮询状态直到新一代接管面板；返回是否成功连回。 */
+  async function waitForRestart(before?: number): Promise<boolean> {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 500))
       try {
-        status = await api.status()
+        const next = await api.status()
+        // 还是上一代在服务：状态没换新，继续等。
+        if (before !== undefined && next.startedAt === before) continue
+        status = next
         authenticated = true
         // 新进程的日志缓冲是空的，别把上一代的日志留在页面上。
         logs = []

@@ -99,11 +99,15 @@ export function registerCleanupSteps(options: CleanupStepsOptions): {
   cleanup.add(
     "释放面板服务锁",
     async () => {
+      let released = false
       try {
-        await serviceLock.releaseLock()
+        released = await serviceLock.releaseLock()
+      } catch (error) {
+        logger.error("释放面板服务锁失败", error)
       } finally {
-        // 锁空出来了：同进程里的其它实例可以立刻来接手面板。
-        notifyLockReleased()
+        // 锁真的空出来才通知：锁交给下一代时它没空出来，
+        // 同进程的其它实例这时候来抢只会抢走重启这一代的面板。
+        if (released) notifyLockReleased()
       }
     },
     CleanupOrder.lock,

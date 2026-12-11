@@ -93,6 +93,39 @@ export class ServiceLock {
   }
 
   /**
+   * 接管一把已经拿到手的锁。
+   *
+   * 重启时锁不交出去：直接从上一代接过来。锁没空出来，
+   * 同进程的其它实例就抢不走面板，面板始终由这一代服务。
+   *
+   * @param lock 上一代交过来的锁。
+   * @returns 接管成功时为 true；锁已经不在自己手上时为 false。
+   */
+  adopt(lock: FileLock): boolean {
+    if (this.lock) return false
+    // 锁已经易主：接过来只会拿着一个废锁。
+    if (!lock.isHeld()) return false
+    this.lock = lock
+    return true
+  }
+
+  /**
+   * 交出锁但不释放：交给下一代继续持有。
+   *
+   * 交出之后这把锁不再属于本实例：清理步骤不会把它放掉，
+   * 面板也不会因此让给同进程的其它实例。
+   *
+   * @returns 交出的锁；本实例没有持有锁（或锁已易主）时为 undefined。
+   */
+  handOver(): FileLock | undefined {
+    const lock = this.lock
+    this.lock = undefined
+    if (!lock) return undefined
+    if (!lock.isHeld()) return undefined
+    return lock
+  }
+
+  /**
    * 释放服务锁与面板。
    *
    * 初始化失败与卸载都走这一条路。
@@ -117,12 +150,15 @@ export class ServiceLock {
    * 只释放锁，不动面板。
    *
    * 卸载时面板由自己的清理步骤关掉，这里只把锁交出去。
+   *
+   * @returns 锁确实被放掉时为 true；锁已交给下一代或本来就没持有时为 false。
    */
-  async releaseLock(): Promise<void> {
+  async releaseLock(): Promise<boolean> {
     const lock = this.lock
     this.lock = undefined
-    if (!lock) return
+    if (!lock) return false
     await lock.release()
+    return true
   }
 
   /**
