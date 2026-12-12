@@ -2,6 +2,13 @@
 
 本文件记录 opencode-qq-bot 的重要变更。
 
+## [Unreleased]
+
+### Fixed
+
+- CI 的依赖漏洞门禁补上两条新出现的 node-tar 通告（`GHSA-5qxq-cgm8-6j7r`、`GHSA-343g-5v7x-x325`）：
+  仍按 tar 7.x 的既有豁免口径处理，取证与影响见已知问题文档。
+
 ## [2.6.0] - 2026-12-13
 
 ### Added
