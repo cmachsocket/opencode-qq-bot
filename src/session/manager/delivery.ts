@@ -35,6 +35,7 @@ import {
   upstreamBusy,
 } from "./turns"
 import { ensureSession } from "./bindings"
+import { resumeTurn } from "./resume"
 import type { ManagerHost } from "./host"
 
 /**
@@ -49,6 +50,7 @@ export function resetTurnState(host: ManagerHost, state: ChatState, reason: stri
   state.sessionCreated = false
   // 重置之后这个聊天重新开始：不再受之前 `/stop` 的限制。
   state.stopped = false
+  state.stopRequestedAt = undefined
   scheduleSave(host)
 }
 
@@ -221,6 +223,11 @@ export async function dispatch(host: ManagerHost, state: ChatState, turn: Turn):
   state.awaitingSend = true
   // 新的用户轮次重新给一份提醒预算，否则连续几轮不调工具就再也提醒不了。
   state.reminders = 0
+  // 新一轮的续跑预算与交接标记都作废：这一轮和之前那条链没有关系。
+  state.resumeAttempts = 0
+  state.resumeNeeded = undefined
+  // 新的一轮开始：上次 `/stop` 留下的标记失效，那一轮的中断事件也不会再续跑。
+  state.stopRequestedAt = undefined
   // 轮次边界：发送许可只在本轮有效。新一轮无条件收回上一轮的许可，
   // 免得缓冲消息触发的新一轮带着上一轮的许可开跑。
   state.replyAllowed = false
@@ -366,7 +373,8 @@ export async function handleIdle(
 /**
  * 回合失败或被中断：结束事件之后直接放行缓存。
  *
- * 模型一句话都没发出时往聊天里补一条固定提示，否则群里表现为「不回话」。
+ * 意外中断且模型一句话都没发出时先自动续跑，让这一轮接着做完；
+ * 续跑次数用尽、或者用户自己 `/stop` 的，就按原样收尾并补一条提示。
  * 上游异常原文只进日志，绝不发到 QQ。
  */
 export async function handleExecutionEnd(
@@ -388,7 +396,24 @@ export async function handleExecutionEnd(
     }
     const label = targetLabel(state.target)
     const interrupted = reason === "session.execution.interrupted"
+    // `/stop` 也会让上游发中断事件：标记在这里消费，用户喊停的轮次不续跑。
+    const stoppedByUser = state.stopRequestedAt !== undefined
+    state.stopRequestedAt = undefined
     host.logger.warn(`${label} 会话执行结束（${reason}）${detail ? `：${detail}` : ""}`)
+
+    if (interrupted && !stoppedByUser && !state.current?.proactive) {
+      const outcome = await resumeTurn(host, state, sessionID)
+      // 续跑已经发出：这一轮继续跑，缓存的消息等它结束再投。
+      if (outcome === "resumed") return
+      if (outcome === "exhausted") {
+        endTurn(host, state, `handleExecutionEnd: ${reason}（续跑次数用尽）`)
+        state.stopped = false
+        state.idleAt = Date.now()
+        await drain(host, state, true)
+        return
+      }
+    }
+
     // 模型已经发过东西就不用再补提示；主动搭话失败也不往群里道歉。
     if (state.awaitingSend && !state.current?.proactive) {
       await notifyFailure(host, state, interrupted ? INTERRUPTED_NOTICE : FAILURE_NOTICE)
@@ -399,6 +424,39 @@ export async function handleExecutionEnd(
     state.idleAt = Date.now()
     await drain(host, state, true)
   })
+}
+
+/**
+ * 重启或交接之后，把没能跑完的轮次接着跑。
+ *
+ * 只处理标记了 `resumeNeeded` 的轮次：上游还在跑的那些由正常事件流接管，
+ * 不需要再补一条续跑指令。返回实际续跑的次数。
+ */
+export async function resumeInflight(host: ManagerHost): Promise<number> {
+  let resumed = 0
+  for (const state of host.states.values()) {
+    if (!state.resumeNeeded) continue
+    await targetMutex(host, state.target).runExclusive(async () => {
+      // 等锁期间可能已经开了新一轮：标记作废，别把续跑指令塞进别人的轮次。
+      if (!state.resumeNeeded) return
+      state.resumeNeeded = undefined
+      const sessionID = state.sessionID
+      if (!sessionID || !state.current || !state.awaitingSend) return
+      // 上游还在执行这一轮：不用续跑，等它自己的结束事件。
+      if (await sessionRunning(host, sessionID)) return
+      const outcome = await resumeTurn(host, state, sessionID)
+      if (outcome === "resumed") {
+        resumed += 1
+        return
+      }
+      if (outcome === "exhausted") {
+        endTurn(host, state, "resumeInflight: 续跑次数用尽")
+        state.idleAt = Date.now()
+        await drain(host, state, true)
+      }
+    })
+  }
+  return resumed
 }
 
 /**

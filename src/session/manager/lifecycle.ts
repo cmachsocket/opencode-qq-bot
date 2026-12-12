@@ -74,7 +74,11 @@ export async function stopTarget(
     state.idleAt = Date.now()
     // 用户喊停了：上游那一轮可能还在跑，它再调发送工具时一律拒绝。
     // 没有正在跑的轮次就不标记：否则人工在 TUI 里驱动会话时也会被拦。
-    if (running || hadTurn) state.stopped = true
+    if (running || hadTurn) {
+      state.stopped = true
+      // 记下是用户喊停：同一个中断事件不算意外，不能自动续跑。
+      state.stopRequestedAt = Date.now()
+    }
     scheduleSave(host)
     // 队列清空了，兜底轮询不用再跑。
     syncWatchdog(host)

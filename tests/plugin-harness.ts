@@ -40,6 +40,8 @@ export interface Location {
   commandBatches: number
   /** 投进上游会话的轮次。 */
   prompts: Array<{ sessionID: string; text: string }>
+  /** 投进上游会话的合成消息（提醒、续跑、主动说话）。 */
+  synthetics: Array<{ sessionID: string; text: string }>
   /** 工具的执行函数：名字 → 执行器。 */
   executors: Map<string, (raw: unknown, context: unknown) => Promise<unknown>>
   /** 新建的会话 id。 */
@@ -59,6 +61,7 @@ export function createLocation(directory: string, machine?: MachineState): Locat
     liveTools: 0,
     commandBatches: 0,
     prompts: [],
+    synthetics: [],
     created: [],
     executors: new Map(),
     storage: machine?.storage ?? new Map<string, unknown>(),
@@ -116,7 +119,9 @@ export function createLocation(directory: string, machine?: MachineState): Locat
         // 这一轮一直不结束：在途状态留在这一侧，等着换手。
         await new Promise<void>(() => {})
       },
-      synthetic: async () => {},
+      synthetic: async (input: { sessionID: string; text: string }) => {
+        location.synthetics.push({ sessionID: input.sessionID, text: input.text })
+      },
       remove: async () => {},
       interrupt: async () => ({ interrupted: true }),
       compact: async () => ({ id: "compaction" }),

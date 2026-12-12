@@ -116,6 +116,9 @@ export async function createSessionPart(
   }
   // 进程重启时上游可能还在跑上一轮；恢复它的状态，否则模型调用 QQ 工具会被拒绝。
   await manager.restoreInflight()
+  // 重启或交接时被打断在半路的轮次：实例已经装好，补一条续跑指令接着做完。
+  const resumed = await manager.resumePending()
+  if (resumed > 0) logger.info(`已续跑 ${resumed} 个意外中断的轮次`)
   // 上游事件流是全局的，整条链路只订阅一份：订阅放在持锁的实例里。
   const stopEvents = subscribeSessionEvents(ctx, manager, logger)
   cleanup.add("停止会话事件订阅", () => stopEvents(), CleanupOrder.events)

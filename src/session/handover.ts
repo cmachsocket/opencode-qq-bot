@@ -62,6 +62,7 @@ export function toStoredState(state: HandoverState): HandoverState {
     ...(state.collectUntil !== undefined ? { collectUntil: state.collectUntil } : {}),
     ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
     ...(state.historyDone !== undefined ? { historyDone: state.historyDone } : {}),
+    ...(state.resumeNeeded ? { resumeNeeded: true } : {}),
   }
 }
 
@@ -101,6 +102,7 @@ export function parseStoredState(value: unknown): HandoverState | undefined {
       ? { turnStartedAt: record.turnStartedAt }
       : {}),
     ...(record.historyDone === true ? { historyDone: true } : {}),
+    ...(record.resumeNeeded === true ? { resumeNeeded: true } : {}),
   }
 }
 
@@ -190,6 +192,8 @@ export interface HandoverState {
   turnStartedAt?: number
   /** 接手前是否已经补过历史；补过就不用再补一次。 */
   historyDone?: boolean
+  /** 这一轮交出去时还没跑完：接手方要发一条续跑指令，不能当成已经完成。 */
+  resumeNeeded?: boolean
 }
 
 /** 在共享状态的跨进程写锁里跑一段读-改-写。 */

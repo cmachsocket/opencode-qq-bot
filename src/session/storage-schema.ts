@@ -52,6 +52,16 @@ export const FAILURE_NOTICE = "⚠️ 暂时无法处理这条消息，请稍后
 /** 回合被中断时的固定文案。 */
 export const INTERRUPTED_NOTICE = "⏹️ 已停止"
 
+/** 一轮意外中断后自动续跑时补到聊天里的固定文案。 */
+export const RESUME_NOTICE = "⚠️ 上一轮意外中断，正在接着完成。"
+
+/** 连续中断到上限后停止自动续跑的固定文案。 */
+export const RESUME_GIVEUP_NOTICE = "⚠️ 这一轮连续中断，已停止自动续跑，请稍后再发一条消息。"
+
+/** 续跑指令：同一会话里让模型接着做没做完的部分。 */
+export const RESUME_PROMPT =
+  "[续跑] 上一轮执行被意外中断。请从中断处接着完成那一轮：已经做完的部分不要重做，该回的消息照约定发送。"
+
 /** 同一目标两次失败提示的最小间隔，连续失败不会刷屏。 */
 export const FAILURE_NOTICE_INTERVAL_MS = 5 * 60 * 1000
 
@@ -351,6 +361,12 @@ export interface ChatState {
   collectTimer?: ReturnType<typeof setTimeout>
   /** 用户执行过 `/stop`：没有活动轮次时禁止模型再往聊天里发消息。 */
   stopped?: boolean
+  /** 本轮已经自动续跑过几次：连续中断到上限就不再续跑。 */
+  resumeAttempts: number
+  /** 重启或交接后这一轮还没跑完：实例准备就绪后再续跑。 */
+  resumeNeeded?: boolean
+  /** 最近一次 `/stop` 的时间戳（毫秒）：用户喊停引起的打断不续跑。 */
+  stopRequestedAt?: number
 }
 
 /** 插件存储接受的值类型。 */

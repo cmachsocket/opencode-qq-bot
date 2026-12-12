@@ -59,6 +59,28 @@ export const RUNTIME_FIELDS: readonly ConfigField[] = [
     hot: true,
   },
 
+  // 续跑
+  {
+    path: "resume.enabled",
+    group: "resume",
+    type: "boolean",
+    label: "意外中断后自动续跑",
+    description: "上游意外打断时让模型接着完成这一轮；用户 /stop 不续跑",
+    default: true,
+    hot: true,
+  },
+  {
+    path: "resume.maxAttempts",
+    group: "resume",
+    type: "number",
+    label: "单轮续跑次数上限",
+    description: "连续中断到这个次数就停下并告知用户，0 表示不续跑",
+    default: 3,
+    min: 0,
+    step: 1,
+    hot: true,
+  },
+
   // 历史补齐
   {
     path: "history.count",

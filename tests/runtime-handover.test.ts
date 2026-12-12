@@ -432,7 +432,7 @@ describe("两个 location 之间的换手", () => {
     expect(inflight["group:100"]?.role).toBe("owner")
   })
 
-  it("跨进程换手时上游已经空闲就不接那一轮", async () => {
+  it("跨进程换手时上游已经空闲，被打断的一轮接着续跑", async () => {
     const machine = createMachineState()
     const first = createLocation(join(root, "location-a"), machine)
     const second = createLocation(join(root, "location-b"), machine)
@@ -443,7 +443,7 @@ describe("两个 location 之间的换手", () => {
     await waitFor(() => first.prompts.length === 1)
     expect(first.prompts[0]?.sessionID).toBe("session-1")
 
-    // 上游把这一轮跑完了：会话空下来。
+    // 上游把这一轮打断了：会话空下来，模型一句话都没发过。
     machine.busy.delete("session-1")
 
     await disposeFirst()
@@ -452,11 +452,14 @@ describe("两个 location 之间的换手", () => {
     machine.storage.delete("bindings")
 
     disposers.push((await plugin.setup(second.ctx)) as () => Promise<void>)
-    // 那一轮已经结束：接手方不接它，也不重投一遍。
+    // 这一轮没跑完：接手方在原会话里补一条续跑指令，不另开新会话、也不重投一遍。
     expect(second.created).toEqual([])
     expect(second.prompts).toEqual([])
+    expect(second.synthetics).toHaveLength(1)
+    expect(second.synthetics[0]?.sessionID).toBe("session-1")
+    expect(second.synthetics[0]?.text).toContain("[续跑]")
 
-    // 上下文钩子里没有唤醒提示：没有在途轮次可依。
+    // 上下文钩子里带唤醒提示：在途轮次接住了。
     await waitFor(() => second.sessionHooks.has("context"))
     const contextHook = second.sessionHooks.get("context")
     expect(contextHook).toBeDefined()
@@ -466,7 +469,7 @@ describe("两个 location 之间的换手", () => {
       system: [] as Array<{ type: string; text: string }>,
     }
     await contextHook?.(event)
-    expect(event.system.map((item) => item.text)).not.toContain("你被 @ 了，必须回复。")
+    expect(event.system.map((item) => item.text)).toContain("你被 @ 了，必须回复。")
   })
 
   describe("面板跟着面板服务锁换手", () => {

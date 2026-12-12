@@ -6,10 +6,10 @@ import type { Plugin } from "@opencode/plugin"
 import {
   FAILURE_NOTICE,
   FAILURE_NOTICE_INTERVAL_MS,
-  INTERRUPTED_NOTICE,
   MAX_BUFFER_TURNS,
   PENDING_MAX_ATTEMPTS,
   RESUME_INTERVAL_MS,
+  RESUME_NOTICE,
   SESSION_RETIRE_COOLDOWN_MS,
   SUBMIT_GRACE_MS,
   SessionManager,
@@ -846,8 +846,8 @@ describe("SessionManager", () => {
     })
   })
 
-  it("does not restore an in-flight turn after the upstream session went idle", async () => {
-    const { manager, storage, sessionGet } = createHarness()
+  it("keeps an unfinished in-flight turn for resume after the upstream went idle", async () => {
+    const { manager, storage, sessionGet, synthetics } = createHarness()
     storage.get.mockImplementation(async (key: string) => {
       if (key === "bindings") return { "group:100": "session-1" }
       if (key === "inflight") {
@@ -869,8 +869,13 @@ describe("SessionManager", () => {
     sessionGet.mockResolvedValue({ id: "session-1", time: { busy: 1000, idle: 2000 } })
 
     await manager.load()
-    expect(await manager.restoreInflight()).toBe(0)
-    expect(manager.hasActiveTurn("session-1")).toBe(false)
+    // 模型一句话都没发过：这一轮还留着，等实例装好后接着跑。
+    expect(await manager.restoreInflight()).toBe(1)
+    expect(manager.hasActiveTurn("session-1")).toBe(true)
+    expect(await manager.resumePending()).toBe(1)
+    expect(synthetics).toHaveLength(1)
+    expect(synthetics[0]?.text).toContain("[续跑]")
+    expect(manager.hasActiveTurn("session-1")).toBe(true)
   })
 
   it("recovers a running bound session even without a saved turn", async () => {
@@ -1294,11 +1299,17 @@ describe("SessionManager", () => {
     expect(notices).toHaveLength(0)
   })
 
-  it("uses the interrupted notice when the turn is aborted", async () => {
-    const { manager, notices } = createHarness()
+  it("resumes an interrupted turn in the same session", async () => {
+    const { manager, notices, synthetics } = createHarness()
     await manager.enqueue(group(100), { text: "你好", files: [], atMe: false })
     await manager.handleExecutionEnd("session-1", "session.execution.interrupted")
-    expect(notices).toEqual([{ target: group(100), text: INTERRUPTED_NOTICE }])
+    // 续跑走的是同一个会话：不另开一段对话。
+    expect(synthetics).toHaveLength(1)
+    expect(synthetics[0]?.sessionID).toBe("session-1")
+    expect(synthetics[0]?.text).toContain("[续跑]")
+    expect(notices).toEqual([{ target: group(100), text: RESUME_NOTICE }])
+    // 续跑就是这一轮：轮次没有结束，缓存的消息等它跑完再投。
+    expect(manager.hasActiveTurn("session-1")).toBe(true)
   })
 
   it("throttles failure notices per target", async () => {

@@ -450,7 +450,7 @@ export type FieldType =
 
 - 顶栏：连接状态、版本、运行时长、「需重启生效」提示与「重启插件」按钮。
 - Tab：配置 / 会话覆盖 / 工具档案 / 状态 / 日志 / 追踪。
-- 配置页：左侧分组导航（`napcat`、`access`、`proactive`、`wake`、`reply`、`trace`、`reminder`、`keepAlive`、`history`、`rateLimit`、`sensitive`、`events`、`log`、`media`、`diary`、`panel`），右侧渲染当前分组的表单；每字段一行显示「当前值 / 来源（文件或默认）/ 说明」。
+- 配置页：左侧分组导航（`napcat`、`access`、`proactive`、`wake`、`reply`、`trace`、`reminder`、`resume`、`keepAlive`、`history`、`rateLimit`、`sensitive`、`events`、`log`、`media`、`diary`、`panel`），右侧渲染当前分组的表单；每字段一行显示「当前值 / 来源（文件或默认）/ 说明」。
 - 会话覆盖页：列出 `chat-overrides.json` 里的每个聊天键（`group:100` / `private:200`）与它的覆盖项，可新增、修改、删除；可编辑字段严格等于后端 `ChatOverride` 的十三个字段（`wake`、`wake.prefixes`、`wake.ignorePrefixes`、`proactive.enabled`、`diary.enabled`、`proactive.startProbability`、`collect.privateMs`、`collect.groupMs`、`profile`、`agent`、`model`、`soulPath`、`soulName`），不多不少。新增与修改分开：新增只提交真正填了的字段，不会把同名已有记录清空。`profile` 是下拉框，候选项取自 `tool-profiles.json` 里的配置档名。
 - 会话覆盖的对象就是准入放行的聊天：页面先列出当前放行的聊天（`access` 里明确放行的），点「新增覆盖」直接填好聊天键；还没放行的条目原样留在表里，只标一个「未放行」，不会被清理，等这个聊天被放行时自然生效。没放行的聊天改不了覆盖（「编辑」是灰的），后端也会拒绝这样的写入。
 - 会话覆盖页底部还有一段「用户档案（USER.md）」：每个聊天一行，写好的档案可以下载原文，也可以选一个本地文件整份上传；没放行的聊天不给上传也不给下载（输入框是灰的，也没有下载链接），已经写好档案的聊天照样列出来，只报元信息。放行范围枚举不出来时，填聊天键再选文件就能上传到指定聊天。上传的文件按 UTF-8 严格解码，超过 64 KiB 会在页面上先拦下。

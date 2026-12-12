@@ -221,10 +221,10 @@ describe("交接状态写进共享存储", () => {
     expect(await second.takeHandover()).toEqual([])
   })
 
-  it("上游已经空闲时丢掉那一轮，攒着的消息还在", async () => {
+  it("上游已经空闲时留下没跑完的那一轮，攒着的消息还在", async () => {
     const { api } = createStorage()
     const sessions = new Map<string, Record<string, unknown>>()
-    // 交接时上游已经把这一轮跑完了。
+    // 交接时上游已经空闲：这一轮被打断在半路，模型一句话都没发过。
     sessions.set("session-1", { id: "session-1", time: { busy: 0, idle: Date.now() } })
 
     const first = createManager(api, sessions)
@@ -235,11 +235,28 @@ describe("交接状态写进共享存储", () => {
     const second = createManager(api, sessions)
     const taken = await second.takeHandover()
     expect(taken).toHaveLength(1)
-    // 这一轮不接：接着一个已经结束的轮次只会留下假的在途状态。
-    expect(taken[0]?.current).toBeUndefined()
-    expect(taken[0]?.awaitingSend).toBe(false)
+    // 这一轮留着：接手方补一条续跑指令接着做完，不能当成已经完成。
+    expect(taken[0]?.current?.text).toBe("在吗")
+    expect(taken[0]?.resumeNeeded).toBe(true)
     // 排队的那一批没有丢，由接手方接着投。
     expect(taken[0]?.buffer.map((turn) => turn.text)).toEqual(["第二条"])
+  })
+
+  it("上游已经空闲且模型发过话时，那一轮已经跑完", async () => {
+    const { api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    sessions.set("session-1", { id: "session-1", time: { busy: 0, idle: Date.now() } })
+
+    const first = createManager(api, sessions)
+    await first.writeHandover([handoverState({ awaitingSend: false })])
+
+    const second = createManager(api, sessions)
+    const taken = await second.takeHandover()
+    expect(taken).toHaveLength(1)
+    // 自动回复已经发过：这一轮没什么可续的。
+    expect(taken[0]?.current).toBeUndefined()
+    expect(taken[0]?.awaitingSend).toBe(false)
+    expect(taken[0]?.resumeNeeded).toBeUndefined()
   })
 
   it("不同聊天的状态各存各的，互不覆盖", async () => {

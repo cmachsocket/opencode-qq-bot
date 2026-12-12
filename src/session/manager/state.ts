@@ -116,6 +116,7 @@ export function chatState(host: ManagerHost, target: ChatTarget): ChatState {
       lastUserMessageAt: host.activity[key] ?? Date.now(),
       lastRetireAt: 0,
       replyAllowed: false,
+      resumeAttempts: 0,
     }
     host.states.set(key, state)
   }

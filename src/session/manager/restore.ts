@@ -57,7 +57,8 @@ export async function raiseStoredTurnVersions(host: ManagerHost): Promise<void> 
  * 恢复重启前仍在执行的轮次。
  *
  * 上游会把没跑完的轮次接着跑；插件这边不恢复的话，模型再调用 QQ 工具
- * 就会被当成「没有轮次」而拒绝。只有上游确实还在执行时才恢复。
+ * 就会被当成「没有轮次」而拒绝。上游还在执行的照原样恢复；已经空闲的，
+ * 模型没发过话就标成待续跑，接手方准备就绪后补一条续跑指令。
  */
 export async function restoreInflight(host: ManagerHost): Promise<number> {
   let stored: unknown
@@ -83,7 +84,10 @@ export async function restoreInflight(host: ManagerHost): Promise<number> {
     const state = host.states.get(targetKey(target))
     // 已经有这一轮的状态（例如刚从上一个实例接手）就不要覆盖。
     if (!state || state.current || state.sessionID !== record.sessionID) continue
-    if (!(await sessionRunning(host, record.sessionID))) continue
+    // 上游已经空闲：这一轮要么跑完了，要么被打断在半路。
+    // 模型发过话就当跑完；一句话都没发过就留着，等实例装好后接着跑。
+    const running = await sessionRunning(host, record.sessionID)
+    if (!running && !record.awaitingSend) continue
     const role = record.role ?? roleFor(host, target, record.senderId)
     state.current = {
       text: "",
@@ -102,8 +106,13 @@ export async function restoreInflight(host: ManagerHost): Promise<number> {
     state.turnStartedAt = record.turnStartedAt
     state.idleAt = record.idleAt
     state.role = role
+    state.resumeNeeded = running ? undefined : true
     restored += 1
-    host.logger.warn(`${targetLabel(target)} 恢复重启前仍在执行的一轮，角色 ${role}`)
+    if (running) {
+      host.logger.warn(`${targetLabel(target)} 恢复重启前仍在执行的一轮，角色 ${role}`)
+    } else {
+      host.logger.warn(`${targetLabel(target)} 重启前这一轮被打断，准备续跑，角色 ${role}`)
+    }
   }
   // 老版本或落盘失败时没有记录，但上游确实还在跑：按聊天恢复角色，
   // 至少别让这一轮调用 QQ 工具时被当成「没有轮次」。

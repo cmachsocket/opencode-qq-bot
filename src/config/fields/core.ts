@@ -72,6 +72,7 @@ export const CONFIG_GROUPS: readonly ConfigGroup[] = [
   { id: "sensitive", label: "敏感拦截" },
   { id: "events", label: "事件订阅" },
   { id: "reminder", label: "补发提醒" },
+  { id: "resume", label: "续跑" },
   { id: "history", label: "历史补齐" },
   { id: "keepAlive", label: "保活" },
   { id: "trace", label: "调用链追踪" },

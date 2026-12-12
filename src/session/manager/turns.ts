@@ -23,6 +23,9 @@ import type { ManagerHost } from "./host"
  * 所有清空 `current` 的地方都走这里，线上排查时能看出轮次是何时、被谁清掉的。
  */
 export function endTurn(host: ManagerHost, state: ChatState, reason: string): void {
+  // 轮次结束：这一条续跑链到此为止，下一条消息重新给续跑预算。
+  state.resumeAttempts = 0
+  state.resumeNeeded = undefined
   if (!state.current) {
     // 不清空也要保留上一次真正的原因，别让空跑覆盖掉关键证据。
     host.logger.debug(`${targetLabel(state.target)} 清轮次时已经没有轮次：${reason}`)
@@ -154,17 +157,19 @@ export async function idleIsStale(host: ManagerHost, state: ChatState): Promise<
  * 往聊天里补一条固定提示。
  *
  * 同一目标有冷却，连续失败只提示一次；发送失败也只写日志，不影响接下来的缓存投递。
+ * `force` 用于必须让用户看到的结果（例如自动续跑用尽），跳过冷却。
  */
 export async function notifyFailure(
   host: ManagerHost,
   state: ChatState,
   text: string,
+  force = false,
 ): Promise<void> {
   if (!host.notify) return
   const key = targetKey(state.target)
   const now = Date.now()
   const last = host.noticeAt.get(key)
-  if (last !== undefined && now - last < FAILURE_NOTICE_INTERVAL_MS) return
+  if (!force && last !== undefined && now - last < FAILURE_NOTICE_INTERVAL_MS) return
   host.noticeAt.set(key, now)
   try {
     await host.notify(state.target, text)

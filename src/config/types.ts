@@ -80,6 +80,14 @@ export interface ReminderConfig {
   max: number
 }
 
+/** 续跑配置：上游意外打断时让模型接着完成这一轮。 */
+export interface ResumeConfig {
+  /** 是否在意外中断后自动续跑；用户 `/stop` 引起的打断不续跑。 */
+  enabled: boolean
+  /** 单轮续跑次数上限，连续中断到上限就停下并告知用户。 */
+  maxAttempts: number
+}
+
 export interface KeepAliveConfig {
   /** 是否启用保活心跳。 */
   enabled: boolean
@@ -226,6 +234,7 @@ export interface QQBotConfig {
   reply: ReplyConfig
   trace: TraceConfig
   reminder: ReminderConfig
+  resume: ResumeConfig
   keepAlive: KeepAliveConfig
   history: HistoryConfig
   rateLimit: RateLimitConfig

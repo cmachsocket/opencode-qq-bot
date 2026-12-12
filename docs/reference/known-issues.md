@@ -137,9 +137,10 @@
 - 旧宿主没有 `storage.scan` 时退回单个 `handover` 键，读-改-写与取走都放进共享状态的
   跨进程写锁（`state.lock`），多个属主并发写不会互相覆盖；
   新宿主启动时也会读一次旧键，升级前留下的记录照样接得住。
-- 交接时上游已经空闲的那一轮不接：接着一个已经结束的轮次只会留下一个假的在途状态，
-  发送工具也会被白白拒掉。攒着的消息仍然交给接手方。
-- 用例见 `tests/handover-storage.test.ts` 与 `tests/runtime-handover.test.ts`。
+- 交接时上游已经空闲的那一轮分两种：模型发过话就算跑完，直接丢；一句话都没发过
+  就留着，接手方在原会话里补一条续跑指令（见 `docs/guide/configuration.md` 的「意外中断与续跑」），
+  不能当成已经完成。攒着的消息仍然交给接手方。
+- 用例见 `tests/handover-storage.test.ts`、`tests/runtime-handover.test.ts` 与 `tests/session-resume.test.ts`。
 
 ### 交接瞬间的消息会丢
 

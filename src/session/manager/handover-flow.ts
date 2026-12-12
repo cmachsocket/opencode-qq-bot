@@ -59,6 +59,7 @@ export async function exportChatState(
     ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
     // 历史补没补齐要跟着交接走：接手方不该再补一次同样的历史。
     historyDone: state.historyDone === true,
+    ...(state.resumeNeeded ? { resumeNeeded: true } : {}),
   }
 }
 
@@ -193,20 +194,24 @@ export async function withStateLock<T>(
 }
 
 /**
- * 接上一轮之前先确认上游还在跑：跑完了就别接。
+ * 接上一轮之前先确认上游还在跑。
  *
- * 接着一个已经结束的轮次只会留下一个假的在途轮次，发送工具也会被白白拒掉；
+ * 上游已经结束的轮次分两种：模型发过话说明跑完了，直接丢；一句话都没发过说明
+ * 被打断在半路，留着这一轮由接手方补一条续跑指令，不能当成已经完成。
  * 排队的那一批不受影响，交给接手方接着投。
  */
 export async function settleHandoverState(
   host: ManagerHost,
   item: HandoverState,
 ): Promise<HandoverState> {
-  if (item.current && item.sessionID && !(await sessionRunning(host, item.sessionID))) {
-    host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，丢弃这一轮`)
+  if (!item.current || !item.sessionID) return item
+  if (await sessionRunning(host, item.sessionID)) return item
+  if (!item.awaitingSend) {
+    host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，这一轮已经跑完`)
     return { ...item, current: undefined, awaitingSend: false }
   }
-  return item
+  host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，这一轮留待续跑`)
+  return { ...item, resumeNeeded: true }
 }
 
 /** 等这个聊天正在进行的投递结束，最多等 HANDOVER_WAIT_MS。 */
@@ -258,10 +263,22 @@ export async function adoptHandover(
       continue
     }
     if (item.sessionID && !bindSession(host, state, item.sessionID)) continue
+    const sessionID = item.sessionID
     // 没有会话的轮次根本没投到上游，接过来也只是个空壳。
-    const current = item.current && item.sessionID ? item.current : undefined
+    let current = item.current && sessionID ? item.current : undefined
     if (item.current && !current) {
       host.logger.warn(`${targetLabel(item.target)} 交接的轮次没有绑定会话，丢弃这一轮`)
+    }
+    // 交接通道不走 `settleHandoverState` 时（进程内、上一代实例），在这里判一次：
+    // 上游已经空闲的轮次，模型发过话就算跑完，没发过话就留待续跑。
+    let resumeNeeded = false
+    if (current && sessionID && !(await sessionRunning(host, sessionID))) {
+      if (!item.awaitingSend) {
+        host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，这一轮已经跑完`)
+        current = undefined
+      } else {
+        resumeNeeded = true
+      }
     }
     state.current = current
     state.role = current?.role ?? defaultRole(host, item.target)
@@ -271,6 +288,8 @@ export async function adoptHandover(
     state.idleAt = item.idleAt
     state.turnStartedAt = item.turnStartedAt
     state.historyDone = item.historyDone
+    // 这一轮没跑完：等实例把上一批认领完再补一条续跑指令。
+    state.resumeNeeded = resumeNeeded ? true : undefined
     // 接手方的在途版本不能比旧实例的小：否则这一轮的在途状态写不回共享表。
     raiseTurnVersion(host, item.target, item.turnStartedAt ?? item.lastDispatchAt)
     state.buffer = [...item.buffer]
@@ -279,10 +298,11 @@ export async function adoptHandover(
     // 收集窗口还没到点：新实例接着等，别让这批消息提前发出去。
     if (item.collectUntil !== undefined && item.collectUntil > Date.now()) {
       startCollectWindow(host, state, item.collectUntil)
-    } else {
+    } else if (!state.resumeNeeded) {
       // 窗口已经过了（或本来就没有）：这批消息现在就投出去。
       // 不在这里放行的话，只能等下一条 QQ 消息进来才会动，
       // 而那一条又会开一个全新的窗口，把这批一起压住。
+      // 有轮次等着续跑时先不投：续跑就是这一轮的执行，新批次等它结束。
       ready.push(item.target)
     }
     // 缓存里的消息已经收过，补历史时别再重复一遍。

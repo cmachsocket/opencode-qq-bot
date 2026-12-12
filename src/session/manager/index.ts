@@ -20,7 +20,7 @@ import {
   takeHandoverFor,
   writeHandover,
 } from "./handover-flow"
-import { handleExecutionEnd, handleIdle, resumeBuffered } from "./delivery"
+import { handleExecutionEnd, handleIdle, resumeBuffered, resumeInflight } from "./delivery"
 import { compactTarget, dispose, proactive, resetTarget, snapshot, stopTarget } from "./lifecycle"
 import {
   canReply,
@@ -44,7 +44,9 @@ export {
   INTERRUPTED_NOTICE,
   MAX_BUFFER_TURNS,
   PENDING_MAX_ATTEMPTS,
+  RESUME_GIVEUP_NOTICE,
   RESUME_INTERVAL_MS,
+  RESUME_NOTICE,
   SESSION_RETIRE_COOLDOWN_MS,
   SUBMIT_GRACE_MS,
   type FailureNotifier,
@@ -311,6 +313,11 @@ export class SessionManager {
   /** 把缓存的消息重新投出去。 */
   async resumeBuffered(): Promise<void> {
     return resumeBuffered(this.impl)
+  }
+
+  /** 重启或交接后把没能跑完的轮次接着跑；返回续跑的次数。 */
+  async resumePending(): Promise<number> {
+    return resumeInflight(this.impl)
   }
 
   /** 释放资源：停掉兜底定时器。 */
