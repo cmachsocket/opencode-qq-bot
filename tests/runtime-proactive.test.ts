@@ -2,7 +2,7 @@
  * 主动说话心跳的连接闸门：单元用例。
  *
  * 要盯住的是：没连上 NapCat 时不发起主动说话（省掉一堆发不出去的日志），
- * 以及连接恢复以后自动接着说话，不需要人工干预。
+ * 连接恢复以后立刻补一次检查（不用干等下一个心跳周期）。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -17,10 +17,13 @@ import type { SessionManager } from "../src/session/manager"
 /** 参与主动说话的群聊。 */
 const TARGET = { kind: "group", id: 100 } as const
 
-/** 测试里的连接状态：连上以后要能改。 */
+/** 测试里的连接状态：连上以后要能改，还要能广播状态变化。 */
 interface MutableConnection {
   connected: boolean
   connectionState: ConnectionState
+  onConnectionStateChange: (listener: (state: ConnectionState) => void) => () => void
+  /** 广播一次连接状态变化。 */
+  emit: (state: ConnectionState) => void
 }
 
 /** 记日志用的假 logger。 */
@@ -50,6 +53,24 @@ const CONFIG = {
   ownerQQ: 10001,
 } as unknown as QQBotConfig
 
+/** 造一个能改状态、能广播状态的假连接。 */
+function makeConnection(connected: boolean, connectionState: ConnectionState): MutableConnection {
+  const listeners = new Set<(state: ConnectionState) => void>()
+  return {
+    connected,
+    connectionState,
+    onConnectionStateChange(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    emit(state) {
+      this.connected = state === "connected"
+      this.connectionState = state
+      for (const listener of [...listeners]) listener(state)
+    },
+  }
+}
+
 /** 装一个主动说话心跳，返回控制它需要的把手。 */
 function startHeartbeat(connection: MutableConnection) {
   const logger = makeLogger()
@@ -65,6 +86,7 @@ function startHeartbeat(connection: MutableConnection) {
     }),
     for: async () => ({ "proactive.enabled": true, "proactive.startProbability": 1 }),
   }
+  const cleanup = { add: vi.fn() } as unknown as Cleanup
   startProactive({
     config: CONFIG,
     logger,
@@ -73,10 +95,10 @@ function startHeartbeat(connection: MutableConnection) {
     chatRole: "dedicated",
     overrides: overrides as never,
     connection,
-    cleanup: { add: vi.fn() } as unknown as Cleanup,
+    cleanup,
     setProactiveTimer: vi.fn(),
   })
-  return { logger, proactive }
+  return { logger, proactive, cleanup }
 }
 
 describe("主动说话的连接闸门", () => {
@@ -92,7 +114,7 @@ describe("主动说话的连接闸门", () => {
   })
 
   it("没连上 NapCat 时跳过主动说话并说明原因", async () => {
-    const connection: MutableConnection = { connected: false, connectionState: "idle" }
+    const connection = makeConnection(false, "idle")
     const { logger, proactive } = startHeartbeat(connection)
 
     await vi.advanceTimersByTimeAsync(1000)
@@ -104,7 +126,7 @@ describe("主动说话的连接闸门", () => {
   })
 
   it("重连过程中同样跳过主动说话", async () => {
-    const connection: MutableConnection = { connected: false, connectionState: "connecting" }
+    const connection = makeConnection(false, "connecting")
     const { logger, proactive } = startHeartbeat(connection)
 
     await vi.advanceTimersByTimeAsync(1000)
@@ -116,7 +138,7 @@ describe("主动说话的连接闸门", () => {
   })
 
   it("连接恢复后自动接着主动说话", async () => {
-    const connection: MutableConnection = { connected: false, connectionState: "backoff" }
+    const connection = makeConnection(false, "backoff")
     const { logger, proactive } = startHeartbeat(connection)
 
     await vi.advanceTimersByTimeAsync(1000)
@@ -133,7 +155,7 @@ describe("主动说话的连接闸门", () => {
   })
 
   it("连上时正常主动说话，不打跳过日志", async () => {
-    const connection: MutableConnection = { connected: true, connectionState: "connected" }
+    const connection = makeConnection(true, "connected")
     const { logger, proactive } = startHeartbeat(connection)
 
     await vi.advanceTimersByTimeAsync(1000)
@@ -142,6 +164,48 @@ describe("主动说话的连接闸门", () => {
     expect(logger.info).not.toHaveBeenCalledWith(
       "NapCat 未连接，跳过本次主动说话",
       expect.anything(),
+    )
+  })
+
+  it("断线时错过的心跳在恢复后立刻补一次", async () => {
+    const connection = makeConnection(false, "backoff")
+    const { logger, proactive } = startHeartbeat(connection)
+
+    // 断线期间这一轮心跳被跳过。
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(proactive).not.toHaveBeenCalled()
+
+    // 连接恢复：不用等下一个心跳周期，立刻补一次检查。
+    connection.emit("connected")
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(proactive).toHaveBeenCalledTimes(1)
+    expect(logger.info).toHaveBeenCalledWith("NapCat 连接已恢复，补一次主动说话检查")
+  })
+
+  it("恢复后只补一次，不重复补", async () => {
+    const connection = makeConnection(false, "backoff")
+    const { proactive } = startHeartbeat(connection)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    connection.emit("connected")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(proactive).toHaveBeenCalledTimes(1)
+
+    // 再广播一次连接状态：没有新错过的心跳就不补。
+    connection.emit("connected")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(proactive).toHaveBeenCalledTimes(1)
+  })
+
+  it("卸载时取消连接状态订阅", () => {
+    const connection = makeConnection(true, "connected")
+    const { cleanup } = startHeartbeat(connection)
+
+    expect(cleanup.add).toHaveBeenCalledWith(
+      "取消连接状态订阅",
+      expect.any(Function),
+      expect.any(Number),
     )
   })
 })

@@ -159,6 +159,8 @@ export class QQClient {
   private readonly subscriptions: Array<{ event: string; handler: NapCatListener }> = []
   /** 连接失败的退避阶梯：连成功后归零。 */
   private readonly backoff = new Backoff()
+  /** 连接状态变化的订阅者。 */
+  private readonly stateListeners = new Set<(state: ConnectionState) => void>()
   /** 当前连接状态。 */
   private state: ConnectionState = "idle"
   /** 正在等的那次重试：同时只允许有一个。 */
@@ -359,6 +361,26 @@ export class QQClient {
     if (this.state === state) return
     this.state = state
     this.logger.debug("NapCat 连接状态变化", { state })
+    for (const listener of [...this.stateListeners]) {
+      try {
+        listener(state)
+      } catch (error) {
+        this.logger.warn("连接状态监听器出错", error)
+      }
+    }
+  }
+
+  /**
+   * 订阅连接状态变化。
+   *
+   * @param listener 状态变化时的回调。
+   * @returns 退订函数。
+   */
+  onConnectionStateChange(listener: (state: ConnectionState) => void): () => void {
+    this.stateListeners.add(listener)
+    return () => {
+      this.stateListeners.delete(listener)
+    }
   }
 
   dispose(): void {

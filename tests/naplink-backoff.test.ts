@@ -220,4 +220,23 @@ describe("NapCat 连接退避", () => {
     expect(naplink.instances[0]?.connectCount).toBe(attempts)
     expect(client.connectionState).toBe("closed")
   })
+
+  it("连接状态变化会通知订阅者", async () => {
+    const logger = makeLogger()
+    const client = new QQClient({ url: "ws://127.0.0.1:59999" }, logger)
+    const states: string[] = []
+    const unsubscribe = client.onConnectionStateChange((state) => states.push(state))
+
+    await client.connectSafe()
+    expect(states).toContain("backoff")
+
+    naplink.connectSucceeds = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(states).toContain("connected")
+
+    unsubscribe()
+    naplink.connectSucceeds = false
+    naplink.instances[0]?.drop()
+    expect(states.at(-1)).toBe("connected")
+  })
 })

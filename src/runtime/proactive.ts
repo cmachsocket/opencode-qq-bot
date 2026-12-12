@@ -27,6 +27,13 @@ export interface ProactiveConnection {
   readonly connected: boolean
   /** 连接状态，用于日志说明为什么跳过。 */
   readonly connectionState: ConnectionState
+  /**
+   * 订阅连接状态变化。
+   *
+   * @param listener 状态变化时的回调。
+   * @returns 退订函数。
+   */
+  onConnectionStateChange: (listener: (state: ConnectionState) => void) => () => void
 }
 
 export interface ProactiveOptions {
@@ -52,40 +59,64 @@ export function startProactive(options: ProactiveOptions): void {
   // 主动说话心跳。
   if (config.proactive.enabled) {
     const tickMutex = new Mutex()
+    // 断线期间错过的心跳：连上以后补一次，不让机会白白丢掉。
+    let missedTick = false
+    /** 跑一轮检查：没连上就记一笔，连上才可能开口。 */
+    const check = async () => {
+      // 没连上 NapCat 就不开口：消息发不出去，只会堆失败日志。
+      if (!connection.connected) {
+        missedTick = true
+        logger.info("NapCat 未连接，跳过本次主动说话", { state: connection.connectionState })
+        return
+      }
+      missedTick = false
+      for (const target of proactiveScopeChats(await overrides.current())) {
+        // 聊天不归本实例管：不主动发起话题。
+        if (!ownership.owns(target)) continue
+        // 不在准入名单里的聊天不主动说话。
+        if (!isTargetAllowed(config.access, target, config.ownerQQ)) continue
+        const override = await overrides.for(target)
+        // 被覆盖成不主动说话的聊天跳过。
+        if (!proactiveAllowed(override, target)) continue
+        // 聊天自己写了概率就用它，否则按全局公式随沉默时长增长。
+        const probability = proactiveProbability(
+          override,
+          config.proactive,
+          manager.silenceSeconds(target),
+        )
+        if (probability <= 0 || Math.random() >= probability) continue
+        logger.info(`${targetLabel(target)} 沉默达到阈值，主动发起话题`)
+        await manager.proactive(target, PROACTIVE_HINT)
+      }
+    }
     const tick = async () => {
       if (tickMutex.isLocked()) return
+      await tickMutex.runExclusive(check)
+    }
+    /** 补一次检查：排到当前这轮后面，不丢掉这个机会。 */
+    const catchUp = async () => {
       await tickMutex.runExclusive(async () => {
-        // 没连上 NapCat 就不开口：消息发不出去，只会堆失败日志。
-        // 连接恢复后下一次心跳照常进行，不需要人工干预。
-        if (!connection.connected) {
-          logger.info("NapCat 未连接，跳过本次主动说话", { state: connection.connectionState })
-          return
-        }
-        for (const target of proactiveScopeChats(await overrides.current())) {
-          // 聊天不归本实例管：不主动发起话题。
-          if (!ownership.owns(target)) continue
-          // 不在准入名单里的聊天不主动说话。
-          if (!isTargetAllowed(config.access, target, config.ownerQQ)) continue
-          const override = await overrides.for(target)
-          // 被覆盖成不主动说话的聊天跳过。
-          if (!proactiveAllowed(override, target)) continue
-          // 聊天自己写了概率就用它，否则按全局公式随沉默时长增长。
-          const probability = proactiveProbability(
-            override,
-            config.proactive,
-            manager.silenceSeconds(target),
-          )
-          if (probability <= 0 || Math.random() >= probability) continue
-          logger.info(`${targetLabel(target)} 沉默达到阈值，主动发起话题`)
-          await manager.proactive(target, PROACTIVE_HINT)
-        }
+        // 排队的这阵子可能已经有心跳补上了：那就别重复补。
+        if (!missedTick) return
+        await check()
       })
     }
-    const proactiveTimer = setInterval(() => {
+    const runTick = () => {
       void tick().catch((error: unknown) => logger.error("主动说话心跳失败", error))
-    }, config.proactive.tickSeconds * 1000)
+    }
+    const proactiveTimer = setInterval(runTick, config.proactive.tickSeconds * 1000)
     unrefTimer(proactiveTimer)
     options.setProactiveTimer(proactiveTimer)
+
+    // 连接恢复后补一次检查：断线期间错过的那一轮不白等。
+    // 标记由 check() 负责清掉：万一这次检查没跑成（比如正好断线），
+    // 标记还在，后面还有机会补。
+    const unsubscribe = connection.onConnectionStateChange((state) => {
+      if (state !== "connected" || !missedTick) return
+      logger.info("NapCat 连接已恢复，补一次主动说话检查")
+      void catchUp().catch((error: unknown) => logger.error("主动说话心跳失败", error))
+    })
+    cleanup.add("取消连接状态订阅", unsubscribe, CleanupOrder.events)
   }
 
   // 兜底实例主动让路：专用实例启动时写接管意图，这里看到就交出聊天，
