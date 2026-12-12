@@ -55,3 +55,13 @@ export function formatJson(value: unknown): string {
     return String(value)
   }
 }
+
+/** NapCat 连接状态的中文说法。 */
+export function formatConnectionState(connection: { connected: boolean; state?: string }): string {
+  if (connection.state === "connected") return "已连接"
+  if (connection.state === "connecting") return "连接中"
+  if (connection.state === "backoff") return "退避等待中"
+  if (connection.state === "closed") return "已关闭"
+  // 老的服务端没给状态：退回到连不连得上的判断。
+  return connection.connected ? "已连接" : "未连接"
+}

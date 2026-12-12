@@ -404,7 +404,7 @@ export type FieldType =
 
 | 面板卡片   | 数据源                                    | 需要的改动                                 |
 | ---------- | ----------------------------------------- | ------------------------------------------ |
-| 连接概览   | `QQClient.connected`、`selfId`            | 记录重连次数与最后重连时间                 |
+| 连接概览   | `QQClient.connected`、`selfId`            | 记录重连次数、最后重连时间与连接状态       |
 | 会话表     | `SessionManager.snapshot()`               | 合并 `ChatOverrides.for()` 的唤醒方式      |
 | 限流用量   | `SendRateLimiter` 内部计数                | 新增 `snapshot()`，给出每目标分钟/小时用量 |
 | 追踪时间线 | `Tracer.spans()`                          | 无                                         |

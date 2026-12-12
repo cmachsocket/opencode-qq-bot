@@ -295,14 +295,40 @@ describe("其它接口", () => {
     const response = await app.request("/api/status", { headers: auth })
     const body = (await response.json()) as {
       version: string
-      connection: { connected: boolean }
+      connection: { connected: boolean; state: string }
       sessions: unknown[]
       runtime: { home: string }
     }
     expect(body.version).toBeTypeOf("string")
     expect(body.connection.connected).toBe(false)
+    expect(body.connection.state).toBe("idle")
     expect(body.sessions).toEqual([])
     expect(body.runtime.home).toBe(root)
+  })
+
+  it("status 里的连接状态跟着 NapCat 连接走", async () => {
+    runtime.attach({
+      client: {
+        connected: false,
+        connectionState: "backoff",
+        reconnects: 3,
+        nextRetryAt: 1_700_000_000_000,
+      } as unknown as NonNullable<PanelRuntime["handles"]["client"]>,
+    })
+
+    const response = await app.request("/api/status", { headers: auth })
+    const body = (await response.json()) as {
+      connection: {
+        connected: boolean
+        state: string
+        reconnects: number
+        nextRetryAt?: number
+      }
+    }
+    expect(body.connection.state).toBe("backoff")
+    expect(body.connection.connected).toBe(false)
+    expect(body.connection.reconnects).toBe(3)
+    expect(body.connection.nextRetryAt).toBe(1_700_000_000_000)
   })
 
   it("logs 返回内存里的日志尾部", async () => {

@@ -308,9 +308,13 @@ export interface Status {
   /** 连接概览。 */
   connection: {
     connected: boolean
+    /** 连接状态：idle/connecting/connected/backoff/closed。 */
+    state?: "idle" | "connecting" | "connected" | "backoff" | "closed"
     selfId?: string
     reconnects: number
     lastReconnectAt?: number
+    /** 下一次重连的时间（毫秒）：退避等待中才有。 */
+    nextRetryAt?: number
   }
   /** 会话表。 */
   sessions: Array<{

@@ -8,6 +8,7 @@
   import { Label } from "$lib/components/ui/label"
   import { Separator } from "$lib/components/ui/separator"
   import * as Tabs from "$lib/components/ui/tabs"
+  import { formatConnectionState } from "$lib/format"
   import ChatOverridesPage from "./routes/ChatOverridesPage.svelte"
   import ConfigPage from "./routes/ConfigPage.svelte"
   import LogsPage from "./routes/LogsPage.svelte"
@@ -168,7 +169,7 @@
     <h1 class="text-lg font-semibold">opencode-qq-bot 面板</h1>
     {#if status}
       <Badge variant={status.connection.connected ? "default" : "destructive"}>
-        {status.connection.connected ? "已连接" : "未连接"}
+        {formatConnectionState(status.connection)}
       </Badge>
       <span class="text-muted-foreground text-sm">
         v{status.version} · 运行 {Math.floor(status.uptimeMs / 1000)} 秒

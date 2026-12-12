@@ -165,6 +165,8 @@ export class QQClient {
   private state: ConnectionState = "idle"
   /** 正在等的那次重试：同时只允许有一个。 */
   private retryTimer: ReturnType<typeof setTimeout> | undefined
+  /** 下次重连的时刻（毫秒）：退避等待中才有。 */
+  private retryAt: number | undefined
   /** 正在进行的连接尝试：并发调用共用同一个。 */
   private pendingConnect: Promise<boolean> | undefined
   /** 客户端是否已经释放：释放后不再重连。 */
@@ -233,6 +235,11 @@ export class QQClient {
   /** 最后一次重连的时间（毫秒）。 */
   get lastReconnectAt(): number | undefined {
     return this.lastReconnect
+  }
+
+  /** 下次重连的时刻（毫秒）：正在退避等待时才有。 */
+  get nextRetryAt(): number | undefined {
+    return this.retryAt
   }
 
   async connect(): Promise<void> {
@@ -332,8 +339,10 @@ export class QQClient {
     if (this.connected) return
     const delayMs = this.backoff.fail()
     this.setState("backoff")
+    this.retryAt = Date.now() + delayMs
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined
+      this.retryAt = undefined
       void this.runRetry()
     }, delayMs)
     unrefTimer(this.retryTimer)
@@ -351,6 +360,7 @@ export class QQClient {
 
   /** 取消正在等的重试。 */
   private clearRetryTimer(): void {
+    this.retryAt = undefined
     if (!this.retryTimer) return
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined

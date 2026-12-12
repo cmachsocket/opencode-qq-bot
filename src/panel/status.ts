@@ -1,5 +1,6 @@
 import { targetKey } from "../chat"
 import { defaultLogDir } from "../logger"
+import type { ConnectionState } from "../naplink/client"
 import type { TraceSpan } from "../trace"
 import type { PanelRuntime, PanelState } from "./runtime"
 
@@ -44,12 +45,16 @@ export interface StatusSnapshot {
   connection: {
     /** NapCat 是否连着。 */
     connected: boolean
+    /** 连接状态：未连接、连接中、已连接、退避等待中、已关闭。 */
+    state: ConnectionState
     /** 机器人的 QQ 号。 */
     selfId?: string
     /** 重连次数。 */
     reconnects: number
     /** 最后一次重连的时间（毫秒）。 */
     lastReconnectAt?: number
+    /** 下一次重连的时间（毫秒）：退避等待中才有。 */
+    nextRetryAt?: number
   }
   /** 各聊天的会话状态。 */
   sessions: Array<{
@@ -177,10 +182,14 @@ export async function collectStatus(runtime: PanelRuntime): Promise<StatusSnapsh
     },
     connection: {
       connected: runtime.handles.client?.connected ?? false,
+      state: runtime.handles.client?.connectionState ?? "idle",
       ...(runtime.handles.client?.selfId ? { selfId: runtime.handles.client.selfId } : {}),
       reconnects: runtime.handles.client?.reconnects ?? 0,
       ...(runtime.handles.client?.lastReconnectAt
         ? { lastReconnectAt: runtime.handles.client.lastReconnectAt }
+        : {}),
+      ...(runtime.handles.client?.nextRetryAt
+        ? { nextRetryAt: runtime.handles.client.nextRetryAt }
         : {}),
     },
     sessions,

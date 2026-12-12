@@ -5,6 +5,7 @@
   import * as Table from "$lib/components/ui/table"
   import {
     formatClock,
+    formatConnectionState,
     formatDate,
     formatDuration,
     formatNumber,
@@ -47,7 +48,7 @@
         <div class="flex items-center gap-2">
           <span class="text-muted-foreground w-24">状态</span>
           <Badge variant={status.connection.connected ? "default" : "destructive"}>
-            {status.connection.connected ? "已连接" : "未连接"}
+            {formatConnectionState(status.connection)}
           </Badge>
         </div>
         <div class="flex items-center gap-2">
@@ -62,6 +63,12 @@
           <span class="text-muted-foreground w-24">上次重连</span>
           <span>{formatDate(status.connection.lastReconnectAt)}</span>
         </div>
+        {#if status.connection.nextRetryAt}
+          <div class="flex items-center gap-2">
+            <span class="text-muted-foreground w-24">下次重连</span>
+            <span>{formatDate(status.connection.nextRetryAt)}</span>
+          </div>
+        {/if}
       </Card.Content>
     </Card.Root>
 

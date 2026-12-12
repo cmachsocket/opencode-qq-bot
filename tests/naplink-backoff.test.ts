@@ -221,6 +221,20 @@ describe("NapCat 连接退避", () => {
     expect(client.connectionState).toBe("closed")
   })
 
+  it("退避等待中给出下一次重连的时刻，连上后清掉", async () => {
+    vi.setSystemTime(new Date("2026-12-12T00:00:00Z"))
+    const logger = makeLogger()
+    const client = new QQClient({ url: "ws://127.0.0.1:59999" }, logger)
+
+    await client.connectSafe()
+    expect(client.nextRetryAt).toBe(Date.now() + 1000)
+
+    naplink.connectSucceeds = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(client.connected).toBe(true)
+    expect(client.nextRetryAt).toBeUndefined()
+  })
+
   it("连接状态变化会通知订阅者", async () => {
     const logger = makeLogger()
     const client = new QQClient({ url: "ws://127.0.0.1:59999" }, logger)
