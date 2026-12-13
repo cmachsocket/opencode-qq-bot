@@ -11,7 +11,7 @@
 import { discardFileLock, revalidateFileLock, type FileLock } from "../file-lock"
 import type { Logger } from "../logger"
 
-/** 复核结果：`held` 表示锁还在自己手上，`lost` 表示锁真的易主了。 */
+/** 复核结果：`held` 表示锁还在自己手上，`lost` 表示锁已经不在自己手上。 */
 export type LockCompromiseOutcome = "held" | "lost"
 
 export interface LockGuardOptions {
@@ -46,7 +46,7 @@ export interface LockGuardOptions {
  * 误报（令牌还是自己的）时交还锁再抢回来，抢回来了就继续服务面板；
  * 真的易主时本实例不再是持锁者：状态面板要让出去，端口才能被下一任绑定。
  *
- * @returns 复核结果：锁仍在手上（误报）或已经易主。
+ * @returns 复核结果：锁仍在手上（误报且抢回来了）或已经不在手上。
  */
 export async function guardLockCompromise(
   options: LockGuardOptions,
@@ -73,5 +73,6 @@ export async function guardLockCompromise(
   const released = await options.releasePanel?.().catch(() => false)
   if (released) logger.info("已让出状态面板", "面板服务锁不再归本实例所有")
   options.onLost()
-  return stillHeld ? "held" : "lost"
+  // 锁已经交还出去了：不管它原本是不是还归本实例，这里都拿不住它了。
+  return "lost"
 }

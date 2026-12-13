@@ -23,6 +23,7 @@ describe("机器级锁心跳异常的处理", () => {
   it("锁还归自己时判定为误报，并交还锁", async () => {
     const discarded: FileLock[] = []
     const lost: string[] = []
+    const released: string[] = []
     const outcome = await guardLockCompromise({
       lock: fakeLock(true),
       logger,
@@ -31,12 +32,64 @@ describe("机器级锁心跳异常的处理", () => {
         discarded.push(lock)
         return true
       },
-      releasePanel: async () => true,
+      releasePanel: async () => {
+        released.push("panel")
+        return true
+      },
+      onLost: () => lost.push("lost"),
+    })
+    // 误报但没抢回来：锁已经交还出去了，本实例手上没有锁了。
+    expect(outcome).toBe("lost")
+    // 误报也要交还锁：心跳已经停了，继续留着只会等过期被别人抢走。
+    expect(discarded).toHaveLength(1)
+    // 手上没有锁就不该继续占着面板。
+    expect(released).toEqual(["panel"])
+    expect(lost).toEqual(["lost"])
+  })
+
+  it("误报后把锁抢回来时继续持有，面板不用让出去", async () => {
+    const discarded: FileLock[] = []
+    const lost: string[] = []
+    const released: string[] = []
+    const outcome = await guardLockCompromise({
+      lock: fakeLock(true),
+      logger,
+      revalidate: async () => true,
+      discard: async (lock) => {
+        discarded.push(lock)
+        return true
+      },
+      releasePanel: async () => {
+        released.push("panel")
+        return true
+      },
+      onHeld: async () => true,
       onLost: () => lost.push("lost"),
     })
     expect(outcome).toBe("held")
-    // 误报也要交还锁：心跳已经停了，继续留着只会等过期被别人抢走。
     expect(discarded).toHaveLength(1)
+    // 锁抢回来了：面板继续由本实例服务，不用让出去。
+    expect(released).toEqual([])
+    expect(lost).toEqual([])
+  })
+
+  it("误报后没抢回来时按失去归属处理", async () => {
+    const lost: string[] = []
+    const released: string[] = []
+    const outcome = await guardLockCompromise({
+      lock: fakeLock(true),
+      logger,
+      revalidate: async () => true,
+      discard: async () => true,
+      releasePanel: async () => {
+        released.push("panel")
+        return true
+      },
+      onHeld: async () => false,
+      onLost: () => lost.push("lost"),
+    })
+    expect(outcome).toBe("lost")
+    expect(released).toEqual(["panel"])
     expect(lost).toEqual(["lost"])
   })
 

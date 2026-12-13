@@ -9,7 +9,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { type ChatTarget, targetKey } from "../src/chat"
 import {
   acquireFileLock,
@@ -20,6 +20,22 @@ import {
 import { createLogger } from "../src/logger"
 import { ChatOwnership } from "../src/runtime/chat-ownership"
 import { ServiceLock } from "../src/runtime/service-lock"
+
+/** 抢锁的额外等待：把恢复窗口拉长到观察得到。 */
+const lockDelay = vi.hoisted(() => ({ ms: 0 }))
+
+vi.mock("../src/file-lock", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/file-lock")>()
+  return {
+    ...actual,
+    acquireFileLock: async (...args: Parameters<typeof actual.acquireFileLock>) => {
+      if (lockDelay.ms > 0) {
+        await new Promise((resolve) => setTimeout(resolve, lockDelay.ms))
+      }
+      return actual.acquireFileLock(...args)
+    },
+  }
+})
 
 const logger = createLogger("[test]", { file: false, level: "error" })
 const group: ChatTarget = { kind: "group", id: 100 }
@@ -202,5 +218,55 @@ describe("心跳失效后的恢复", () => {
     expect(gone).toEqual(["compromised"])
     expect(released).toEqual([true])
     expect(service.held).toBe(false)
+  })
+
+  it("恢复窗口里一直算持锁，认领定时器不会并发再抢", async () => {
+    const root = makeRoot()
+    runtimeDir = process.env.XDG_RUNTIME_DIR
+    process.env.XDG_RUNTIME_DIR = root
+    const released: boolean[] = []
+    const gone: string[] = []
+    const service = new ServiceLock({
+      logger,
+      releasePanel: async () => {
+        released.push(true)
+        return true
+      },
+      canStart: () => true,
+      lockUpdateMs: HEARTBEAT_MS,
+      onLockGone: (reason) => gone.push(reason),
+    })
+    expect(await service.claim()).toBe(true)
+
+    // 重新认领慢一点：交还与抢回之间的空档才观察得到。
+    lockDelay.ms = 120
+    const lockPath = serviceLockPath()
+    const token = holderToken(lockPath)
+    // 心跳误报：锁目录的修改时间被别的东西改了，持锁者标识还是自己的。
+    bumpMtime(lockPath)
+
+    // 恢复窗口里本实例一直算持锁：这一段要是看起来没持锁，
+    // 认领定时器会并发再抢一次，抢不到就白白惊动别的实例让面板。
+    let unheld = false
+    let recovered = false
+    const deadline = Date.now() + 15_000
+    while (Date.now() < deadline) {
+      if (!service.held) unheld = true
+      const current = holderToken(lockPath)
+      // 标识换新了：锁抢回来了。
+      if (current !== "" && current !== token) {
+        recovered = true
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    lockDelay.ms = 0
+    expect(recovered).toBe(true)
+    expect(unheld).toBe(false)
+    // 锁抢回来了：面板继续由本实例服务，也不用通知别的实例。
+    expect(service.held).toBe(true)
+    expect(service.isHeld).toBe(true)
+    expect(released).toEqual([])
+    expect(gone).toEqual([])
   })
 })

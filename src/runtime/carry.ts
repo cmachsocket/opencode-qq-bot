@@ -8,6 +8,7 @@
 import type { FileLock } from "../file-lock"
 import type { PanelAuth } from "../panel/auth"
 import type { HandoverState } from "../session/handover"
+import type { ServiceLock } from "./service-lock"
 
 export interface PluginCarry {
   /** 面板会话：令牌没变时浏览器不用重新登录。 */
@@ -27,4 +28,11 @@ export interface PluginCarry {
 export interface ServiceLockBox {
   /** 正在交接、还没有人接手的锁。 */
   lock?: FileLock
+  /**
+   * 当前这一代的服务锁。
+   *
+   * 初始化中途失败时靠它放锁：这一代可能已经接手了继承来的锁，
+   * 直接放掉那把锁会让服务锁手里留着一把已经放掉的锁。
+   */
+  service?: ServiceLock
 }

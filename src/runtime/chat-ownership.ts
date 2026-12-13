@@ -149,11 +149,31 @@ export class ChatOwnership {
     if (!entry) return false
     if (!this.intentFresh(target)) return false
     this.logger.info(`专用实例正在接管，让出聊天：${target.kind}-${target.id}`)
-    // 先把在途状态交出去再放锁：放锁之后接手方随时会来，
-    // 状态还没写完的话，接手方就接不到这一轮。
-    await this.onLost?.(target)
-    await this.release(target)
+    await this.handOver(target, entry)
     return true
+  }
+
+  /**
+   * 交出一个聊天：归属先摘掉，在途状态再交出去，最后放锁。
+   *
+   * 归属先摘掉：本地立刻不再持有这个聊天，交接期间不会再往这个聊天投消息，
+   * 同一批消息不会被投两遍；也不会在交接写完之前就把在途消息清掉。
+   * 在途状态写进共享存储之后才放锁：放锁之后接手方随时会来，
+   * 状态还没写完的话，接手方就接不到这一轮。
+   */
+  private async handOver(target: ChatTarget, entry: ChatLock): Promise<void> {
+    const key = targetKey(target)
+    // 归属先失效：这一轮之后本地不再持有这个聊天。
+    this.locks.delete(key)
+    try {
+      // 在途状态交出去：接手方才接得住这一轮。
+      await this.onLost?.(target)
+    } finally {
+      // 放锁：接手方随时会来抢这个聊天。
+      await entry.lock.release().catch((error: unknown) => {
+        this.logger.warn(`释放聊天锁失败：${target.kind}-${target.id}`, error)
+      })
+    }
   }
 
   /**
@@ -240,9 +260,10 @@ export class ChatOwnership {
     } else {
       this.logger.error(`聊天锁已易主，停止处理该聊天：${target.kind}-${target.id}`, error)
     }
-    this.locks.delete(key)
-    // 锁已经易主：把在途状态交出去，接手方才接得住这一轮。
-    await this.onLost?.(target)
+    // 锁已经易主：归属先摘掉，在途状态再交出去。
+    // 顺序不能反：先交状态的话，本地还会再投一遍这批消息；
+    // 先摘归属再交状态，本地不再投，交接也不会把这批消息提前清掉。
+    await this.handOver(target, entry)
   }
 
   /**
@@ -269,6 +290,13 @@ export class ChatOwnership {
       return false
     }
     if (!lock) return false
+    // 重新认领的间隙里锁目录是空的：别的实例可能趁机抢走这个聊天。
+    // 复核一次，抢回来的锁还在自己手上才认下这个聊天。
+    if (!lock.isHeld()) {
+      this.logger.warn(`聊天锁重新认领后已易主，放弃该聊天：${target.kind}-${target.id}`)
+      await lock.release().catch(() => undefined)
+      return false
+    }
     this.locks.set(key, { target, lock, role })
     this.logger.info(
       `已重新认领聊天：${target.kind}-${target.id}`,

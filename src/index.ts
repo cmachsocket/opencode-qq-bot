@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { delay } from "./async"
 import { targetKey } from "./chat"
-import { Cleanup, CleanupOrder } from "./cleanup"
+import { CleanupOrder } from "./cleanup"
 import type { QQBotConfig } from "./config"
 import type { FileLock } from "./file-lock"
 import { claimInstance, notifyLockReleased, panelOwner, type PluginInstance } from "./instance"
@@ -35,19 +35,6 @@ import { chatTargetForWorkspace } from "./workspace"
 export { knownSecrets }
 
 /**
- * 最近一次初始化登记的清理链：只给测试用。
- *
- * 清理链本身不对外暴露，启动顺序与清理链的快照测试要看到每一步的登记情况，
- * 这里留一个只读入口。插件运行时不会读它。
- */
-let lastCleanup: Cleanup | undefined
-
-/** 取最近一次初始化登记的清理链；还没初始化过返回 undefined。 */
-export function lastCleanupChain(): Cleanup | undefined {
-  return lastCleanup
-}
-
-/**
  * 接管同目录的旧实例：先把它卸载干净。
  *
  * 旧实例的清理可能卡在在途投递上，最多等一会儿：
@@ -72,16 +59,24 @@ async function disposePreviousInstance(
  *
  * 初始化失败或下一代没起来时锁不能悬着：放掉并通知，
  * 同进程的其它实例才能接手面板。
+ *
+ * @param lock 要放掉的锁。
  */
 async function releaseInheritedLock(lock: FileLock | undefined): Promise<void> {
   if (!lock) return
-  await lock.release().catch((error: unknown) => {
-    console.error(
-      "[qq-bot] 释放继承的面板服务锁失败",
-      error instanceof Error ? error.message : String(error),
-    )
-  })
-  notifyLockReleased()
+  const released = await lock.release().then(
+    () => true,
+    (error: unknown) => {
+      console.error(
+        "[qq-bot] 释放继承的面板服务锁失败",
+        error instanceof Error ? error.message : String(error),
+      )
+      return false
+    },
+  )
+  // 锁没放掉就别惊动别的实例：它们抢了也拿不到这把锁，
+  // 只会让面板空着没人服务。
+  if (released) notifyLockReleased()
 }
 
 /**
@@ -113,7 +108,10 @@ const initializer = {
       return await this.run(ctx, carry, inherited, restart, lockBox)
     } catch (error) {
       // 初始化中途失败：继承来的锁不能悬着，别的实例还得能接手面板。
-      await releaseInheritedLock(inherited)
+      // 这一代已经接手锁时按 ServiceLock 的路子放：它知道锁是不是还在手上，
+      // 直接放掉继承来的那把会让 ServiceLock 手里留着一把已经放掉的锁。
+      if (lockBox?.service?.held) await lockBox.service.release()
+      else await releaseInheritedLock(inherited)
       throw error
     } finally {
       // 这一代已经接手（或已经放掉）继承来的锁：交接盒里不再留它。
@@ -208,6 +206,8 @@ const initializer = {
         notifyLockReleased()
       },
     })
+    // 交接盒记下这一代的服务锁：初始化中途失败时按它的口径放锁。
+    if (lockBox) lockBox.service = serviceLock
     // 重启继承：上一代把面板服务锁交过来了，直接接上。
     // 锁没空出来，同进程的其它实例就抢不走这一代的面板。
     if (inherited && !serviceLock.adopt(inherited)) {
@@ -236,7 +236,6 @@ const initializer = {
       serviceLock,
       lease,
     })
-    lastCleanup = cleanup
 
     await disposePreviousInstance(previous, logger)
 

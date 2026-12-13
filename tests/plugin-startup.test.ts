@@ -73,7 +73,31 @@ vi.mock("@naplink/naplink", () => {
   return { NapLink }
 })
 
-import plugin, { lastCleanupChain } from "../src/index"
+/**
+ * 清理链的快照：生产代码不暴露它，测试在这里截住登记的返回值。
+ *
+ * 包装 `registerCleanupSteps` 而不是给生产模块加只读入口：
+ * 插件入口不需要为测试留后门。
+ */
+const cleanupState = vi.hoisted(() => ({
+  chain: undefined as { snapshot: ReadonlyArray<{ name: string; order: number }> } | undefined,
+}))
+
+vi.mock("../src/runtime/plugin-cleanup", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/runtime/plugin-cleanup")>()
+  return {
+    ...actual,
+    registerCleanupSteps: (
+      options: Parameters<typeof actual.registerCleanupSteps>[0],
+    ): ReturnType<typeof actual.registerCleanupSteps> => {
+      const result = actual.registerCleanupSteps(options)
+      cleanupState.chain = result.cleanup
+      return result
+    },
+  }
+})
+
+import plugin from "../src/index"
 import { CleanupOrder } from "../src/cleanup"
 import { createLocation, writePluginConfig } from "./plugin-harness"
 
@@ -223,7 +247,7 @@ describe("插件启动顺序与清理链", () => {
     const location = createLocation(join(root, "location-a"))
     disposers.push((await plugin.setup(location.ctx)) as () => Promise<void>)
 
-    const chain = lastCleanupChain()
+    const chain = cleanupState.chain
     // 登记顺序与 order 都要一样：搬动重构时最容易在这里丢步骤。
     expect(chain?.snapshot).toEqual(GENERIC_CHAIN)
   })
@@ -232,7 +256,7 @@ describe("插件启动顺序与清理链", () => {
     const location = createLocation(join(root, "location-a"))
     disposers.push((await plugin.setup(location.ctx)) as () => Promise<void>)
 
-    const chain = lastCleanupChain()
+    const chain = cleanupState.chain
     const sorted = [...(chain?.snapshot ?? [])]
       .sort((left, right) => left.order - right.order)
       .map((step) => step.name)
@@ -243,7 +267,7 @@ describe("插件启动顺序与清理链", () => {
     const location = createLocation(join(root, "location-a"))
     disposers.push((await plugin.setup(location.ctx)) as () => Promise<void>)
 
-    const names = (lastCleanupChain()?.snapshot ?? []).map((step) => step.name)
+    const names = (cleanupState.chain?.snapshot ?? []).map((step) => step.name)
     expect(new Set(names).size).toBe(names.length)
   })
 
@@ -253,7 +277,7 @@ describe("插件启动顺序与清理链", () => {
     const location = createLocation(join(home, "chats", "private-10001", "workspace"))
     disposers.push((await plugin.setup(location.ctx)) as () => Promise<void>)
 
-    const chain = lastCleanupChain()
+    const chain = cleanupState.chain
     // 专用实例自己就占着这个聊天，不用让路给谁，因此没有让路定时器；
     // 多出来的是认领重试的定时器：卸载时要停掉它。
     expect(chain?.snapshot).toEqual([

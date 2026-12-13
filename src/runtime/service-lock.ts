@@ -214,7 +214,9 @@ export class ServiceLock {
   private async reclaim(failed: FileLock): Promise<boolean> {
     // 当前持锁的不是刚交还的这把：别动它。
     if (this.lock !== failed) return false
-    this.lock = undefined
+    // 抢锁期间不清掉 this.lock：清掉的话面板会短暂显示成没持锁，
+    // 认领定时器也会以为锁空出来了，同时再来抢一次。
+    // 抢不到时由守卫的 onLost 清掉它。
     let lock: FileLock | undefined
     try {
       lock = await acquireFileLock(serviceLockPath(), {
