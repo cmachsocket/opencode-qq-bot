@@ -26,6 +26,8 @@ export interface ChatOwnershipOptions {
   intentTtlMs?: number
   /** 复核心跳误报前等待的时间（毫秒）。 */
   recheckDelayMs?: number
+  /** 聊天锁的心跳间隔（毫秒）：不给就用库的默认值。 */
+  lockUpdateMs?: number
   /** 失去某个聊天的归属时回调。 */
   onLost?: (target: ChatTarget) => void
 }
@@ -37,6 +39,8 @@ const DEFAULT_INTENT_TTL_MS = 90_000
 interface ChatLock {
   target: ChatTarget
   lock: FileLock
+  /** 认领这个聊天时的角色：专用实例还是兜底实例。 */
+  role: ChatRole
 }
 
 /**
@@ -53,6 +57,7 @@ export class ChatOwnership {
   private readonly logger: Logger
   private readonly intentTtlMs: number
   private readonly recheckDelayMs: number
+  private readonly lockUpdateMs: number | undefined
   private readonly onLost?: (target: ChatTarget) => void
 
   constructor(options: ChatOwnershipOptions) {
@@ -60,6 +65,7 @@ export class ChatOwnership {
     this.logger = options.logger
     this.intentTtlMs = options.intentTtlMs ?? DEFAULT_INTENT_TTL_MS
     this.recheckDelayMs = options.recheckDelayMs ?? 2_000
+    this.lockUpdateMs = options.lockUpdateMs
     this.onLost = options.onLost
   }
 
@@ -186,8 +192,10 @@ export class ChatOwnership {
     let lock: FileLock | undefined
     try {
       lock = await acquireFileLock(this.lockPath(target), {
+        updateMs: this.lockUpdateMs,
         onCompromised: (error) => {
-          void this.handleCompromised(target, error)
+          // 心跳失效：只处理这把锁的告警。
+          void this.handleCompromised(target, error, lock)
         },
       })
     } catch (error) {
@@ -195,7 +203,7 @@ export class ChatOwnership {
       return false
     }
     if (!lock) return false
-    this.locks.set(key, { target, lock })
+    this.locks.set(key, { target, lock, role })
     this.logger.info(
       `已认领聊天：${target.kind}-${target.id}`,
       role === "dedicated" ? "专用实例" : "兜底认领",
@@ -203,21 +211,67 @@ export class ChatOwnership {
     return true
   }
 
-  /** 心跳异常后的归属复核：误报就交还锁，真易主就放手。 */
-  private async handleCompromised(target: ChatTarget, error: Error): Promise<void> {
+  /**
+   * 心跳异常后的归属复核。
+   *
+   * 误报（令牌还是自己的）时交还锁再抢回来，聊天归属不放手：
+   * 中间这一段空档会让消息被拒，归属不能丢。
+   * 真的易主才放手，这个聊天交给别的实例。
+   */
+  private async handleCompromised(
+    target: ChatTarget,
+    error: Error,
+    failed: FileLock | undefined,
+  ): Promise<void> {
+    if (!failed) return
     const key = targetKey(target)
     const entry = this.locks.get(key)
-    if (!entry) return
+    // 只处理这把锁的告警：换过的锁失败时不动当前这把。
+    if (!entry || entry.lock !== failed) return
     this.logger.warn(`聊天锁心跳异常，正在复核归属：${target.kind}-${target.id}`, error)
-    const stillHeld = await revalidateFileLock(entry.lock, this.recheckDelayMs)
+    const stillHeld = await revalidateFileLock(failed, this.recheckDelayMs)
     if (stillHeld) {
       this.logger.warn(`聊天锁心跳误报：交还锁后重新认领 ${target.kind}-${target.id}`)
-      await discardFileLock(entry.lock).catch(() => false)
+      await discardFileLock(failed).catch(() => false)
+      // 锁没有易主：马上抢回来，归属不放手。
+      if (await this.reclaim(target, entry.role)) return
     } else {
       this.logger.error(`聊天锁已易主，停止处理该聊天：${target.kind}-${target.id}`, error)
     }
     this.locks.delete(key)
     this.onLost?.(target)
+  }
+
+  /**
+   * 心跳误报后把聊天锁抢回来。
+   *
+   * @returns 锁抢回来了时为 true。
+   */
+  private async reclaim(target: ChatTarget, role: ChatRole): Promise<boolean> {
+    const key = targetKey(target)
+    if (role === "generic" && this.intentFresh(target)) {
+      // 专用实例正在接管：兜底实例不抢这个聊天。
+      return false
+    }
+    let lock: FileLock | undefined
+    try {
+      lock = await acquireFileLock(this.lockPath(target), {
+        updateMs: this.lockUpdateMs,
+        onCompromised: (error) => {
+          void this.handleCompromised(target, error, lock)
+        },
+      })
+    } catch (error) {
+      this.logger.error(`重新认领聊天失败：${target.kind}-${target.id}`, error)
+      return false
+    }
+    if (!lock) return false
+    this.locks.set(key, { target, lock, role })
+    this.logger.info(
+      `已重新认领聊天：${target.kind}-${target.id}`,
+      role === "dedicated" ? "专用实例" : "兜底认领",
+    )
+    return true
   }
 
   /** 释放一个聊天的归属。 */

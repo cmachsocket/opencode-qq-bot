@@ -27,6 +27,13 @@ export interface LockGuardOptions {
   revalidate?: (lock: FileLock, waitMs: number) => Promise<boolean>
   /** 交还仍然属于自己的锁。 */
   discard?: (lock: FileLock) => Promise<boolean>
+  /**
+   * 误报后把锁拿回来。
+   *
+   * 返回 true 表示锁已经回到本实例手上：面板继续由本实例服务，
+   * 不用让给同进程的其它实例。
+   */
+  onHeld?: () => Promise<boolean>
   /** 日志。 */
   logger: Logger
   /** 确认易主之后要做的事：清掉本地状态、通知同进程里的其它实例。 */
@@ -36,8 +43,8 @@ export interface LockGuardOptions {
 /**
  * 处理一次面板服务锁心跳失效。
  *
- * 无论是误报还是真的易主，本实例都不再是持锁者：
- * 状态面板要让出去，端口才能被下一任绑定。
+ * 误报（令牌还是自己的）时交还锁再抢回来，抢回来了就继续服务面板；
+ * 真的易主时本实例不再是持锁者：状态面板要让出去，端口才能被下一任绑定。
  *
  * @returns 复核结果：锁仍在手上（误报）或已经易主。
  */
@@ -54,6 +61,11 @@ export async function guardLockCompromise(
     // 清掉它，下一次认领立刻就能拿到锁，不用等过期。
     logger.warn("面板服务锁心跳误报：锁未易主，交还锁后重新认领")
     await discard(lock).catch(() => false)
+    // 锁拿回来了：面板继续由本实例服务，不用让出去。
+    const recovered = await options.onHeld?.().catch(() => false)
+    if (recovered) return "held"
+    // 没抢回来：锁已经交还出去了，面板得让出去，
+    // 这一轮的结果由调用方按「手上还有没有锁」判断。
   } else {
     logger.warn("面板服务锁已易主，本实例不再提供状态面板", options.error)
   }

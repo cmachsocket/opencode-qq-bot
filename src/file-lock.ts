@@ -28,18 +28,35 @@ export interface FileLockOptions {
  * 锁的过期时间：超过这么久没有心跳，锁可被其他进程接管。
  *
  * 插件与 OpenCode 同进程，事件循环被长任务阻塞时心跳会延迟，
- * 窗口太小会把"机器繁忙"误判成"锁失效"，白白停掉消息消费。
+ * 窗口太小会把"机器繁忙"误判成"锁失效"，白白停掉消息消费；
+ * 更糟的是活着的锁被别的实例当成过期锁抢走，消息就没人处理了。
  *
- * 线上实测（手机 + proot）整个 opencode 进程会冻结 100–230 秒，
- * 120 秒的窗口不够用，这里放宽到 300 秒，覆盖最坏停顿。
+ * 线上实测（手机 + proot）整个 opencode 进程会冻结 100–230 秒；
+ * 也观察到过心跳整整五分钟没跑（锁在 18:05:07 拿到，
+ * 18:10:22 被当成过期锁抢走）。300 秒的窗口不够，
+ * 这里放宽到 600 秒，留出足够的心跳延迟余量。
  */
-export const LOCK_STALE_MS = 300_000
+export const LOCK_STALE_MS = 600_000
 /** 心跳间隔：必须明显小于过期时间，避免机器繁忙时被误判为失效。 */
 export const LOCK_UPDATE_MS = 30_000
 
 /** 持锁者标识文件路径：锁目录旁边的独立文件。 */
 export function fileLockHolderPath(lockPath: string): string {
   return `${lockPath}.holder`
+}
+
+/**
+ * 还在生效的锁。
+ *
+ * 锁被交还或释放之后，它的心跳异常说的已经不是当前这把锁了：
+ * 这时再按告警处理，会把刚拿到锁的新主人一起拖下水。
+ * 作废的锁从这里移出去，心跳异常就不再上报。
+ */
+const liveLocks = new WeakSet<FileLock>()
+
+/** 作废一把锁：它之后再上报的心跳异常一律忽略。 */
+function deactivate(lock: FileLock): void {
+  liveLocks.delete(lock)
 }
 
 /**
@@ -93,39 +110,48 @@ export async function acquireFileLock(
   try {
     // 锁目录的上级可能还不存在（聊天锁放在 <home>/state/chats 下）：先建出来。
     mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
-    const release = await lockfile.lock(lockPath, {
-      lockfilePath: lockPath,
-      // 目标文件并不存在，只要锁目录即可，不需要解析真实路径。
-      realpath: false,
-      stale: options.staleMs ?? LOCK_STALE_MS,
-      update: options.updateMs ?? LOCK_UPDATE_MS,
-      onCompromised: (error) => options.onCompromised?.(error),
-    })
     // 记下自己的标识：接管方拿到锁后会覆盖这个文件，
     // 旧持有者靠它立刻发现自己已经不再独占。
     const token = randomBytes(16).toString("hex")
+    let handle: FileLock | undefined
     try {
+      const release = await lockfile.lock(lockPath, {
+        lockfilePath: lockPath,
+        // 目标文件并不存在，只要锁目录即可，不需要解析真实路径。
+        realpath: false,
+        stale: options.staleMs ?? LOCK_STALE_MS,
+        update: options.updateMs ?? LOCK_UPDATE_MS,
+        onCompromised: (error) => {
+          // 作废的锁不再上报：它的心跳异常说的不是当前这把锁。
+          if (!handle || !liveLocks.has(handle)) return
+          options.onCompromised?.(error)
+        },
+      })
+      handle = {
+        path: lockPath,
+        isHeld: () => existsSync(lockPath) && readHolder(lockPath) === token,
+        release: async () => {
+          deactivate(handle!)
+          try {
+            await release()
+          } catch (error) {
+            // 锁已经失效时释放会报 ERELEASED，锁目录由接管方清理。
+            if ((error as NodeJS.ErrnoException).code !== "ERELEASED") throw error
+          } finally {
+            // 标识只在自己还是持有者时才清：接管方已经写上自己的标识了。
+            if (readHolder(lockPath) === token)
+              rmSync(fileLockHolderPath(lockPath), { force: true })
+          }
+        },
+      }
       writeHolder(lockPath, token)
     } catch (error) {
       // 标识写不下去就拿不到归属凭据：宁可把锁还回去，也不能占着锁却写不了共享状态。
-      await release().catch(() => undefined)
+      await handle?.release().catch(() => undefined)
       throw error
     }
-    return {
-      path: lockPath,
-      isHeld: () => existsSync(lockPath) && readHolder(lockPath) === token,
-      release: async () => {
-        try {
-          await release()
-        } catch (error) {
-          // 锁已经失效时释放会报 ERELEASED，锁目录由接管方清理。
-          if ((error as NodeJS.ErrnoException).code !== "ERELEASED") throw error
-        } finally {
-          // 标识只在自己还是持有者时才清：接管方已经写上自己的标识了。
-          if (readHolder(lockPath) === token) rmSync(fileLockHolderPath(lockPath), { force: true })
-        }
-      },
-    }
+    liveLocks.add(handle)
+    return handle
   } catch (error) {
     // 锁被占用是正常情况，其它错误交给调用方处理。
     if ((error as NodeJS.ErrnoException).code === "ELOCKED") return undefined
@@ -144,6 +170,8 @@ export async function acquireFileLock(
  * @returns 目录已清掉时为 true。
  */
 export async function discardFileLock(lock: FileLock): Promise<boolean> {
+  // 先作废：交还之后这把锁的心跳异常说的已经不是当前这把锁了。
+  deactivate(lock)
   if (!lock.isHeld()) return false
   rmSync(lock.path, { recursive: true, force: true })
   rmSync(fileLockHolderPath(lock.path), { force: true })

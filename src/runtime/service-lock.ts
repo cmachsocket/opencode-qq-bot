@@ -6,7 +6,7 @@
 
 import { acquireFileLock, type FileLock, serviceLockPath } from "../file-lock"
 import type { Logger } from "../logger"
-import { guardLockCompromise } from "./lock-guard"
+import { guardLockCompromise, type LockCompromiseOutcome } from "./lock-guard"
 
 /**
  * 心跳异常后，等多久再复核锁的归属。
@@ -31,6 +31,8 @@ export interface ServiceLockOptions {
   releasePanel: () => Promise<boolean>
   /** 卸载或被接管之后不再抢锁。 */
   canStart: () => boolean
+  /** 服务锁的心跳间隔（毫秒）：不给就用库的默认值。 */
+  lockUpdateMs?: number
   /** 锁空出来时的回调。 */
   onLockGone?: (reason: LockGoneReason) => void
 }
@@ -69,6 +71,7 @@ export class ServiceLock {
     let lock: FileLock | undefined
     try {
       lock = await acquireFileLock(serviceLockPath(), {
+        updateMs: this.options.lockUpdateMs,
         onCompromised: (error) => {
           // 心跳失效：先复核归属，再决定是继续持有还是真的易主。
           void this.handleCompromised(error, lock)
@@ -166,24 +169,67 @@ export class ServiceLock {
    *
    * 库判定失锁的依据是锁目录的修改时间，事件循环被冻住时这个判断会误报；
    * 归属的凭据是持锁者标识文件，复核之后再下结论。
-   * 无论结论如何这一轮锁都不能再用了：库已经停掉心跳，留着它
-   * 只会让锁在过期之后被别人抢走，期间没有人能服务面板。
-   * 这里交还锁、让出面板，重新去抢。
+   * 误报时把锁抢回来，面板继续由本实例服务；
+   * 真的易主时才通知同进程的其它实例，让它们接手面板。
    */
   private async handleCompromised(error: Error, lock: FileLock | undefined): Promise<void> {
     if (!lock) return
-    await guardLockCompromise({
-      lock,
-      error,
-      logger: this.options.logger,
-      waitMs: LOCK_RECHECK_DELAY_MS,
-      releasePanel: async () => this.options.releasePanel(),
-      onLost: () => {
-        this.lock = undefined
-        this.options.onLockGone?.("compromised")
-      },
-    }).catch((guardError: unknown) => {
+    // 只处理这把锁的告警：换过的锁失败时不动当前这把。
+    if (this.lock !== lock) return
+    let outcome: LockCompromiseOutcome = "lost"
+    // 误报时锁有没有抢回来：决定还要不要通知别的实例。
+    let recovered = false
+    try {
+      outcome = await guardLockCompromise({
+        lock,
+        error,
+        logger: this.options.logger,
+        waitMs: LOCK_RECHECK_DELAY_MS,
+        releasePanel: async () => this.options.releasePanel(),
+        onHeld: async () => {
+          recovered = await this.reclaim(lock)
+          return recovered
+        },
+        onLost: () => {
+          if (this.lock !== lock) return
+          this.lock = undefined
+        },
+      })
+    } catch (guardError: unknown) {
       this.options.logger.error("处理面板服务锁心跳异常失败", guardError)
-    })
+    }
+    // 手上还有能用的锁：锁没易主，面板继续由本实例服务，不惊动别的实例。
+    if (outcome === "lost" || !recovered) this.options.onLockGone?.("compromised")
+  }
+
+  /**
+   * 心跳误报后把锁抢回来。
+   *
+   * 持锁者标识还是自己的，说明锁没有易主，只是心跳停了。
+   * 重新抢一次锁，面板继续由本实例服务，不用让给同进程的其它实例。
+   *
+   * @param failed 刚被交还的那把锁。
+   * @returns 锁抢回来了时为 true。
+   */
+  private async reclaim(failed: FileLock): Promise<boolean> {
+    // 当前持锁的不是刚交还的这把：别动它。
+    if (this.lock !== failed) return false
+    this.lock = undefined
+    let lock: FileLock | undefined
+    try {
+      lock = await acquireFileLock(serviceLockPath(), {
+        updateMs: this.options.lockUpdateMs,
+        onCompromised: (error) => {
+          void this.handleCompromised(error, lock)
+        },
+      })
+    } catch (error) {
+      this.options.logger.error("重新获取面板服务锁失败，稍后重试", error)
+      return false
+    }
+    if (!lock) return false
+    this.lock = lock
+    this.options.logger.info("已重新占用面板服务锁", serviceLockPath())
+    return true
   }
 }
