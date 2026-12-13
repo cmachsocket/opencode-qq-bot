@@ -2073,6 +2073,40 @@ describe("实例交接", () => {
     await harness.manager.flushBuffered("session-1")
     // 本地这一份不投：同一段对话在同一个上游会话里出现两次，模型会答两次。
     expect(harness.prompts).toHaveLength(1)
+    // 本地这份先留着：清它的是交接那一步，写进共享存储成功之后才清。
+    // 交接还没写完就先清掉，这批消息就两边都收不到。
+    expect(harness.manager.snapshot()[0]?.buffered).toBe(1)
+  })
+
+  it("交接写进共享存储之后才清掉本地的在途消息", async () => {
+    let owned = true
+    const harness = createHarness(
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => owned,
+    )
+    await harness.manager.enqueue(group(100), {
+      text: "交给别人之前收到的",
+      files: [],
+      atMe: false,
+      source: { id: "7", time: 200 },
+    })
+    owned = false
+    await harness.manager.enqueue(group(100), {
+      text: "交接之后才收到的",
+      files: [],
+      atMe: false,
+      source: { id: "8", time: 300 },
+    })
+    await harness.manager.flushBuffered("session-1")
+    expect(harness.manager.snapshot()[0]?.buffered).toBe(1)
+
+    // 交接写进共享存储：接手方接手，本地这份才清掉。
+    await harness.manager.handoverChat(group(100))
     expect(harness.manager.snapshot()[0]?.buffered).toBe(0)
   })
 

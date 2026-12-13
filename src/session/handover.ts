@@ -63,6 +63,8 @@ export function toStoredState(state: HandoverState): HandoverState {
     ...(state.turnStartedAt !== undefined ? { turnStartedAt: state.turnStartedAt } : {}),
     ...(state.historyDone !== undefined ? { historyDone: state.historyDone } : {}),
     ...(state.resumeNeeded ? { resumeNeeded: true } : {}),
+    ...(state.resumeAttempts !== undefined ? { resumeAttempts: state.resumeAttempts } : {}),
+    ...(state.stopRequestedAt !== undefined ? { stopRequestedAt: state.stopRequestedAt } : {}),
   }
 }
 
@@ -103,6 +105,13 @@ export function parseStoredState(value: unknown): HandoverState | undefined {
       : {}),
     ...(record.historyDone === true ? { historyDone: true } : {}),
     ...(record.resumeNeeded === true ? { resumeNeeded: true } : {}),
+    // 续跑预算与 `/stop` 标记：接手方接着用这个预算，喊停过的轮次不再续跑。
+    ...(typeof record.resumeAttempts === "number" && Number.isFinite(record.resumeAttempts)
+      ? { resumeAttempts: record.resumeAttempts }
+      : {}),
+    ...(typeof record.stopRequestedAt === "number" && Number.isFinite(record.stopRequestedAt)
+      ? { stopRequestedAt: record.stopRequestedAt }
+      : {}),
   }
 }
 
@@ -194,6 +203,10 @@ export interface HandoverState {
   historyDone?: boolean
   /** 这一轮交出去时还没跑完：接手方要发一条续跑指令，不能当成已经完成。 */
   resumeNeeded?: boolean
+  /** 本轮已经自动续跑过几次：接手方接着用这个预算。 */
+  resumeAttempts?: number
+  /** 最近一次 `/stop` 的时间戳（毫秒）：用户喊停过的轮次接手后不再续跑。 */
+  stopRequestedAt?: number
 }
 
 /** 在共享状态的跨进程写锁里跑一段读-改-写。 */
@@ -211,6 +224,21 @@ export interface HandoverStoreOptions {
   canWrite?: () => boolean
   /** 跨进程写锁；不传就直接跑（单机与测试场景）。 */
   withLock?: StateLockRunner
+}
+
+/**
+ * 一次交接写入的结果。
+ *
+ * 调用方靠它判断本地那份在途状态能不能清掉：写失败时本地还得留着，
+ * 写进去了才轮到接手方接手。
+ */
+export interface HandoverStoreResult {
+  /** 写进共享存储的状态数。 */
+  stored: number
+  /** 共享存储里已经有记录、没动的状态数。 */
+  kept: number
+  /** 写失败的状态数。 */
+  failed: number
 }
 
 /**
@@ -241,40 +269,45 @@ export class HandoverStore {
    * @param states 要写进去的状态。
    * @param unowned 不属于本实例的聊天怎么处理：`skip` 跳过，`keep` 只在还没有记录时补写。
    * @param owned 判断某个聊天是不是还归本实例管着。
+   * @returns 写入结果：写进去、没动、写失败各有多少条。
    */
   async store(
     states: readonly HandoverState[],
     unowned: "skip" | "keep",
     owned: (target: ChatTarget) => boolean,
-  ): Promise<void> {
+  ): Promise<HandoverStoreResult> {
     const at = Date.now()
     const scan = this.scanStorage()
     if (scan) {
       // 按聊天分键：每个聊天一条，各属主各写各的，互不覆盖。
+      const result: HandoverStoreResult = { stored: 0, kept: 0, failed: 0 }
       for (const state of states) {
         const mine = owned(state.target)
         if (!mine && unowned === "skip") continue
         try {
           // keep：别人的聊天已经有记录就不动，那多半是属主刚写的。
           if (!mine && (await this.storage.get(handoverKey(state.target))) !== undefined) {
+            result.kept += 1
             continue
           }
           await this.storage.set(handoverKey(state.target), {
             at,
             state: toStoredState(state),
           } as unknown as StoredJson)
+          result.stored += 1
         } catch (error) {
           this.logger.error("保存交接状态失败", error)
+          result.failed += 1
         }
       }
-      return
+      return result
     }
     // 宿主不支持按前缀扫描：退回整包一条。多个属主同时读-改-写会互相覆盖，
     // 用共享状态的跨进程写锁把整段串行化。
-    await this.withLock(async () => {
+    const result = await this.withLock(async () => {
       // 等锁期间可能已经失去聊天属主：这时写出去只会覆盖接管者的状态。
       // keep 只补缺失记录、不会覆盖，所以即使实例级闸门已关也允许写。
-      if (unowned === "skip" && !this.canWrite()) return
+      if (unowned === "skip" && !this.canWrite()) return { stored: 0, kept: 0, failed: 0 }
       const merged = new Map<string, HandoverState>()
       try {
         const existing = parseHandover(await this.storage.get(HANDOVER_KEY))
@@ -282,14 +315,19 @@ export class HandoverStore {
       } catch (error) {
         this.logger.warn("读取交接状态失败", error)
       }
+      const outcome: HandoverStoreResult = { stored: 0, kept: 0, failed: 0 }
       for (const state of states) {
         const key = targetKey(state.target)
         if (!owned(state.target)) {
           if (unowned === "skip") continue
           // keep：已经有记录就不动。
-          if (merged.has(key)) continue
+          if (merged.has(key)) {
+            outcome.kept += 1
+            continue
+          }
         }
         merged.set(key, toStoredState(state))
+        outcome.stored += 1
       }
       const record = {
         at: Date.now(),
@@ -299,8 +337,13 @@ export class HandoverStore {
         await this.storage.set(HANDOVER_KEY, record as unknown as StoredJson)
       } catch (error) {
         this.logger.error("保存交接状态失败", error)
+        outcome.stored = 0
+        outcome.failed = states.length - outcome.kept
       }
+      return outcome
     }, "skip")
+    // 拿不到写锁就等于没写进去：交给调用方决定要不要留着本地这份。
+    return result ?? { stored: 0, kept: 0, failed: states.length }
   }
 
   /**

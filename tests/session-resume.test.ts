@@ -227,4 +227,47 @@ describe("重启交接后的续跑", () => {
     expect(world.synthetics).toEqual([])
     expect(second.hasActiveTurn("session-1")).toBe(false)
   })
+
+  it("续跑预算跨重启不归零", async () => {
+    const world = createWorld()
+    const first = world.create({ resume: { enabled: true, maxAttempts: 1 } })
+    await first.enqueue(group(100), turn("把报告写完"))
+
+    world.busy.add("session-1")
+    await first.handleExecutionEnd("session-1", "session.execution.interrupted")
+    // 第一次中断：续跑一次，预算用掉。
+    expect(world.synthetics).toHaveLength(1)
+    await first.flush()
+
+    // 进程在这里重启：预算不能因为重启归零，否则上限可以被重启绕过。
+    const second = world.create({ resume: { enabled: true, maxAttempts: 1 } })
+    await second.load()
+    expect(await second.restoreInflight()).toBe(1)
+
+    await second.handleExecutionEnd("session-1", "session.execution.interrupted")
+    // 预算已经用完：不再续跑。
+    expect(world.synthetics).toHaveLength(1)
+    expect(world.notices.at(-1)).toEqual({ target: group(100), text: RESUME_GIVEUP_NOTICE })
+  })
+
+  it("用户喊停后重启不续跑", async () => {
+    const world = createWorld()
+    const first = world.create()
+    await first.enqueue(group(100), turn("你好"))
+    world.busy.add("session-1")
+
+    await first.stopTarget(group(100))
+    await first.flush()
+
+    // 进程在这里重启：上游那一轮还在跑，中断事件随后才到。
+    const second = world.create()
+    await second.load()
+    await second.restoreInflight()
+    // 喊停的限制跟着恢复：上游那一轮不许再往群里发消息。
+    expect(second.isStopped("session-1")).toBe(true)
+
+    await second.handleExecutionEnd("session-1", "session.execution.interrupted")
+    // 用户喊停过：这一轮不续跑。
+    expect(world.synthetics).toEqual([])
+  })
 })

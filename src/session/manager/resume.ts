@@ -41,6 +41,8 @@ export async function resumeTurn(
   if (!state.current || !state.awaitingSend || state.current.proactive) return "skipped"
   // 聊天已经交给别的实例：这一轮归接手方续跑，这里再续一次模型就白跑两遍。
   if (host.ownsChat && !host.ownsChat(state.target)) return "skipped"
+  // 用户喊停过：这一轮是被主动打断的，不该再自动续跑。
+  if (state.stopRequestedAt !== undefined) return "skipped"
   const { enabled, maxAttempts } = host.config.resume
   // 关掉续跑或是零次预算：交回调用方，表现回落到原来的一次性提示。
   if (!enabled || maxAttempts <= 0) return "skipped"
@@ -67,7 +69,8 @@ export async function resumeTurn(
   scheduleSave(host)
   host.logger.warn(`${label} 上一轮意外中断，第 ${attempts} 次自动续跑`)
   // 只提示第一次：连续中断时重试过程不需要刷屏，用尽次数才再交代一句。
-  if (attempts === 1) await notifyFailure(host, state, RESUME_NOTICE)
+  // 强制发：失败提示有冷却，中断提示不能被上一次失败的冷却吞掉。
+  if (attempts === 1) await notifyFailure(host, state, RESUME_NOTICE, true)
 
   const permissionHint =
     host.config.reply.requirePermission && state.target.kind === "group"

@@ -9,7 +9,7 @@ import { unrefTimer } from "../../async"
 import { type ChatTarget, targetKey, targetLabel } from "../../chat"
 import { acquireStateLock, type StateLock } from "../../state-lock"
 import type { ChatState } from "../storage-schema"
-import { HANDOVER_WAIT_MS, type HandoverState } from "../handover"
+import { HANDOVER_WAIT_MS, type HandoverState, type HandoverStoreResult } from "../handover"
 import {
   STATE_LOCK_RETRIES,
   bindSession,
@@ -30,16 +30,19 @@ import type { ManagerHost } from "./host"
 /**
  * 导出一个聊天的在途状态。
  *
+ * @param options.waitForDispatch 轮次卡在投递中途时要不要等它落地。
+ *   调用方已经拿着这个聊天的互斥锁时传 false：投递本来就不可能同时在跑。
  * @returns 没有事情要做时是 undefined。
  */
 export async function exportChatState(
   host: ManagerHost,
   state: ChatState,
+  options: { waitForDispatch?: boolean } = {},
 ): Promise<HandoverState | undefined> {
   if (!state.current && state.buffer.length === 0 && !state.pending) return undefined
   // 轮次挂上了但会话还没定下来：说明正卡在投递中途。等它落地再导出，
   // 否则接手的实例拿到的是一个投不到上游的空壳轮次。
-  if (state.current && !state.sessionID) {
+  if (state.current && !state.sessionID && options.waitForDispatch !== false) {
     await waitDispatch(host, state.target)
     if (!state.current && state.buffer.length === 0 && !state.pending) return undefined
   }
@@ -60,6 +63,10 @@ export async function exportChatState(
     // 历史补没补齐要跟着交接走：接手方不该再补一次同样的历史。
     historyDone: state.historyDone === true,
     ...(state.resumeNeeded ? { resumeNeeded: true } : {}),
+    // 续跑预算与 `/stop` 标记跟着交接走：接手方接着用这个预算，
+    // 用户喊停过的轮次接手后不再续跑。
+    ...(state.resumeAttempts ? { resumeAttempts: state.resumeAttempts } : {}),
+    ...(state.stopRequestedAt !== undefined ? { stopRequestedAt: state.stopRequestedAt } : {}),
   }
 }
 
@@ -104,14 +111,29 @@ export async function writeHandover(
  *
  * 让出聊天时调用：接手方可能还没启动，本实例先把这一轮存下来。
  * 只补写共享存储里还没有的记录，绝不盖掉真正属主刚写的那份。
+ *
+ * 拿着这个聊天的互斥锁导出：投递与交接不会同时改同一份状态，
+ * 不会出现「消息既没投出去、也没交出去」的空档。
  */
 export async function handoverChat(host: ManagerHost, target: ChatTarget): Promise<void> {
   const state = host.states.get(targetKey(target))
   if (!state) return
-  const item = await exportChatState(host, state)
-  if (!item) return
-  // 这个聊天刚交出去，实例级闸门可能已经关了；按聊天补写仍然安全。
-  await storeHandover(host, [item], "keep")
+  await targetMutex(host, target).runExclusive(async () => {
+    // 互斥锁已经拿到：投递不在进行中，不用再等它落地。
+    const item = await exportChatState(host, state, { waitForDispatch: false })
+    if (!item) return
+    // 这个聊天刚交出去，实例级闸门可能已经关了；按聊天补写仍然安全。
+    const result = await storeHandover(host, [item], "keep")
+    if (result.failed > 0) {
+      // 写不进去：本地这份先留着，别在这里悄悄丢掉。
+      host.logger.error(`${targetLabel(target)} 交接状态写入失败，本地在途消息仍留在内存里`)
+      return
+    }
+    // 状态已经在共享存储里：本地这份不再投，接手方接手。
+    state.buffer = []
+    state.pending = undefined
+    state.pendingAttempts = 0
+  })
 }
 
 /** 真正落盘；调用方已经处理过实例级准入。 */
@@ -119,9 +141,9 @@ export async function storeHandover(
   host: ManagerHost,
   states: readonly HandoverState[],
   unowned: "skip" | "keep",
-): Promise<void> {
+): Promise<HandoverStoreResult> {
   const owned = (target: ChatTarget): boolean => host.ownsChat?.(target) ?? true
-  await host.handoverStore.store(states, unowned, owned)
+  return host.handoverStore.store(states, unowned, owned)
 }
 
 /**
@@ -212,6 +234,11 @@ export async function settleHandoverState(
     if (item.current.source) rememberIncoming(host, item.target, item.current.source.id)
     return { ...item, current: undefined, awaitingSend: false }
   }
+  // 用户喊停过的轮次不续跑：接手方按原样收尾。
+  if (item.stopRequestedAt !== undefined) {
+    host.logger.warn(`${targetLabel(item.target)} 交接时用户已喊停，这一轮不再续跑`)
+    return { ...item, resumeNeeded: undefined }
+  }
   host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，这一轮留待续跑`)
   return { ...item, resumeNeeded: true }
 }
@@ -292,8 +319,12 @@ export async function adoptHandover(
     state.idleAt = item.idleAt
     state.turnStartedAt = item.turnStartedAt
     state.historyDone = item.historyDone
+    // 续跑预算与 `/stop` 标记跟着交接走：接手方接着用这个预算，
+    // 用户喊停过的轮次接手后不再续跑。
+    state.resumeAttempts = item.resumeAttempts ?? 0
+    state.stopRequestedAt = item.stopRequestedAt
     // 这一轮没跑完：等实例把上一批认领完再补一条续跑指令。
-    state.resumeNeeded = resumeNeeded ? true : undefined
+    state.resumeNeeded = resumeNeeded && item.stopRequestedAt === undefined ? true : undefined
     // 接手方的在途版本不能比旧实例的小：否则这一轮的在途状态写不回共享表。
     raiseTurnVersion(host, item.target, item.turnStartedAt ?? item.lastDispatchAt)
     state.buffer = [...item.buffer]

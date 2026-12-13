@@ -122,13 +122,12 @@ export async function deliver(host: ManagerHost, state: ChatState, force = false
   // 没有要投的东西就到此为止：省掉一次上游状态查询。
   if (state.buffer.length === 0 && !state.pending) return
   // 聊天已经交给别的实例：本地这份不再投。
-  // 交接时在途状态已经交给接手方了，这里再投一遍，
+  // 交接时在途状态会交给接手方，这里再投一遍，
   // 同一段对话就会在同一个上游会话里出现两次，模型会答两次。
+  // 这里不清缓存：清缓存的是交接那一步，它写进共享存储成功之后才清。
+  // 交接还没写完就先清掉，这批消息就两边都收不到。
   if (host.ownsChat && !host.ownsChat(state.target)) {
-    host.logger.warn(`${targetLabel(state.target)} 聊天已交给别的实例，丢弃本地的在途消息`)
-    state.buffer = []
-    state.pending = undefined
-    state.pendingAttempts = 0
+    host.logger.warn(`${targetLabel(state.target)} 聊天已交给别的实例，本地不再投递这批消息`)
     return
   }
   // 上游还在执行时什么都不投：冻结批次的重试与新批次走同一条判定。
@@ -229,6 +228,7 @@ export async function dispatch(host: ManagerHost, state: ChatState, turn: Turn):
   const label = targetLabel(state.target)
   // 空正文不投：模型只能对着历史空转一圈，还会在群里多说一句。
   // 这种轮次来自重启恢复时留下的空壳，不该再进会话。
+  // 返回 true 表示这一轮已经处理完（不再重试），不代表它投给了模型。
   if (!turn.text.trim()) {
     host.logger.warn(`${label} 丢弃一轮空消息，不投进会话`)
     endTurn(host, state, "dispatch: 空消息")
@@ -456,11 +456,15 @@ export async function resumeInflight(host: ManagerHost): Promise<number> {
     await targetMutex(host, state.target).runExclusive(async () => {
       // 等锁期间可能已经开了新一轮：标记作废，别把续跑指令塞进别人的轮次。
       if (!state.resumeNeeded) return
-      state.resumeNeeded = undefined
       const sessionID = state.sessionID
-      if (!sessionID || !state.current || !state.awaitingSend) return
+      if (!sessionID || !state.current || !state.awaitingSend) {
+        state.resumeNeeded = undefined
+        return
+      }
       // 上游还在执行这一轮：不用续跑，等它自己的结束事件。
+      // 标记先留着：上游不再发结束事件时，还得靠它补一次。
       if (await sessionRunning(host, sessionID)) return
+      state.resumeNeeded = undefined
       const outcome = await resumeTurn(host, state, sessionID)
       if (outcome === "resumed") {
         resumed += 1

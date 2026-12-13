@@ -133,6 +133,13 @@ export function parseInflight(value: unknown): InflightTurn | undefined {
     ...(typeof record.turnStartedAt === "number" && Number.isFinite(record.turnStartedAt)
       ? { turnStartedAt: record.turnStartedAt }
       : {}),
+    // 续跑预算与 `/stop` 标记：老记录没有这两项，按没续跑过、没喊停处理。
+    ...(typeof record.resumeAttempts === "number" && Number.isFinite(record.resumeAttempts)
+      ? { resumeAttempts: record.resumeAttempts }
+      : {}),
+    ...(typeof record.stopRequestedAt === "number" && Number.isFinite(record.stopRequestedAt)
+      ? { stopRequestedAt: record.stopRequestedAt }
+      : {}),
     idleAt: record.idleAt as number,
     at: record.at as number,
   }
@@ -388,6 +395,10 @@ export interface InflightTurn {
   lastDispatchAt: number
   /** 轮次开始投递的时间；老记录没有这一项，按 `lastDispatchAt` 算版本。 */
   turnStartedAt?: number
+  /** 本轮已经自动续跑过几次：重启后预算不能归零。 */
+  resumeAttempts?: number
+  /** 最近一次 `/stop` 的时间戳（毫秒）：用户喊停引起的打断不续跑。 */
+  stopRequestedAt?: number
   idleAt: number
   at: number
 }

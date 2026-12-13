@@ -84,6 +84,13 @@ export async function restoreInflight(host: ManagerHost): Promise<number> {
     const state = host.states.get(targetKey(target))
     // 已经有这一轮的状态（例如刚从上一个实例接手）就不要覆盖。
     if (!state || state.current || state.sessionID !== record.sessionID) continue
+    // 记录里带着喊停标记：这一轮是用户叫停的，重启后也不能当成意外中断续跑。
+    if (record.stopRequestedAt !== undefined) {
+      state.stopRequestedAt = record.stopRequestedAt
+      state.stopped = true
+      // 喊停的轮次不恢复：上游那一轮用户已经不想要了。
+      continue
+    }
     // 上游已经空闲：这一轮要么跑完了，要么被打断在半路。
     // 模型发过话就当跑完；一句话都没发过就留着，等实例装好后接着跑。
     const running = await sessionRunning(host, record.sessionID)
@@ -106,6 +113,9 @@ export async function restoreInflight(host: ManagerHost): Promise<number> {
     state.turnStartedAt = record.turnStartedAt
     state.idleAt = record.idleAt
     state.role = role
+    // 续跑预算跟着落盘记录回来：预算不能因为重启归零（否则上限可以被重启绕过）。
+    state.resumeAttempts = record.resumeAttempts ?? 0
+    // 上游还在跑的话等它自己的结束事件；已经空闲的就标成待续跑。
     state.resumeNeeded = running ? undefined : true
     restored += 1
     if (running) {

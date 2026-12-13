@@ -498,6 +498,38 @@ describe("交接状态写进共享存储", () => {
     expect(values.has("handover:group:100")).toBe(true)
   })
 
+  it("易主后交出的在途消息由接手方接手，不会两边都没有", async () => {
+    const { values, api } = createStorage()
+    const sessions = new Map<string, Record<string, unknown>>()
+    sessions.set("session-1", { id: "session-1", time: { busy: 100, idle: 0 } })
+    // 消息到达时聊天还归本实例，让出之后才换成别人的。
+    let owned = true
+    const first = createManager(api, sessions, undefined, undefined, () => owned)
+    await first.enqueue(group(100), {
+      text: "还在吗",
+      files: [],
+      atMe: true,
+      role: "owner",
+      wake: "mention",
+      source: { id: "8", time: 300 },
+    })
+    owned = false
+    // 聊天易主：本地不再投递这批消息，但也不能就地清掉——
+    // 清掉的是交接那一步，写进共享存储成功之后才清。
+    await first.resumeBuffered()
+    expect(first.snapshot()[0]?.buffered).toBe(1)
+    // 在途消息先交出去。
+    await first.handoverChat(group(100))
+    // 交接写进了共享存储：本地这份才清掉，不会投两遍。
+    expect(first.snapshot()[0]?.buffered).toBe(0)
+    expect(values.has("handover:group:100")).toBe(true)
+
+    // 接手方取走这一份：这条消息还在，不会两边都没有。
+    const second = createManager(api, sessions)
+    const taken = await second.takeHandoverFor(group(100))
+    expect(taken?.buffer?.[0]?.text).toBe("还在吗")
+  })
+
   it("旧宿主没有 scan 时，让出聊天也能补写在途状态", async () => {
     const { values, api } = createStorage({ scan: false })
     const sessions = new Map<string, Record<string, unknown>>()

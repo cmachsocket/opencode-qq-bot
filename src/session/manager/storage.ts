@@ -295,21 +295,33 @@ export async function writeInflight(host: ManagerHost): Promise<void> {
   const now = Date.now()
   for (const state of host.states.values()) {
     const turn = state.current
-    if (!turn || !state.sessionID) continue
+    const stoppedAt = state.stopRequestedAt
+    // 喊停过的轮次也要留一条记录：轮次结束时记录会被删掉，
+    // 标记跟着没了，重启后就会把用户叫停的打断当成意外中断续跑。
+    if (!state.sessionID) continue
+    // 正常轮次要留下记录；喊停过的轮次也要留：标记跟着轮次一起没了，
+    // 重启后就会把用户叫停的打断当成意外中断续跑。
+    if (!turn && stoppedAt === undefined) continue
+    // 喊停的记录用喊停时间当版本：它比这一轮的任何时间都新，写回去盖得住旧记录。
+    const version = stoppedAt ?? state.turnStartedAt
     local.set(targetKey(state.target), {
       sessionID: state.sessionID,
       // 轮次没带角色时用会话角色，重启后不要丢掉 owner / 管理员。
-      role: turn.role ?? state.role,
-      ...(turn.senderId ? { senderId: turn.senderId } : {}),
-      atMe: turn.atMe,
-      ...(turn.wake ? { wake: turn.wake } : {}),
-      ...(turn.suppress ? { suppress: true } : {}),
-      ...(turn.proactive ? { proactive: true } : {}),
-      ...(turn.traceId ? { traceId: turn.traceId } : {}),
+      role: turn?.role ?? state.role,
+      ...(turn?.senderId ? { senderId: turn.senderId } : {}),
+      atMe: turn?.atMe ?? false,
+      ...(turn?.wake ? { wake: turn.wake } : {}),
+      ...(turn?.suppress ? { suppress: true } : {}),
+      ...(turn?.proactive ? { proactive: true } : {}),
+      ...(turn?.traceId ? { traceId: turn.traceId } : {}),
       awaitingSend: state.awaitingSend,
       reminders: state.reminders,
       lastDispatchAt: state.lastDispatchAt,
-      ...(state.turnStartedAt ? { turnStartedAt: state.turnStartedAt } : {}),
+      ...(version !== undefined ? { turnStartedAt: version } : {}),
+      // 续跑预算与 `/stop` 标记一起落盘：重启后预算不能归零，
+      // 用户喊停过的轮次也不能被当成意外中断续跑。
+      resumeAttempts: state.resumeAttempts,
+      ...(stoppedAt !== undefined ? { stopRequestedAt: stoppedAt } : {}),
       idleAt: state.idleAt,
       at: now,
     })
