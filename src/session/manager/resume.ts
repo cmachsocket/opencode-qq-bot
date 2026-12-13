@@ -39,6 +39,8 @@ export async function resumeTurn(
 ): Promise<ResumeOutcome> {
   // 主动搭话没人等着回，续跑会变成凭空插话：不续。
   if (!state.current || !state.awaitingSend || state.current.proactive) return "skipped"
+  // 聊天已经交给别的实例：这一轮归接手方续跑，这里再续一次模型就白跑两遍。
+  if (host.ownsChat && !host.ownsChat(state.target)) return "skipped"
   const { enabled, maxAttempts } = host.config.resume
   // 关掉续跑或是零次预算：交回调用方，表现回落到原来的一次性提示。
   if (!enabled || maxAttempts <= 0) return "skipped"

@@ -60,6 +60,8 @@ function createHarness(
   positions?: Record<string, HistoryPosition>,
   /** 按聊天的 agent / 模型覆盖。 */
   chatOverrides?: ChatOverrides,
+  /** 聊天归属：返回 false 表示这个聊天已经交给别的实例。 */
+  ownsChat?: (target: ChatTarget) => boolean,
 ): Harness {
   const prompts: Harness["prompts"] = []
   const synthetics: Harness["synthetics"] = []
@@ -129,6 +131,9 @@ function createHarness(
         notices.push({ target, text })
       },
       chatOverrides,
+      undefined,
+      undefined,
+      ownsChat,
     ),
     notices,
     prompts,
@@ -2035,6 +2040,40 @@ describe("实例交接", () => {
     await harness.manager.enqueue(group(100), { text: "   ", files: [], atMe: false })
     // 空轮次投进去，模型只会拿着只有历史的提示白跑一轮。
     expect(harness.prompts).toHaveLength(0)
+  })
+
+  it("聊天交给别的实例后不再投递本地的在途消息", async () => {
+    let owned = true
+    const harness = createHarness(
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => owned,
+    )
+    await harness.manager.enqueue(group(100), {
+      text: "交给别人之前收到的",
+      files: [],
+      atMe: false,
+      source: { id: "7", time: 200 },
+    })
+    // 这一轮已经投出去了。
+    expect(harness.prompts).toHaveLength(1)
+
+    // 聊天交给了别的实例：在途消息已经交接过去，本地这份不能再投。
+    owned = false
+    await harness.manager.enqueue(group(100), {
+      text: "交接之后才收到的",
+      files: [],
+      atMe: false,
+      source: { id: "8", time: 300 },
+    })
+    await harness.manager.flushBuffered("session-1")
+    // 本地这一份不投：同一段对话在同一个上游会话里出现两次，模型会答两次。
+    expect(harness.prompts).toHaveLength(1)
+    expect(harness.manager.snapshot()[0]?.buffered).toBe(0)
   })
 
   it("接手后把绑定与位置写进存储", async () => {

@@ -138,8 +138,7 @@ export function createLocation(directory: string, machine?: MachineState): Locat
       prompt: async (input: { sessionID: string; text?: string }) => {
         location.prompts.push({ sessionID: input.sessionID, text: input.text ?? "" })
         busy.add(input.sessionID)
-        // 这一轮一直不结束：在途状态留在这一侧，等着换手。
-        await new Promise<void>(() => {})
+        // 上游收下就返回：这一轮在后台跑，会话保持忙。
       },
       synthetic: async (input: { sessionID: string; text: string }) => {
         location.synthetics.push({ sessionID: input.sessionID, text: input.text })

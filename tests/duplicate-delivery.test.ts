@@ -137,9 +137,44 @@ describe("重复投递", () => {
     deliverGroupMessage(1001, "在吗")
     await settle(300)
     // 上游这一轮跑完了：攒着的消息这时候才投出去。
+    machine.busy.delete(sessionID)
     pushMachineEvent(machine, "session.execution.succeeded", { sessionID })
     await settle(500)
 
     expect(next.prompts).toHaveLength(0)
   })
+
+  it("让出聊天后不再把本地攒着的消息投进同一个会话", async () => {
+    const machine = createMachineState()
+    const generic = createLocation(join(root, "location-generic"), machine)
+    disposers.push((await plugin.setup(generic.ctx)) as () => Promise<void>)
+
+    // 第一条消息投出去了：上游这一轮一直占着（夹具里的 prompt 不结束）。
+    deliverGroupMessage(1001, "在吗")
+    await settle(500)
+    expect(generic.prompts).toHaveLength(1)
+    const sessionID = generic.created[0] ?? "session-1"
+
+    // 第二条消息只能先攒着：上游还在跑。
+    deliverGroupMessage(1002, "还在吗")
+    await settle(300)
+
+    // 专用实例起来接管这个聊天：兜底实例要让路。
+    const dedicated = createLocation(
+      join(root, "opencode-qq-bot", "chats", "group-100", "workspace"),
+      machine,
+    )
+    disposers.push((await plugin.setup(dedicated.ctx)) as () => Promise<void>)
+    // 让路定时器两秒一轮，等它把聊天交出去。
+    await settle(4000)
+
+    // 上游这一轮结束了：攒着的消息这时候才投。
+    machine.busy.delete(sessionID)
+    pushMachineEvent(machine, "session.execution.succeeded", { sessionID })
+    await settle(500)
+
+    // 聊天已经交出去了：在途状态也交给了接手方，
+    // 旧属主再投一遍，同一段对话就会在同一个会话里出现两次。
+    expect(generic.prompts).toHaveLength(1)
+  }, 20_000)
 })

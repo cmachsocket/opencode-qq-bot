@@ -121,6 +121,16 @@ export async function drain(host: ManagerHost, state: ChatState, force = false):
 export async function deliver(host: ManagerHost, state: ChatState, force = false): Promise<void> {
   // 没有要投的东西就到此为止：省掉一次上游状态查询。
   if (state.buffer.length === 0 && !state.pending) return
+  // 聊天已经交给别的实例：本地这份不再投。
+  // 交接时在途状态已经交给接手方了，这里再投一遍，
+  // 同一段对话就会在同一个上游会话里出现两次，模型会答两次。
+  if (host.ownsChat && !host.ownsChat(state.target)) {
+    host.logger.warn(`${targetLabel(state.target)} 聊天已交给别的实例，丢弃本地的在途消息`)
+    state.buffer = []
+    state.pending = undefined
+    state.pendingAttempts = 0
+    return
+  }
   // 上游还在执行时什么都不投：冻结批次的重试与新批次走同一条判定。
   // 判定放在投递入口，重试就不会排在判定之前，把又一轮塞进正在跑的会话。
   if (!force && (await upstreamBusy(host, state))) {

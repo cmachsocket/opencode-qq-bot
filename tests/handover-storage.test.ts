@@ -482,7 +482,9 @@ describe("交接状态写进共享存储", () => {
   it("让出聊天时把在途状态存进共享存储", async () => {
     const { values, api } = createStorage()
     const sessions = new Map<string, Record<string, unknown>>()
-    const manager = createManager(api, sessions, undefined, undefined, () => false)
+    // 消息到达时聊天还归本实例，让出之后才换成别人的。
+    let owned = true
+    const manager = createManager(api, sessions, undefined, undefined, () => owned)
     await manager.enqueue(group(100), {
       text: "在吗",
       files: [],
@@ -491,6 +493,7 @@ describe("交接状态写进共享存储", () => {
       wake: "mention",
       source: { id: "7", time: 200 },
     })
+    owned = false
     await manager.handoverChat(group(100))
     expect(values.has("handover:group:100")).toBe(true)
   })
@@ -499,12 +502,13 @@ describe("交接状态写进共享存储", () => {
     const { values, api } = createStorage({ scan: false })
     const sessions = new Map<string, Record<string, unknown>>()
     // 实例级闸门已经关了：让出最后一个聊天后 hasOwnedChat() 就是 false。
+    let owned = true
     const manager = createManager(
       api,
       sessions,
       () => false,
       join(root, "state.lock"),
-      () => false,
+      () => owned,
     )
     await manager.enqueue(group(100), {
       text: "在吗",
@@ -514,6 +518,7 @@ describe("交接状态写进共享存储", () => {
       wake: "mention",
       source: { id: "7", time: 200 },
     })
+    owned = false
     await manager.handoverChat(group(100))
     const record = values.get("handover") as {
       states: { target: ChatTarget }[]
