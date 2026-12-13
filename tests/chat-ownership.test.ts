@@ -166,6 +166,24 @@ describe("聊天归属", () => {
     expect(owner.owns(group)).toBe(true)
   })
 
+  it("让出聊天时先把在途状态交出去再放锁", async () => {
+    const home = makeHome()
+    let heldDuringHandover = false
+    const generic = makeOwner(home, {
+      onLost: async () => {
+        // 交出在途状态的时候锁还在手上：接手方才拿得到这个聊天。
+        heldDuringHandover = generic.owns(group)
+      },
+    })
+    expect(await generic.claim(group, "generic")).toBe(true)
+
+    const dedicated = makeOwner(home)
+    dedicated.declareIntent(group)
+    expect(await generic.yieldToIntent(group)).toBe(true)
+    expect(heldDuringHandover).toBe(true)
+    expect(generic.owns(group)).toBe(false)
+  })
+
   it("释放归属后锁目录被清掉", async () => {
     const home = makeHome()
     const owner = makeOwner(home)

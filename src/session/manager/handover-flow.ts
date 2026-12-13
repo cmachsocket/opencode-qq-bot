@@ -208,6 +208,8 @@ export async function settleHandoverState(
   if (await sessionRunning(host, item.sessionID)) return item
   if (!item.awaitingSend) {
     host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，这一轮已经跑完`)
+    // 这一轮投出去过：算收过，NapCat 重放时不能再投一遍。
+    if (item.current.source) rememberIncoming(host, item.target, item.current.source.id)
     return { ...item, current: undefined, awaitingSend: false }
   }
   host.logger.warn(`${targetLabel(item.target)} 交接时上游已经空闲，这一轮留待续跑`)
@@ -266,6 +268,8 @@ export async function adoptHandover(
     const sessionID = item.sessionID
     // 没有会话的轮次根本没投到上游，接过来也只是个空壳。
     let current = item.current && sessionID ? item.current : undefined
+    // 投出去过的那一轮：上游已经空闲、这一轮作废了也算收过。
+    const dispatched = current
     if (item.current && !current) {
       host.logger.warn(`${targetLabel(item.target)} 交接的轮次没有绑定会话，丢弃这一轮`)
     }
@@ -309,6 +313,10 @@ export async function adoptHandover(
     for (const turn of state.buffer) {
       if (turn.source) rememberIncoming(host, item.target, turn.source.id)
     }
+    // 上一轮已经投出去的消息同样算收过：NapCat 重连会把最近的消息重放一遍，
+    // 接手方不知道这条已经处理过，就会把同一条消息再投一次。
+    if (dispatched?.source) rememberIncoming(host, item.target, dispatched.source.id)
+    if (item.pending?.source) rememberIncoming(host, item.target, item.pending.source.id)
     // 这一轮已经投递过，位置跟着走，别再补一次同样的历史。
     const source = current?.source
     if (source) {

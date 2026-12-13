@@ -17,6 +17,10 @@ export interface MachineState {
   sessions: Map<string, Record<string, unknown>>
   /** 还在跑轮次的会话。 */
   busy: Set<string>
+  /** 上游事件队列：宿主往里塞，插件的订阅会读到。 */
+  events: Array<{ type: string; data: Record<string, unknown> }>
+  /** 等事件的人：来了新事件就唤醒。 */
+  waiters: Array<() => void>
 }
 
 /** 造一份全机器共用的状态。 */
@@ -25,7 +29,25 @@ export function createMachineState(): MachineState {
     storage: new Map<string, unknown>(),
     sessions: new Map<string, Record<string, unknown>>(),
     busy: new Set<string>(),
+    events: [],
+    waiters: [],
   }
+}
+
+/**
+ * 往上游事件队列里塞一个事件。
+ *
+ * @param machine 全机器共用的状态。
+ * @param type 事件名。
+ * @param data 事件数据。
+ */
+export function pushMachineEvent(
+  machine: MachineState,
+  type: string,
+  data: Record<string, unknown> = {},
+): void {
+  machine.events.push({ type, data })
+  for (const wake of machine.waiters.splice(0)) wake()
 }
 
 /** 一个 location 的假宿主：工具表按 location 隔离，各自一份。 */
@@ -183,13 +205,30 @@ export function createLocation(directory: string, machine?: MachineState): Locat
       },
     },
     event: {
-      // 订阅一直挂着，直到宿主 abort：这样不会有事件，也不会有重连噪声。
+      // 有共享状态时从上游事件队列里取；没有就只挂着等 abort。
       subscribe: async function* (input: { signal?: AbortSignal }) {
-        await new Promise<void>((resolve) => {
-          const signal = input.signal
-          if (!signal || signal.aborted) return resolve()
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        })
+        while (!input.signal?.aborted) {
+          const event = machine?.events.shift()
+          if (event) {
+            yield { type: event.type, data: event.data }
+            continue
+          }
+          await new Promise<void>((resolve) => {
+            const signal = input.signal
+            if (!machine) {
+              if (!signal || signal.aborted) return resolve()
+              signal.addEventListener("abort", () => resolve(), { once: true })
+              return
+            }
+            const wake = () => {
+              const index = machine.waiters.indexOf(wake)
+              if (index >= 0) machine.waiters.splice(index, 1)
+              resolve()
+            }
+            machine.waiters.push(wake)
+            signal?.addEventListener("abort", wake, { once: true })
+          })
+        }
       },
     },
     model: {

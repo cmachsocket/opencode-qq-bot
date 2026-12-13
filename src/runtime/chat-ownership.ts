@@ -28,8 +28,8 @@ export interface ChatOwnershipOptions {
   recheckDelayMs?: number
   /** 聊天锁的心跳间隔（毫秒）：不给就用库的默认值。 */
   lockUpdateMs?: number
-  /** 失去某个聊天的归属时回调。 */
-  onLost?: (target: ChatTarget) => void
+  /** 失去某个聊天的归属时回调：放锁之前先把在途状态交出去。 */
+  onLost?: (target: ChatTarget) => unknown
 }
 
 /** 意图文件的默认有效期：专用实例刚启动时留下的接管意向。 */
@@ -58,7 +58,7 @@ export class ChatOwnership {
   private readonly intentTtlMs: number
   private readonly recheckDelayMs: number
   private readonly lockUpdateMs: number | undefined
-  private readonly onLost?: (target: ChatTarget) => void
+  private readonly onLost?: (target: ChatTarget) => unknown
 
   constructor(options: ChatOwnershipOptions) {
     this.home = options.home
@@ -149,8 +149,10 @@ export class ChatOwnership {
     if (!entry) return false
     if (!this.intentFresh(target)) return false
     this.logger.info(`专用实例正在接管，让出聊天：${target.kind}-${target.id}`)
+    // 先把在途状态交出去再放锁：放锁之后接手方随时会来，
+    // 状态还没写完的话，接手方就接不到这一轮。
+    await this.onLost?.(target)
     await this.release(target)
-    this.onLost?.(target)
     return true
   }
 
@@ -239,7 +241,8 @@ export class ChatOwnership {
       this.logger.error(`聊天锁已易主，停止处理该聊天：${target.kind}-${target.id}`, error)
     }
     this.locks.delete(key)
-    this.onLost?.(target)
+    // 锁已经易主：把在途状态交出去，接手方才接得住这一轮。
+    await this.onLost?.(target)
   }
 
   /**

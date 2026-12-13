@@ -180,11 +180,12 @@ const initializer = {
     const ownership = new ChatOwnership({
       home: home.directory,
       logger,
-      onLost: (target) => {
+      onLost: async (target) => {
         // 聊天锁易主：这个聊天不再由本实例处理。
         logger.warn(`已让出聊天：${targetKey(target)}`)
         // 这一轮可能还在上游跑：先把在途状态存下来，接手方才接得住。
-        void state.currentManager?.handoverChat(target).catch((error: unknown) => {
+        // 必须在放锁之前写完：放锁之后接手方随时会来。
+        await state.currentManager?.handoverChat(target).catch((error: unknown) => {
           logger.warn(`保存让出聊天的在途状态失败：${targetKey(target)}`, error)
         })
       },

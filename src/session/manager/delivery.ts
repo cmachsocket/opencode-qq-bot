@@ -216,6 +216,14 @@ export async function prepareTurn(host: ManagerHost, state: ChatState, turn: Tur
 
 /** 把一轮消息投进 OpenCode 会话；失败时由调用方放回队列。 */
 export async function dispatch(host: ManagerHost, state: ChatState, turn: Turn): Promise<boolean> {
+  const label = targetLabel(state.target)
+  // 空正文不投：模型只能对着历史空转一圈，还会在群里多说一句。
+  // 这种轮次来自重启恢复时留下的空壳，不该再进会话。
+  if (!turn.text.trim()) {
+    host.logger.warn(`${label} 丢弃一轮空消息，不投进会话`)
+    endTurn(host, state, "dispatch: 空消息")
+    return true
+  }
   // 轮次没带角色时按发送者 QQ 号补；没有发送者时再按聊天本身补。
   const role = turn.role ?? roleFor(host, state.target, turn.senderId)
   state.current = turn
@@ -232,7 +240,6 @@ export async function dispatch(host: ManagerHost, state: ChatState, turn: Turn):
   // 免得缓冲消息触发的新一轮带着上一轮的许可开跑。
   state.replyAllowed = false
   state.replyReason = undefined
-  const label = targetLabel(state.target)
   host.logger.debug(`${label} 开始投递一轮`, {
     role,
     proactive: turn.proactive === true,

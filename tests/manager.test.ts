@@ -1985,6 +1985,58 @@ describe("实例交接", () => {
     expect(second.manager.isKnownMessage(group(100), "9")).toBe(true)
   })
 
+  it("接手后不会把上一实例已经投过的消息再投一遍", async () => {
+    const first = createHarness()
+    await first.manager.enqueue(group(100), {
+      text: "已经投过的一条",
+      files: [],
+      atMe: false,
+      source: { id: "7", time: 200 },
+    })
+
+    const second = createHarness()
+    expect(await second.manager.adoptHandover(await first.manager.exportHandover())).toBe(1)
+    // 上一实例已经投给模型的消息，接手方要认得它：
+    // NapCat 重连重放同一条消息时不能再投一遍。
+    expect(second.manager.isKnownMessage(group(100), "7")).toBe(true)
+    expect(second.manager.rememberIncoming(group(100), "7")).toBe(false)
+  })
+
+  it("上游已经空闲的那一轮也算收过", async () => {
+    const harness = createHarness()
+    // 这一轮投出去过，模型也回过话：接手时它被当成已经跑完而丢掉。
+    const adopted = await harness.manager.adoptHandover([
+      {
+        target: group(100),
+        sessionID: "session-1",
+        current: {
+          id: "turn-1",
+          text: "已经回过话的一条",
+          files: [],
+          atMe: false,
+          role: "member",
+          source: { id: "7", time: 200 },
+        },
+        awaitingSend: false,
+        reminders: 0,
+        lastDispatchAt: 200,
+        idleAt: 300,
+        buffer: [],
+        pendingAttempts: 0,
+      },
+    ])
+    expect(adopted).toBe(1)
+    // 丢掉的是轮次，不是这条消息：NapCat 重放时不能再投一遍。
+    expect(harness.manager.isKnownMessage(group(100), "7")).toBe(true)
+  })
+
+  it("空消息不投进会话", async () => {
+    const harness = createHarness()
+    await harness.manager.enqueue(group(100), { text: "   ", files: [], atMe: false })
+    // 空轮次投进去，模型只会拿着只有历史的提示白跑一轮。
+    expect(harness.prompts).toHaveLength(0)
+  })
+
   it("接手后把绑定与位置写进存储", async () => {
     const first = createHarness()
     await first.manager.enqueue(group(100), {
