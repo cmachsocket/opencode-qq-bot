@@ -125,7 +125,7 @@ export class DiaryScheduler {
    * 跑一轮调度。
    *
    * 已经过了生成时刻、该聊天今天还没有自动日记时才动手；
-   * 当天没有素材就跳过，不调用模型也不推送。
+   * 当天聊天对象没说过话就跳过，不调用模型也不推送。
    */
   async tick(now: Date = new Date()): Promise<void> {
     if (!this.deps.config.diary.enabled) return
@@ -166,7 +166,11 @@ export class DiaryScheduler {
     // 归属按聊天判定：不归本实例管的聊天，日记交给属主生成与推送。
     if (this.deps.ownsChat && !this.deps.ownsChat(chat)) return
     if (await this.deps.store.hasAuto(key, date)) return
-    if (!(await this.deps.collector.has(key, date))) return
+    // 聊天对象当天没说过话：这一天没有日记可写，也不必调用模型。
+    if (!(await this.deps.collector.hasOther(key, date))) {
+      this.deps.logger.info(`${targetLabel(chat)} ${date} 聊天对象没有说话，跳过日记生成`)
+      return
+    }
     this.running.add(key)
     try {
       const title = await this.deps.summarizer.summarize(key, date)

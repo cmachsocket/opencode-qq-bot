@@ -299,6 +299,32 @@ describe("日记素材", () => {
     expect(lines[0]?.name).toBe("小明")
   })
 
+  it("只有机器人自己说话时不算有聊天对象", async () => {
+    const root = await tempRoot()
+    const collector = makeCollector(root)
+    const time = Math.floor(new Date(2026, 10, 10, 15, 30).getTime() / 1000)
+    await collector.append("private:200", {
+      id: "1",
+      time,
+      userId: "123",
+      name: "机器人",
+      text: "收到",
+      self: true,
+      backfilled: false,
+    })
+    expect(await collector.hasOther("private:200", "2026-11-10")).toBe(false)
+    await collector.append("private:200", {
+      id: "2",
+      time: time + 60,
+      userId: "200",
+      name: "甲",
+      text: "在吗",
+      self: false,
+      backfilled: false,
+    })
+    expect(await collector.hasOther("private:200", "2026-11-10")).toBe(true)
+  })
+
   it("素材按码点截断", async () => {
     const root = await tempRoot()
     const collector = makeCollector(root)
@@ -541,6 +567,25 @@ describe("日记生成", () => {
   it("提示词标明私聊", () => {
     const prompt = buildDiaryPrompt("2026-11-10", "private:456", [])
     expect(prompt).toContain("私聊 456")
+    expect(prompt).toContain("私聊 456 在 2026-11-10")
+  })
+
+  it("提示词要求写得像人说话，不要流水账", () => {
+    const prompt = buildDiaryPrompt("2026-11-10", "private:456", [])
+    // 第一人称、有情绪、不按时间罗列。
+    expect(prompt).toContain("第一人称")
+    expect(prompt).toContain("流水账")
+    expect(prompt).toContain("不要按时间顺序罗列")
+    // 段落之间留空行，读起来是一段段的话。
+    expect(prompt).toContain("段落之间空一行")
+    // 给一段语气示例，但不让模型照抄内容。
+    expect(prompt).toContain("像人说话：")
+    expect(prompt).toContain("不要抄里面的内容")
+  })
+
+  it("提示词说清楚第一人称指的是机器人自己", () => {
+    const prompt = buildDiaryPrompt("2026-11-10", "private:456", [])
+    expect(prompt).toContain("「我」就是素材里署名「机器人」的那个人")
   })
 
   it("清洗掉 markdown 装饰并拆出标题正文", () => {
@@ -554,6 +599,13 @@ describe("日记生成", () => {
     expect(cleanDiarySummary("只有标题")).toBeUndefined()
     expect(cleanDiarySummary("   ")).toBeUndefined()
     expect(cleanDiarySummary("")).toBeUndefined()
+  })
+
+  it("段落之间的空行保留下来，段内折行合成一行", () => {
+    const cleaned = cleanDiarySummary(
+      "标题\n\n今天成都的雾不是雾，是灰。\n\n他说明天发包。\n让我等。",
+    )
+    expect(cleaned?.body).toBe("今天成都的雾不是雾，是灰。\n\n他说明天发包。 让我等。")
   })
 
   it("标题与正文都有长度上限，超长时标注截断", () => {
@@ -712,6 +764,27 @@ describe("日记生成会话", () => {
     expect(await summarizer.summarize("private:200", today)).toBe("标题")
     expect(created).toEqual([])
     expect(removed).toEqual([])
+    await summarizer.dispose()
+  })
+
+  it("聊天对象没说话时不生成日记", async () => {
+    const today = dateKey()
+    const { summarizer, store, collector, prompts, created } = await makeSummarizer()
+    // 只有机器人自己说过话：对方没开口的一天不该有日记。
+    await collector.append("private:200", {
+      id: "1",
+      time: Math.floor(Date.now() / 1000),
+      userId: "123",
+      name: "机器人",
+      text: "在的",
+      self: true,
+      backfilled: false,
+    })
+    expect(await summarizer.summarize("private:200", today)).toBeUndefined()
+    // 不调用模型，也不写文件。
+    expect(prompts).toHaveLength(0)
+    expect(created).toEqual([])
+    expect(await store.read("private:200", today)).toBeUndefined()
     await summarizer.dispose()
   })
 
@@ -988,6 +1061,21 @@ describe("日记命令执行", () => {
     expect(String(api["sendGroupMessage"]?.mock.calls[0]?.[1])).toContain("没有聊天素材")
   })
 
+  it("auto 聊天对象没说话时跳过生成", async () => {
+    const { runner, collector, api } = await makeHarness()
+    await collector.append("group:100", {
+      id: "1",
+      time: Math.floor(Date.now() / 1000),
+      userId: "123",
+      name: "机器人",
+      text: "在的",
+      self: true,
+      backfilled: false,
+    })
+    await runner.run(group(100), "auto")
+    expect(String(api["sendGroupMessage"]?.mock.calls[0]?.[1])).toContain("聊天对象没有说话")
+  })
+
   it("命令只读写自己所在的聊天", async () => {
     const { runner, store } = await makeHarness()
     await runner.run(group(100), "write 群里的日记")
@@ -1192,6 +1280,23 @@ describe("日记调度", () => {
     })
     await scheduler.tick(new Date())
     expect(await store.hasAuto("group:999", dateKey())).toBe(false)
+  })
+
+  it("聊天对象没说话时跳过生成", async () => {
+    const { collector, deps } = await makeScheduler({ push: "none" })
+    await collector.append("private:200", {
+      id: "1",
+      time: Math.floor(Date.now() / 1000),
+      userId: "123",
+      name: "机器人",
+      text: "在的",
+      self: true,
+      backfilled: false,
+    })
+    const summarize = vi.fn(async () => undefined)
+    const scheduler = new DiaryScheduler({ ...deps, summarizer: { summarize } as never })
+    await scheduler.tick(new Date())
+    expect(summarize).not.toHaveBeenCalled()
   })
 
   it("按群推送时也标明聊天", async () => {

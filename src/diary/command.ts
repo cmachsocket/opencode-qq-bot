@@ -204,6 +204,11 @@ export function createDiaryRunner(deps: DiaryRunnerDeps): DiaryCommandRunner {
       await report(target, `${label} ${date} 没有聊天素材，跳过生成。`)
       return
     }
+    // 聊天对象当天没说过话：这一天没有日记可写。
+    if (!(await collector.hasOther(targetKey(target), date))) {
+      await report(target, `${label} ${date} 聊天对象没有说话，跳过生成。`)
+      return
+    }
     if (running) {
       await report(target, "已经有日记生成任务在跑了，请等它结束。")
       return

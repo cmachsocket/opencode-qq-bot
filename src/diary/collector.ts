@@ -37,6 +37,16 @@ export function isSelfSpeaker(userId: string, selfId: string): boolean {
   return Boolean(selfId) && userId === selfId
 }
 
+/**
+ * 这批素材里有没有别人（不是机器人）说过话。
+ *
+ * 聊天对象整天没开口，就不该有一篇日记：
+ * 拿机器人自己的话凑一篇，读起来是自说自话。
+ */
+export function hasOtherSpeaker(lines: readonly DiaryLine[]): boolean {
+  return lines.some((line) => !line.self)
+}
+
 /** 素材收集器的依赖。 */
 export interface DiaryCollectorDeps {
   /** 日记根目录，素材放在它下面的 `raw/` 子目录里。 */
@@ -151,6 +161,33 @@ export class DiaryCollector {
   /** 某天有没有素材。 */
   async has(chat: string, date: string): Promise<boolean> {
     return (await this.count(chat, date)) > 0
+  }
+
+  /**
+   * 某天聊天对象（不是机器人）有没有说过话。
+   *
+   * 只有机器人自己说话的聊天不生成日记：对方没开口的一天没有日记可写。
+   * 扫到第一个别人说话的行就停，不用把整天素材都解析完。
+   */
+  async hasOther(chat: string, date: string): Promise<boolean> {
+    let content: string
+    try {
+      content = await readFile(this.rawFile(chat, date), "utf8")
+    } catch {
+      return false
+    }
+    for (const raw of content.split("\n")) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      try {
+        const parsed = JSON.parse(trimmed) as DiaryLine
+        if (typeof parsed?.text !== "string") continue
+        if (hasOtherSpeaker([parsed])) return true
+      } catch {
+        // 坏行不影响判断：跳过即可。
+      }
+    }
+    return false
   }
 
   /** 某天的行数；第一次访问时数一遍文件并缓存。 */
