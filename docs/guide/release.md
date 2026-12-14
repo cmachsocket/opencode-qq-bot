@@ -24,7 +24,7 @@
 ## 版本现状
 
 - npm 最新：`2.7.0`（`@cmach_socket/opencode-qq-bot`），`latest` 指向 `2.7.0`（2026-12-13 发布）；
-  `2.8.0` 待发布，Release 工作流暂存后由维护者用 2FA 批准转正。
+  `2.8.0` 已由 CI 暂存，维护者用 2FA 批准后转正。
 - 仓库当前：`2.8.0`（日记改成第一人称、可以写情绪与细节，聊天对象当天没说话就不生成日记，见 CHANGELOG）。
 - `0.9.0` 起 npm 包里带上面板前端产物（`web/dist`）：发布工作流会在 `npm stage publish`
   之前构建前端，`web/dist` 与 `web/node_modules` 都在 `.gitignore` 里，打包不会带上多余文件。
