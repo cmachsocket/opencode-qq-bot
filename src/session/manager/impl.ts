@@ -48,6 +48,7 @@ export class ManagerImpl implements ManagerHost {
   readonly positions = new Map<string, HistoryPosition>()
   readonly restoredPositions = new Map<string, HistoryPosition>()
   watchdog: ReturnType<typeof setTimeout> | undefined
+  /** 每个目标连续失败时是否已提示：只提示一次，恢复处理后由 notifyRecovered 重置。 */
   readonly noticeAt = new Map<string, number>()
   readonly appliedOverrides = new Map<string, { agent?: string; model?: ModelRef }>()
   disposed = false

@@ -31,6 +31,7 @@ import {
   endTurn,
   idleIsStale,
   notifyFailure,
+  notifyRecovered,
   sessionRunning,
   upstreamBusy,
 } from "./turns"
@@ -342,6 +343,8 @@ export async function handleIdle(
     // endTurn 会把「等回复」的标记收掉，提醒的判定要用清轮次之前的值。
     const awaitingSend = state.awaitingSend
     endTurn(host, state, "handleIdle")
+    // 上游正常空闲：如果这一轮已经回复过，处理就算恢复，下一次失败可以再提示。
+    if (!awaitingSend) notifyRecovered(host, state)
 
     if (
       !awaitingSend ||
@@ -434,6 +437,9 @@ export async function handleExecutionEnd(
     // 模型已经发过东西就不用再补提示；主动搭话失败也不往群里道歉。
     if (state.awaitingSend && !state.current?.proactive) {
       await notifyFailure(host, state, interrupted ? INTERRUPTED_NOTICE : FAILURE_NOTICE)
+    } else if (!state.awaitingSend) {
+      // 这一轮模型已经成功发出消息：处理正常，重置失败提示记录。
+      notifyRecovered(host, state)
     }
     endTurn(host, state, `handleExecutionEnd: ${reason}`)
     // 轮次已经结束：被 `/stop` 拦下的那一轮不会再发消息了，限制可以撤掉。

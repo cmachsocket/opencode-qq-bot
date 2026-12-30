@@ -5,13 +5,7 @@
  */
 
 import { targetKey, targetLabel } from "../../chat"
-import {
-  SUBMIT_GRACE_MS,
-  FAILURE_NOTICE_INTERVAL_MS,
-  MAX_TURN_CLEARED,
-  toMillis,
-  type ChatState,
-} from "../storage-schema"
+import { SUBMIT_GRACE_MS, MAX_TURN_CLEARED, toMillis, type ChatState } from "../storage-schema"
 import { upstreamRunning } from "../handover"
 import { nextTurnVersion } from "./state"
 import { scheduleSave } from "./storage"
@@ -154,10 +148,11 @@ export async function idleIsStale(host: ManagerHost, state: ChatState): Promise<
 }
 
 /**
- * 往聊天里补一条固定提示。
+ * 往聊天里补一条失败或中断的固定提示。
  *
- * 同一目标有冷却，连续失败只提示一次；发送失败也只写日志，不影响接下来的缓存投递。
- * `force` 用于必须让用户看到的结果（例如自动续跑用尽），跳过冷却。
+ * 同一目标连续失败只提示一次，不按时间重复刷屏；恢复处理（模型成功发出消息或空闲结束）
+ * 后由 `notifyRecovered` 重置，下一次失败才会再提示。发送失败也只写日志，不影响缓存投递。
+ * `force` 用于必须让用户看到的结果（例如自动续跑用尽），仍会提示并记录已提示。
  */
 export async function notifyFailure(
   host: ManagerHost,
@@ -167,14 +162,17 @@ export async function notifyFailure(
 ): Promise<void> {
   if (!host.notify) return
   const key = targetKey(state.target)
-  const now = Date.now()
-  const last = host.noticeAt.get(key)
-  if (!force && last !== undefined && now - last < FAILURE_NOTICE_INTERVAL_MS) return
-  host.noticeAt.set(key, now)
+  if (!force && host.noticeAt.has(key)) return
+  host.noticeAt.set(key, Date.now())
   try {
     await host.notify(state.target, text)
     host.logger.debug(`${targetLabel(state.target)} 已补发失败提示`)
   } catch (error) {
     host.logger.warn(`${targetLabel(state.target)} 补发失败提示失败`, error)
   }
+}
+
+/** 处理恢复正常：清掉该目标的失败提示记录，下一次失败可以重新提示一次。 */
+export function notifyRecovered(host: ManagerHost, state: ChatState): void {
+  host.noticeAt.delete(targetKey(state.target))
 }

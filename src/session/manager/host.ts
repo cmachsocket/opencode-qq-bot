@@ -61,7 +61,7 @@ export interface ManagerHost {
   readonly restoredPositions: Map<string, HistoryPosition>
   /** 兜底轮询定时器：上游结束事件丢失时把缓存的消息投出去。 */
   watchdog: ReturnType<typeof setTimeout> | undefined
-  /** 每个目标上一次失败提示的时间戳。 */
+  /** 每个目标是否已经补过失败提示：连续失败只提示一次，恢复处理后再重置。 */
   readonly noticeAt: Map<string, number>
   /** 每个会话已经应用过的 agent / 模型覆盖，避免每条消息都切一次。 */
   readonly appliedOverrides: Map<string, { agent?: string; model?: ModelRef }>

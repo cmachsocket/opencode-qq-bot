@@ -16,7 +16,7 @@ import {
   turnBytes,
 } from "../storage-schema"
 import { chatState, targetMutex } from "./state"
-import { describeTurn, endTurn, idleIsStale } from "./turns"
+import { describeTurn, endTurn, idleIsStale, notifyRecovered } from "./turns"
 import { drain } from "./delivery"
 import type { ManagerHost } from "./host"
 
@@ -130,6 +130,8 @@ export async function flushBuffered(host: ManagerHost, sessionID: string): Promi
       // 会与紧接着的 dispatch 落在同一毫秒，误判为新一轮已经结束。
       state.idleAt = Date.now()
       endTurn(host, state, "flushBuffered: 空闲且无缓存")
+      // 上游正常空闲且没有待办：处理已经恢复，下一次失败可以重新提示。
+      notifyRecovered(host, state)
       return
     }
     host.logger.debug(`${targetLabel(state.target)} 空闲，投递 ${state.buffer.length} 条缓存消息`)

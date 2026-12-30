@@ -1317,7 +1317,7 @@ describe("SessionManager", () => {
     expect(manager.hasActiveTurn("session-1")).toBe(true)
   })
 
-  it("throttles failure notices per target", async () => {
+  it("posts a failure notice once until processing recovers", async () => {
     vi.useFakeTimers()
     try {
       const { manager, notices } = createHarness()
@@ -1325,14 +1325,20 @@ describe("SessionManager", () => {
       await manager.enqueue(group(100), { text: "第一条", files: [], atMe: false })
       await manager.handleExecutionEnd("session-1", "session.execution.failed")
 
-      // 冷却期内再失败一次，不再补提示。
+      // 连续失败不再按冷却时间重复提示。
       await manager.enqueue(group(100), { text: "第二条", files: [], atMe: false })
       await manager.handleExecutionEnd("session-1", "session.execution.failed")
       expect(notices).toHaveLength(1)
-
-      // 过了冷却期才允许再提示一次。
-      vi.setSystemTime(new Date(10_000 + FAILURE_NOTICE_INTERVAL_MS))
+      vi.setSystemTime(new Date(10_000 + FAILURE_NOTICE_INTERVAL_MS * 2))
       await manager.enqueue(group(100), { text: "第三条", files: [], atMe: false })
+      await manager.handleExecutionEnd("session-1", "session.execution.failed")
+      expect(notices).toHaveLength(1)
+
+      // 成功回复后重置，下一次失败再提示一次。
+      await manager.enqueue(group(100), { text: "第四条", files: [], atMe: false })
+      manager.markMessageSent("session-1")
+      await manager.handleExecutionEnd("session-1", "session.execution.failed")
+      await manager.enqueue(group(100), { text: "第五条", files: [], atMe: false })
       await manager.handleExecutionEnd("session-1", "session.execution.failed")
       expect(notices).toHaveLength(2)
     } finally {

@@ -8,14 +8,16 @@ import { type ChatTarget, targetKey, targetLabel } from "../../chat"
 import { MAX_TRACKED_MESSAGES } from "../storage-schema"
 import { chatState } from "./state"
 import { scheduleSave } from "./storage"
+import { notifyRecovered } from "./turns"
 import type { ManagerHost } from "./host"
 
-/** 标记模型已经调用过发送工具。 */
+/** 标记模型已经调用过发送工具；处理恢复正常，重置失败提示。 */
 export function markMessageSent(host: ManagerHost, sessionID: string): void {
   const state = host.sessions.get(sessionID)
   if (!state) return
   state.awaitingSend = false
   state.reminders = 0
+  notifyRecovered(host, state)
   scheduleSave(host)
 }
 
